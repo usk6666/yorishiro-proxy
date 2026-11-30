@@ -198,20 +198,6 @@
       "Read(**/secrets/**)"
     ],
     "ask": [
-      "Bash(chmod:*)",
-      "Bash(rm:*)",
-
-      "Bash(git branch -D:*)",
-      "Bash(git checkout .)",
-      "Bash(git checkout -- :*)",
-      "Bash(git clean:*)",
-      "Bash(git restore:*)",
-      "Bash(git stash clear)",
-      "Bash(git stash drop:*)",
-
-      "Bash(go get:*)",
-      "Bash(go install:*)",
-
       "Edit(.env*)",
       "Edit(**/secrets/**)"
     ]

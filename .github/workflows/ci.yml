@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # integration/** : autopilot integrates each Linear milestone on its own
+    # branch and merges Issue PRs there only after this workflow passes
+    # (.claude/skills/autopilot/SKILL.md, "Integration Branches").
+    branches: [main, "integration/**"]
 
 # Nothing at the top level: every job declares its own permissions, so a job
 # added later starts from zero instead of silently inheriting a grant. That
