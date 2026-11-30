@@ -268,7 +268,12 @@ Classify with the first matching row:
 `merge` requires **every** one of these:
 - `baseRefName` starts with `integration/`.
 - `mergeable` == MERGEABLE and every check in `statusCheckRollup` concluded SUCCESS, SKIPPED or
-  NEUTRAL, and the `status-check` check is present with SUCCESS.
+  NEUTRAL, and the `status-check` check is present with SUCCESS or SKIPPED, and the other checks
+  the `main` ruleset requires — `Analyze (actions)`, `Analyze (go)` and
+  `Analyze (javascript-typescript)` (CodeQL) — are each present with SUCCESS.
+  `status-check` (ci.yml) runs only when a job in its `needs:` failed or was cancelled, and then
+  fails; when every job passed it is SKIPPED, never SUCCESS. Requiring SUCCESS would block every
+  merge into an integration branch.
 - Issue PRs (body has `<!-- autopilot:<ISSUE_ID> -->`): not draft; the latest
   `<!-- autopilot:review-gate` marker says `result=APPROVED`, and no commit is newer than the
   later of that marker and the latest `<!-- autopilot:followup kind=ci` or `kind=conflict`
