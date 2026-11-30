@@ -11,14 +11,22 @@ Claude Desktop の **ローカル定期タスク**（Routines → Local）から
    Phase 0  事前チェック（gh / Linear / golangci-lint / pnpm）
    Phase 1  棚卸し + クラッシュした前回実行の claim を回収
    Phase 2  autopilot PR のフォローアップ（コンフリクト / CI 失敗 / あなたのレビューコメント）
+            → 条件のそろった PR を統合ブランチへマージ → 統合ブランチに main を取り込む PR
+            → milestone が全部終わったら 統合ブランチ → main の PR を作る
    Phase 3  アクティブ MS から依存解決済みの Issue を 1 件だけ選定 → Linear で claim
-   Phase 4  design-reviewer → implementer（draft PR 作成）
+            （MS の最初の Issue のときは統合ブランチ integration/<mNN>-… を main から作る）
+   Phase 4  design-reviewer → implementer（統合ブランチ向けの draft PR 作成）
    Phase 5  review-gate（sub-agent に委譲）→ APPROVED なら Ready for review / だめなら needs-human
    Phase 6  自分が作った worktree だけ掃除（agent ledger 経由）→ 実行レポート
 ```
 
-**人間がやること**は「PR のレビューとマージ」と「`needs-decision` / `needs-human` への回答」だけです。
-autopilot はマージ・force push・main への push・依存追加・`.github/` や `.claude/` の変更を一切しません。
+**人間がやること**は「milestone ごとの 統合ブランチ → main の PR のレビューとマージ」と
+「`needs-decision` / `needs-human` への回答」だけです（統合ブランチ向けの PR も見たければ見てよい）。
+
+autopilot がマージするのは、統合ブランチ（`integration/*`）向けの自分の PR だけです。条件は、
+review-gate 合格・CI 成功・動作テストの PASS の印（`<!-- live-test sha=<先端> result=PASS`）がそろうこと。
+main へのマージ・force push・main や統合ブランチへの直接の push・依存追加・`.github/` や `.claude/`
+の変更は一切しません。main 向けの PR がマージされるまで、次の milestone には進みません。
 
 ## 1. 初回セットアップ
 
