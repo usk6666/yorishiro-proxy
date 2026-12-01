@@ -456,8 +456,9 @@ func transcriptLineDiff(a, b string) string {
 }
 
 // maybeWriteTranscriptGolden writes first to path when update mode is on
-// (MCPTEST_UPDATE_GOLDEN=1) and both runs agree. It returns whether it
-// wrote; disagreeing runs are an error and write nothing.
+// (MCPTEST_UPDATE_GOLDEN=1), both runs agree, and no tool step without
+// expect_error returned an error. It returns whether it wrote; a refusal
+// is an error and writes nothing.
 func maybeWriteTranscriptGolden(path string, first, second []byte) (bool, error) {
 	if !transcriptUpdateRequested() {
 		return false, nil
@@ -465,8 +466,38 @@ func maybeWriteTranscriptGolden(path string, first, second []byte) (bool, error)
 	if !bytes.Equal(first, second) {
 		return false, fmt.Errorf("golden %s not written: two runs of the session normalized differently", path)
 	}
+	var tr Transcript
+	if err := json.Unmarshal(first, &tr); err != nil {
+		return false, fmt.Errorf("golden %s not written: decode: %w", path, err)
+	}
+	if steps := transcriptUnexpectedErrorSteps(&tr); len(steps) > 0 {
+		return false, fmt.Errorf("golden %s not written: tool steps %v returned an error response; "+
+			"fix the request (a <uuid:N> may have shifted) or set \"expect_error\": true on the step", path, steps)
+	}
 	if err := os.WriteFile(path, first, 0o644); err != nil {
 		return false, fmt.Errorf("write golden %s: %w", path, err)
 	}
 	return true, nil
+}
+
+// transcriptUnexpectedErrorSteps lists the tool steps of tr, without
+// expect_error, whose response is a JSON-RPC error ({"error": ...}) or a
+// tool error ({"result": {"isError": true, ...}}).
+func transcriptUnexpectedErrorSteps(tr *Transcript) []int {
+	var steps []int
+	for i, s := range tr.Steps {
+		if s.Kind != TranscriptStepTool || s.ExpectError || len(s.Response) == 0 {
+			continue
+		}
+		var resp struct {
+			Error  json.RawMessage `json:"error"`
+			Result struct {
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(s.Response, &resp); err != nil || len(resp.Error) > 0 || resp.Result.IsError {
+			steps = append(steps, i)
+		}
+	}
+	return steps
 }

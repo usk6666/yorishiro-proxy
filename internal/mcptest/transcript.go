@@ -66,6 +66,12 @@ type TranscriptStep struct {
 
 	// Request is the tools/call request of a tool step.
 	Request *TranscriptRequest `json:"request,omitempty"`
+	// ExpectError marks a tool step whose error response ({"error": ...}
+	// or a result with isError) is intended. An update run refuses to
+	// write a golden with an error response on any other tool step: a
+	// shifted <uuid:N> would otherwise bind a later request to the wrong
+	// live id and bake the resulting error into the golden.
+	ExpectError bool `json:"expect_error,omitempty"`
 
 	// Proxy is the proxy address (a placeholder) of a proxy_http step.
 	Proxy string `json:"proxy,omitempty"`
@@ -135,6 +141,9 @@ func LoadTranscript(path string) (*Transcript, error) {
 }
 
 func (s TranscriptStep) validate() error {
+	if s.ExpectError && s.Kind != TranscriptStepTool {
+		return fmt.Errorf("expect_error applies only to tool steps, not %q", s.Kind)
+	}
 	switch s.Kind {
 	case TranscriptStepTool:
 		if s.Request == nil || s.Request.Method != "tools/call" || s.Request.Params.Name == "" {
