@@ -220,6 +220,32 @@ func TestNormalizeToolResult_Base64RawFields(t *testing.T) {
 	}
 }
 
+// The intercept queue sends UTF-8 raw bytes as text with
+// raw_bytes_encoding "text" (internal/mcp/query_tool.go encodeBody); the
+// live port inside must still be normalized.
+func TestNormalizeToolResult_TextEncodedRawBytes(t *testing.T) {
+	const up = "127.0.0.1:41001"
+	// "abcd" is valid base64 too; the encoding field decides.
+	structured := map[string]any{
+		"items": []any{
+			map[string]any{
+				"raw_bytes":          "GET http://" + up + "/transcript/held HTTP/1.1\r\nHost: " + up + "\r\n\r\n",
+				"raw_bytes_encoding": "text",
+			},
+			map[string]any{"raw_bytes": "abcd", "raw_bytes_encoding": "text"},
+		},
+	}
+	m := transcriptTestNormalize(t, up, transcriptTestToolResult(t, "x", structured))
+	items := m["structuredContent"].(map[string]any)["items"].([]any)
+	want := "GET http://<upstream>/transcript/held HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+	if got := items[0].(map[string]any)["raw_bytes"]; got != want {
+		t.Errorf("text raw_bytes = %#v, want %q", got, want)
+	}
+	if got := items[1].(map[string]any)["raw_bytes"]; got != "abcd" {
+		t.Errorf("text raw_bytes that is also valid base64 = %#v, want %q kept as text", got, "abcd")
+	}
+}
+
 // T4
 func TestNormalizeToolResult_TextContent(t *testing.T) {
 	jsonText := transcriptTestNormalize(t, "127.0.0.1:41001",
@@ -326,6 +352,17 @@ func TestCompareTranscripts(t *testing.T) {
 	ms = CompareTranscripts(missing, got)
 	if len(ms) != 1 || ms[0].Step != 1 || !strings.Contains(ms[0].Want, transcriptUpdateEnv) {
 		t.Errorf("golden without a response: mismatches %+v, want one naming %s", ms, transcriptUpdateEnv)
+	}
+}
+
+func TestTranscriptLineDiff(t *testing.T) {
+	got := transcriptLineDiff("a\nb\nc", "a\nB\nc\nd")
+	want := "- b\n+ B\n+ d\n"
+	if got != want {
+		t.Errorf("transcriptLineDiff = %q, want %q", got, want)
+	}
+	if got := transcriptLineDiff("same\n", "same\n"); got != "" {
+		t.Errorf("transcriptLineDiff(equal) = %q, want empty", got)
 	}
 }
 
