@@ -1,0 +1,655 @@
+{
+  "format_version": 1,
+  "session": "capture_query_resend",
+  "description": "Capture one bodyless GET through the forward proxy, read it back with query (flows, flow, messages), resend it by flow_id and read the resent stream.",
+  "upstream_case": "header-variance",
+  "steps": [
+    {
+      "kind": "tool",
+      "request": {
+        "method": "tools/call",
+        "params": {
+          "name": "proxy_start",
+          "arguments": {
+            "listen_addr": "127.0.0.1:0"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "text_json": {
+                "listen_addr": "<addr:1>",
+                "name": "default",
+                "status": "running"
+              },
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "listen_addr": "<addr:1>",
+            "name": "default",
+            "status": "running"
+          }
+        }
+      }
+    },
+    {
+      "kind": "proxy_http",
+      "proxy": "<addr:1>",
+      "http": "GET http://<upstream>/transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n",
+      "response": {
+        "http": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
+      }
+    },
+    {
+      "kind": "await_flows",
+      "count": 1,
+      "origin": "proxy"
+    },
+    {
+      "kind": "tool",
+      "request": {
+        "method": "tools/call",
+        "params": {
+          "name": "query",
+          "arguments": {
+            "resource": "flows",
+            "filter": {
+              "origin": "proxy"
+            }
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "text_json": {
+                "count": 1,
+                "flows": [
+                  {
+                    "duration_ms": "<number>",
+                    "http_version": "http/1.1",
+                    "id": "<uuid:1>",
+                    "listener_name": "default",
+                    "message_count": 2,
+                    "method": "GET",
+                    "protocol": "http",
+                    "scheme": "http",
+                    "state": "complete",
+                    "status_code": 200,
+                    "timestamp": "<string>",
+                    "url": "http://<upstream>/transcript/capture"
+                  }
+                ],
+                "total": 1
+              },
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "count": 1,
+            "flows": [
+              {
+                "duration_ms": "<number>",
+                "http_version": "http/1.1",
+                "id": "<uuid:1>",
+                "listener_name": "default",
+                "message_count": 2,
+                "method": "GET",
+                "protocol": "http",
+                "scheme": "http",
+                "state": "complete",
+                "status_code": 200,
+                "timestamp": "<string>",
+                "url": "http://<upstream>/transcript/capture"
+              }
+            ],
+            "total": 1
+          }
+        }
+      }
+    },
+    {
+      "kind": "tool",
+      "request": {
+        "method": "tools/call",
+        "params": {
+          "name": "query",
+          "arguments": {
+            "resource": "flow",
+            "id": "<uuid:1>"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "text_json": {
+                "conn_id": "<uuid:2>",
+                "conn_info": {
+                  "client_addr": "<addr:2>",
+                  "server_addr": "<upstream>"
+                },
+                "duration_ms": "<number>",
+                "http_version": "http/1.1",
+                "id": "<uuid:1>",
+                "listener_name": "default",
+                "message_count": 2,
+                "method": "GET",
+                "protocol": "http",
+                "raw_request": {
+                  "base64_text": "GET http://<upstream>/transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+                },
+                "raw_response": {
+                  "base64_text": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
+                },
+                "request_body": "",
+                "request_body_encoding": "text",
+                "request_body_truncated": false,
+                "request_headers": {
+                  "Host": [
+                    "<upstream>"
+                  ]
+                },
+                "response_body": "hello",
+                "response_body_encoding": "text",
+                "response_body_truncated": false,
+                "response_headers": {
+                  "Content-Length": [
+                    "5"
+                  ],
+                  "Date": [
+                    "Tue, 01 Dec 2026 00:00:00 GMT"
+                  ],
+                  "Server": [
+                    "fixture"
+                  ],
+                  "X-DUP": [
+                    "three"
+                  ],
+                  "X-Dup": [
+                    "one"
+                  ],
+                  "X-Pad": [
+                    "v"
+                  ],
+                  "content-type": [
+                    "text/plain"
+                  ],
+                  "x-dup": [
+                    "two"
+                  ]
+                },
+                "response_status_code": 200,
+                "scheme": "http",
+                "state": "complete",
+                "timestamp": "<string>",
+                "url": "http://<upstream>/transcript/capture"
+              },
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "conn_id": "<uuid:2>",
+            "conn_info": {
+              "client_addr": "<addr:2>",
+              "server_addr": "<upstream>"
+            },
+            "duration_ms": "<number>",
+            "http_version": "http/1.1",
+            "id": "<uuid:1>",
+            "listener_name": "default",
+            "message_count": 2,
+            "method": "GET",
+            "protocol": "http",
+            "raw_request": {
+              "base64_text": "GET http://<upstream>/transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+            },
+            "raw_response": {
+              "base64_text": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
+            },
+            "request_body": "",
+            "request_body_encoding": "text",
+            "request_body_truncated": false,
+            "request_headers": {
+              "Host": [
+                "<upstream>"
+              ]
+            },
+            "response_body": "hello",
+            "response_body_encoding": "text",
+            "response_body_truncated": false,
+            "response_headers": {
+              "Content-Length": [
+                "5"
+              ],
+              "Date": [
+                "Tue, 01 Dec 2026 00:00:00 GMT"
+              ],
+              "Server": [
+                "fixture"
+              ],
+              "X-DUP": [
+                "three"
+              ],
+              "X-Dup": [
+                "one"
+              ],
+              "X-Pad": [
+                "v"
+              ],
+              "content-type": [
+                "text/plain"
+              ],
+              "x-dup": [
+                "two"
+              ]
+            },
+            "response_status_code": 200,
+            "scheme": "http",
+            "state": "complete",
+            "timestamp": "<string>",
+            "url": "http://<upstream>/transcript/capture"
+          }
+        }
+      }
+    },
+    {
+      "kind": "tool",
+      "request": {
+        "method": "tools/call",
+        "params": {
+          "name": "query",
+          "arguments": {
+            "resource": "messages",
+            "id": "<uuid:1>"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "text_json": {
+                "count": 2,
+                "messages": [
+                  {
+                    "body": "",
+                    "body_encoding": "text",
+                    "direction": "send",
+                    "headers": {
+                      "Host": [
+                        "<upstream>"
+                      ]
+                    },
+                    "id": "<uuid:3>",
+                    "metadata": {
+                      "protocol": "http"
+                    },
+                    "method": "GET",
+                    "raw_bytes": {
+                      "base64_text": "GET http://<upstream>/transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+                    },
+                    "raw_bytes_encoding": "base64",
+                    "raw_bytes_size": 81,
+                    "sequence": 0,
+                    "timestamp": "<string>",
+                    "url": "http://<upstream>/transcript/capture"
+                  },
+                  {
+                    "body": "hello",
+                    "body_encoding": "text",
+                    "direction": "receive",
+                    "headers": {
+                      "Content-Length": [
+                        "5"
+                      ],
+                      "Date": [
+                        "Tue, 01 Dec 2026 00:00:00 GMT"
+                      ],
+                      "Server": [
+                        "fixture"
+                      ],
+                      "X-DUP": [
+                        "three"
+                      ],
+                      "X-Dup": [
+                        "one"
+                      ],
+                      "X-Pad": [
+                        "v"
+                      ],
+                      "content-type": [
+                        "text/plain"
+                      ],
+                      "x-dup": [
+                        "two"
+                      ]
+                    },
+                    "id": "<uuid:4>",
+                    "metadata": {
+                      "protocol": "http"
+                    },
+                    "sequence": 1,
+                    "status_code": 200,
+                    "timestamp": "<string>"
+                  }
+                ],
+                "total": 2
+              },
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "count": 2,
+            "messages": [
+              {
+                "body": "",
+                "body_encoding": "text",
+                "direction": "send",
+                "headers": {
+                  "Host": [
+                    "<upstream>"
+                  ]
+                },
+                "id": "<uuid:3>",
+                "metadata": {
+                  "protocol": "http"
+                },
+                "method": "GET",
+                "raw_bytes": {
+                  "base64_text": "GET http://<upstream>/transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+                },
+                "raw_bytes_encoding": "base64",
+                "raw_bytes_size": 81,
+                "sequence": 0,
+                "timestamp": "<string>",
+                "url": "http://<upstream>/transcript/capture"
+              },
+              {
+                "body": "hello",
+                "body_encoding": "text",
+                "direction": "receive",
+                "headers": {
+                  "Content-Length": [
+                    "5"
+                  ],
+                  "Date": [
+                    "Tue, 01 Dec 2026 00:00:00 GMT"
+                  ],
+                  "Server": [
+                    "fixture"
+                  ],
+                  "X-DUP": [
+                    "three"
+                  ],
+                  "X-Dup": [
+                    "one"
+                  ],
+                  "X-Pad": [
+                    "v"
+                  ],
+                  "content-type": [
+                    "text/plain"
+                  ],
+                  "x-dup": [
+                    "two"
+                  ]
+                },
+                "id": "<uuid:4>",
+                "metadata": {
+                  "protocol": "http"
+                },
+                "sequence": 1,
+                "status_code": 200,
+                "timestamp": "<string>"
+              }
+            ],
+            "total": 2
+          }
+        }
+      }
+    },
+    {
+      "kind": "tool",
+      "request": {
+        "method": "tools/call",
+        "params": {
+          "name": "resend_http",
+          "arguments": {
+            "flow_id": "<uuid:1>"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "text_json": {
+                "body": "hello",
+                "body_encoding": "text",
+                "duration_ms": "<number>",
+                "headers": [
+                  {
+                    "name": "Content-Length",
+                    "value": "5"
+                  },
+                  {
+                    "name": "Date",
+                    "value": "Tue, 01 Dec 2026 00:00:00 GMT"
+                  },
+                  {
+                    "name": "X-Pad",
+                    "value": "v"
+                  },
+                  {
+                    "name": "X-Dup",
+                    "value": "one"
+                  },
+                  {
+                    "name": "Server",
+                    "value": "fixture"
+                  },
+                  {
+                    "name": "x-dup",
+                    "value": "two"
+                  },
+                  {
+                    "name": "X-DUP",
+                    "value": "three"
+                  },
+                  {
+                    "name": "content-type",
+                    "value": "text/plain"
+                  }
+                ],
+                "status_code": 200,
+                "stream_id": "<uuid:5>"
+              },
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "body": "hello",
+            "body_encoding": "text",
+            "duration_ms": "<number>",
+            "headers": [
+              {
+                "name": "Content-Length",
+                "value": "5"
+              },
+              {
+                "name": "Date",
+                "value": "Tue, 01 Dec 2026 00:00:00 GMT"
+              },
+              {
+                "name": "X-Pad",
+                "value": "v"
+              },
+              {
+                "name": "X-Dup",
+                "value": "one"
+              },
+              {
+                "name": "Server",
+                "value": "fixture"
+              },
+              {
+                "name": "x-dup",
+                "value": "two"
+              },
+              {
+                "name": "X-DUP",
+                "value": "three"
+              },
+              {
+                "name": "content-type",
+                "value": "text/plain"
+              }
+            ],
+            "status_code": 200,
+            "stream_id": "<uuid:5>"
+          }
+        }
+      }
+    },
+    {
+      "kind": "await_flows",
+      "count": 2
+    },
+    {
+      "kind": "tool",
+      "request": {
+        "method": "tools/call",
+        "params": {
+          "name": "query",
+          "arguments": {
+            "resource": "flow",
+            "id": "<uuid:5>"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "content": [
+            {
+              "text_json": {
+                "conn_id": "",
+                "duration_ms": "<number>",
+                "http_version": "http/1.1",
+                "id": "<uuid:5>",
+                "message_count": 2,
+                "method": "GET",
+                "protocol": "http",
+                "raw_response": {
+                  "base64_text": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
+                },
+                "request_body": "",
+                "request_body_encoding": "text",
+                "request_body_truncated": false,
+                "request_headers": {
+                  "Host": [
+                    "<upstream>"
+                  ]
+                },
+                "response_body": "hello",
+                "response_body_encoding": "text",
+                "response_body_truncated": false,
+                "response_headers": {
+                  "Content-Length": [
+                    "5"
+                  ],
+                  "Date": [
+                    "Tue, 01 Dec 2026 00:00:00 GMT"
+                  ],
+                  "Server": [
+                    "fixture"
+                  ],
+                  "X-DUP": [
+                    "three"
+                  ],
+                  "X-Dup": [
+                    "one"
+                  ],
+                  "X-Pad": [
+                    "v"
+                  ],
+                  "content-type": [
+                    "text/plain"
+                  ],
+                  "x-dup": [
+                    "two"
+                  ]
+                },
+                "response_status_code": 200,
+                "scheme": "http",
+                "state": "complete",
+                "timestamp": "<string>",
+                "url": "http://<upstream>/transcript/capture"
+              },
+              "type": "text"
+            }
+          ],
+          "structuredContent": {
+            "conn_id": "",
+            "duration_ms": "<number>",
+            "http_version": "http/1.1",
+            "id": "<uuid:5>",
+            "message_count": 2,
+            "method": "GET",
+            "protocol": "http",
+            "raw_response": {
+              "base64_text": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
+            },
+            "request_body": "",
+            "request_body_encoding": "text",
+            "request_body_truncated": false,
+            "request_headers": {
+              "Host": [
+                "<upstream>"
+              ]
+            },
+            "response_body": "hello",
+            "response_body_encoding": "text",
+            "response_body_truncated": false,
+            "response_headers": {
+              "Content-Length": [
+                "5"
+              ],
+              "Date": [
+                "Tue, 01 Dec 2026 00:00:00 GMT"
+              ],
+              "Server": [
+                "fixture"
+              ],
+              "X-DUP": [
+                "three"
+              ],
+              "X-Dup": [
+                "one"
+              ],
+              "X-Pad": [
+                "v"
+              ],
+              "content-type": [
+                "text/plain"
+              ],
+              "x-dup": [
+                "two"
+              ]
+            },
+            "response_status_code": 200,
+            "scheme": "http",
+            "state": "complete",
+            "timestamp": "<string>",
+            "url": "http://<upstream>/transcript/capture"
+          }
+        }
+      }
+    }
+  ]
+}
