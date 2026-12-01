@@ -83,6 +83,13 @@ type DifferentialMismatch struct {
 // the plain-HTTP forward proxy listening on proxyAddr (a default
 // proxy_start listener) and reports every violated invariant with
 // t.Errorf. Setup failures are t.Fatalf.
+//
+// The call must be the only proxy traffic on h while it runs: it
+// snapshots the recorded flow ids before the proxied leg and requires
+// exactly one new proxy flow afterwards. Do not run it concurrently on
+// one Harness (e.g. t.Parallel subtests sharing h), and do not send other
+// requests through the proxy during the call; use a Harness per
+// parallel subtest instead.
 func (h *Harness) AssertDifferentialHTTP1(t *testing.T, proxyAddr string, spec DifferentialHTTP1Spec) DifferentialHTTP1Result {
 	t.Helper()
 	if spec.Request == nil {
