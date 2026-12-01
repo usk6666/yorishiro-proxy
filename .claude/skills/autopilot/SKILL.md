@@ -268,12 +268,14 @@ Classify with the first matching row:
 `merge` requires **every** one of these:
 - `baseRefName` starts with `integration/`.
 - `mergeable` == MERGEABLE and every check in `statusCheckRollup` concluded SUCCESS, SKIPPED or
-  NEUTRAL, and the `status-check` check is present with SUCCESS or SKIPPED, and the other checks
-  the `main` ruleset requires — `Analyze (actions)`, `Analyze (go)` and
-  `Analyze (javascript-typescript)` (CodeQL) — are each present with SUCCESS.
+  NEUTRAL, and the `status-check` check is present with SUCCESS or SKIPPED.
   `status-check` (ci.yml) runs only when a job in its `needs:` failed or was cancelled, and then
   fails; when every job passed it is SKIPPED, never SUCCESS. Requiring SUCCESS would block every
   merge into an integration branch.
+  CodeQL (`Analyze (actions)`, `Analyze (go)`, `Analyze (javascript-typescript)`) is **not**
+  required here: its default setup runs only on PRs into `main`, so it never reports on a PR into
+  an integration branch, and requiring it would block every merge. The whole milestone is
+  analysed once, on the integration → `main` PR (2-5), where the `main` ruleset requires it.
 - Issue PRs (body has `<!-- autopilot:<ISSUE_ID> -->`): not draft; the latest
   `<!-- autopilot:review-gate` marker says `result=APPROVED`, and no commit is newer than the
   later of that marker and the latest `<!-- autopilot:followup kind=ci` or `kind=conflict`
@@ -424,6 +426,9 @@ Body: `<!-- autopilot:integration <mNN> -->`, the milestone goal, and the list o
 the branch (`gh pr list --state merged --base <branch> --json number,title`) with their Linear
 IDs. No `Resolves` lines — the Issues are already Done. Not draft. Then put
 "PR #<N>: milestone <name> is complete — review and merge into main" under **Needs you**.
+This PR is the first place CodeQL analyses the milestone's code (2-1's merge condition does not
+wait for it). The `main` ruleset blocks the merge until the three `Analyze (...)` checks pass; a
+failure or a new alert there is for the owner to judge before merging.
 Autopilot never merges this PR; conflicts on it are handled by 2-4 while the branch is live.
 
 ---
