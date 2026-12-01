@@ -1,6 +1,7 @@
 package mcptest
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -142,7 +143,7 @@ func (m http1Message) declaredLength() (int, error) {
 		return 0, nil
 	}
 	if len(cl) > 1 {
-		return 0, errors.New("multiple Content-Length headers (framing owned by USK-1023)")
+		return 0, errors.New("multiple Content-Length headers are " + notCovered)
 	}
 	n, err := strconv.Atoi(cl[0])
 	if err != nil || n < 0 {
@@ -151,9 +152,8 @@ func (m http1Message) declaredLength() (int, error) {
 	return n, nil
 }
 
-// validateDifferentialHTTP1Spec rejects inputs the HTTP/1.1 skeleton does
-// not cover, naming the Issue that owns them, rather than widening the
-// allowed-transform table.
+// validateDifferentialHTTP1Spec rejects inputs the HTTP/1.1 oracle does
+// not frame or compare, rather than widening the allowed-transform table.
 func validateDifferentialHTTP1Spec(req, resp []byte) error {
 	if err := validateDifferentialRequest(req); err != nil {
 		return err
@@ -174,17 +174,21 @@ func validateDifferentialRequest(req []byte) error {
 	case !strings.HasPrefix(strings.ToLower(parts[1]), "http://"):
 		return fmt.Errorf("request-target %q is not absolute-form http://; other forms and paths are owned by USK-1028", parts[1])
 	case len(rq.header("Host")) == 0:
-		return errors.New("request has no Host header; the forward proxy then keeps absolute-form (owned by USK-1023)")
+		return errors.New("a request without Host (the forward proxy then keeps absolute-form) is " + notCovered)
 	case rq.ObsFold:
-		return errors.New("request has an obs-fold header line (owned by USK-1023)")
+		return errors.New("a request with an obs-fold header line is " + notCovered)
 	case len(rq.header("Transfer-Encoding")) > 0:
-		return errors.New("request has Transfer-Encoding (owned by USK-1023)")
+		return errors.New("a request with Transfer-Encoding is " + notCovered)
 	case parts[0] == "HEAD":
-		return errors.New("HEAD requests have bodyless responses (owned by USK-1023)")
+		return errors.New("HEAD (bodyless response despite its framing headers) is " + notCovered)
 	}
 	return checkBodyLength("request", rq)
 }
 
+// validateDifferentialResponse accepts a response framed by one
+// Content-Length, by Transfer-Encoding: chunked alone (the body must parse
+// completely with nothing left over), or a bodyless 204 / 304 (Content-Length
+// allowed on 304 only, not compared against the empty body).
 func validateDifferentialResponse(resp []byte) error {
 	rs, err := splitHTTP1Message(resp)
 	if err != nil {
@@ -194,17 +198,45 @@ func validateDifferentialResponse(resp []byte) error {
 	if len(status) < 2 {
 		return fmt.Errorf("status line %q is malformed", rs.StartLine)
 	}
+	te, cl := rs.header("Transfer-Encoding"), rs.header("Content-Length")
 	switch code := status[1]; {
-	case strings.HasPrefix(code, "1") || code == "204" || code == "304":
-		return fmt.Errorf("status %s has no Content-Length framed body (owned by USK-1023)", code)
+	case strings.HasPrefix(code, "1"):
+		return fmt.Errorf("1xx interim response %s is %s", code, notCovered)
 	case rs.ObsFold:
-		return errors.New("response has an obs-fold header line (owned by USK-1023)")
-	case len(rs.header("Transfer-Encoding")) > 0:
-		return errors.New("response has Transfer-Encoding (owned by USK-1023)")
-	case len(rs.header("Content-Length")) == 0:
-		return errors.New("response has no Content-Length; EOF-delimited bodies are owned by USK-1023")
+		return errors.New("a response with an obs-fold header line is " + notCovered)
+	case code == "204" || code == "304":
+		return validateBodylessResponse(code, rs)
+	case len(te) > 0:
+		got, err := readHTTP1Response(bufio.NewReader(bytes.NewReader(resp)))
+		if err != nil {
+			return fmt.Errorf("response: %w", err)
+		}
+		if extra := len(resp) - len(got); extra != 0 {
+			return fmt.Errorf("response has %d bytes after the end of its chunked body", extra)
+		}
+		return nil
+	case len(cl) == 0:
+		return errors.New("a response without Content-Length (EOF-delimited body) is " + notCovered)
 	}
 	return checkBodyLength("response", rs)
+}
+
+// validateBodylessResponse checks a 204 / 304 response: no
+// Transfer-Encoding, no Content-Length on 204 (RFC 9110 §8.6), at most one
+// on 304, and an empty body.
+func validateBodylessResponse(code string, rs http1Message) error {
+	cl := rs.header("Content-Length")
+	switch {
+	case len(rs.header("Transfer-Encoding")) > 0:
+		return fmt.Errorf("status %s with Transfer-Encoding is %s", code, notCovered)
+	case code == "204" && len(cl) > 0:
+		return fmt.Errorf("status 204 with Content-Length is %s", notCovered)
+	case len(cl) > 1:
+		return errors.New("multiple Content-Length headers are " + notCovered)
+	case len(rs.Body) != 0:
+		return fmt.Errorf("status %s must have an empty body, got %d body bytes", code, len(rs.Body))
+	}
+	return nil
 }
 
 func checkBodyLength(side string, m http1Message) error {

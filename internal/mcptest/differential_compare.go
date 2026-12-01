@@ -79,7 +79,7 @@ func compareDifferentialRecording(obs differentialHTTP1Observation) []Differenti
 	for _, m := range rec.Messages {
 		switch {
 		case m.WireLevel != "" && m.WireLevel != "semantic":
-			addIf(true, "unexpected %s overlay message (%s) for a Content-Length framed exchange", m.WireLevel, m.Direction)
+			addIf(true, "unexpected %s overlay message (%s) for a plain HTTP/1.1 exchange", m.WireLevel, m.Direction)
 		case m.Direction == "send":
 			sends = append(sends, m)
 		case m.Direction == "receive":
