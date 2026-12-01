@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "session": "capture_query_resend",
+  "description": "Capture one bodyless GET through the forward proxy, read it back with query (flows, flow, messages), resend it by flow_id and read the resent stream.",
+  "upstream_case": "header-variance",
+  "steps": [
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "proxy_start", "arguments": {"listen_addr": "127.0.0.1:0"}}}
+    },
+    {
+      "kind": "proxy_http",
+      "proxy": "<addr:1>",
+      "http": "GET http://<upstream>/transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+    },
+    {"kind": "await_flows", "count": 1, "origin": "proxy"},
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "flows", "filter": {"origin": "proxy"}}}}
+    },
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "flow", "id": "<uuid:2>"}}}
+    },
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "messages", "id": "<uuid:2>"}}}
+    },
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "resend_http", "arguments": {"flow_id": "<uuid:2>"}}}
+    },
+    {"kind": "await_flows", "count": 2},
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "flow", "id": "<uuid:3>"}}}
+    }
+  ]
+}

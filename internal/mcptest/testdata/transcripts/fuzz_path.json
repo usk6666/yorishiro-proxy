@@ -1,0 +1,35 @@
+{
+  "format_version": 1,
+  "session": "fuzz_path",
+  "description": "Capture one GET, fuzz its path with two payloads via fuzz_http, and read the job back with query fuzz_results.",
+  "upstream_case": "header-variance",
+  "steps": [
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "proxy_start", "arguments": {"listen_addr": "127.0.0.1:0"}}}
+    },
+    {
+      "kind": "proxy_http",
+      "proxy": "<addr:1>",
+      "http": "GET http://<upstream>/transcript/seed HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+    },
+    {"kind": "await_flows", "count": 1, "origin": "proxy"},
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "flows", "filter": {"origin": "proxy"}}}}
+    },
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "fuzz_http", "arguments": {
+        "flow_id": "<uuid:2>",
+        "positions": [{"path": "path", "payloads": ["/transcript/fuzz-a", "/transcript/fuzz-b"]}],
+        "timeout_ms": 10000
+      }}}
+    },
+    {"kind": "await_flows", "count": 3},
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "fuzz_results", "fuzz_id": "<uuid:3>"}}}
+    }
+  ]
+}

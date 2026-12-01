@@ -1,0 +1,53 @@
+{
+  "format_version": 1,
+  "session": "intercept_modify",
+  "description": "Hold a proxied GET with a path intercept rule, inspect the intercept queue, release it with modify_and_forward adding a header, and read the recorded flow with its original and modified variants.",
+  "upstream_case": "header-variance",
+  "steps": [
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "proxy_start", "arguments": {"listen_addr": "127.0.0.1:0"}}}
+    },
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "configure", "arguments": {
+        "operation": "merge",
+        "intercept_rules": {"add": [{
+          "id": "transcript-hold",
+          "enabled": true,
+          "protocol": "http",
+          "direction": "request",
+          "http": {"path_pattern": "^/transcript/held$"}
+        }]}
+      }}}
+    },
+    {
+      "kind": "proxy_http",
+      "proxy": "<addr:1>",
+      "async": "held",
+      "http": "GET http://<upstream>/transcript/held HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+    },
+    {"kind": "await_held", "count": 1},
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "intercept_queue"}}}
+    },
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "intercept", "arguments": {
+        "action": "modify_and_forward",
+        "params": {"intercept_id": "<uuid:1>"},
+        "http": {"headers": [
+          {"name": "Host", "value": "<upstream>"},
+          {"name": "X-Transcript", "value": "modified"}
+        ]}
+      }}}
+    },
+    {"kind": "await_proxy_http", "async": "held"},
+    {"kind": "await_flows", "count": 1, "origin": "proxy"},
+    {
+      "kind": "tool",
+      "request": {"method": "tools/call", "params": {"name": "query", "arguments": {"resource": "flow", "id": "<uuid:2>"}}}
+    }
+  ]
+}
