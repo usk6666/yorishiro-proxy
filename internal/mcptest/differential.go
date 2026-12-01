@@ -36,7 +36,10 @@ type DifferentialHTTP1Spec struct {
 	Request func(upstreamAddr string) []byte
 
 	// Response is written verbatim by the capture upstream for every
-	// request it reads. It must be framed by Content-Length.
+	// request it reads. It must be framed by one Content-Length, by
+	// Transfer-Encoding: chunked alone, or be a bodyless 204 / 304
+	// (validateDifferentialResponse). DifferentialHTTP1Corpus provides a
+	// diverse set.
 	Response []byte
 
 	// SkipResend, when non-empty, skips invariant (iv) with this message.

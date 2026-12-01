@@ -64,8 +64,9 @@ func (u *differentialUpstream) acceptLoop() {
 	}
 }
 
-// serve reads Content-Length framed requests until a read error (EOF,
-// deadline, or close on cleanup).
+// serve reads Content-Length framed requests and writes the response
+// verbatim after each, until a read error (EOF, deadline, or close on
+// cleanup).
 func (u *differentialUpstream) serve(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
@@ -128,7 +129,7 @@ func (u *differentialUpstream) close() {
 }
 
 // differentialRoundTrip writes req to addr over a fresh TCP connection and
-// returns the exact bytes of one Content-Length framed response.
+// returns the exact bytes of one response (see readHTTP1Response).
 func differentialRoundTrip(addr string, req []byte) ([]byte, error) {
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
@@ -139,27 +140,20 @@ func differentialRoundTrip(addr string, req []byte) ([]byte, error) {
 	if _, err := conn.Write(req); err != nil {
 		return nil, fmt.Errorf("write request to %s: %w", addr, err)
 	}
-	resp, err := readHTTP1Message(bufio.NewReader(conn))
+	resp, err := readHTTP1Response(bufio.NewReader(conn))
 	if err != nil {
 		return resp, fmt.Errorf("read response from %s: %w", addr, err)
 	}
 	return resp, nil
 }
 
-// readHTTP1Message reads one Content-Length framed message (head up to the
+// readHTTP1Message reads one Content-Length framed request (head up to the
 // blank line, then exactly Content-Length body bytes) and returns its exact
 // wire bytes.
 func readHTTP1Message(br *bufio.Reader) ([]byte, error) {
 	var buf bytes.Buffer
-	for {
-		line, err := br.ReadBytes('\n')
-		buf.Write(line)
-		if err != nil {
-			return buf.Bytes(), fmt.Errorf("read head: %w", err)
-		}
-		if bytes.Equal(line, []byte("\r\n")) {
-			break
-		}
+	if err := readHTTP1Head(br, &buf); err != nil {
+		return buf.Bytes(), err
 	}
 	m, err := splitHTTP1Message(buf.Bytes())
 	if err != nil {
