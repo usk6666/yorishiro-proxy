@@ -1,6 +1,10 @@
 package mcptest
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // Differential oracle (USK-1022, M49 P1).
 //
@@ -81,5 +85,84 @@ type DifferentialMismatch struct {
 // t.Errorf. Setup failures are t.Fatalf.
 func (h *Harness) AssertDifferentialHTTP1(t *testing.T, proxyAddr string, spec DifferentialHTTP1Spec) DifferentialHTTP1Result {
 	t.Helper()
-	return DifferentialHTTP1Result{}
+	if spec.Request == nil {
+		t.Fatalf("mcptest: DifferentialHTTP1Spec.Request is nil")
+	}
+	if spec.SkipResend != "" && !strings.HasPrefix(spec.SkipResend, "not yet implemented: ") {
+		t.Fatalf("mcptest: DifferentialHTTP1Spec.SkipResend %q must start with \"not yet implemented: \"", spec.SkipResend)
+	}
+	up := startDifferentialUpstream(t, spec.Response)
+	proxyReq := spec.Request(up.addr())
+	if err := validateDifferentialHTTP1Spec(proxyReq, spec.Response); err != nil {
+		t.Fatalf("mcptest: unsupported differential spec: %v", err)
+	}
+
+	// The legs run one after another, so the upstream's n-th hit belongs
+	// to leg n: 1 direct, 2 proxy, 3 resend.
+	var res DifferentialHTTP1Result
+	var err error
+	res.DirectRequest = applyForwardTransforms(proxyReq)
+	if res.ClientViaDirect, err = differentialRoundTrip(up.addr(), res.DirectRequest); err != nil {
+		t.Fatalf("mcptest: direct leg: %v", err)
+	}
+	res.UpstreamViaDirect = differentialWaitHit(t, up, 1)
+
+	seen := h.differentialFlowIDs(t)
+	if res.ClientViaProxy, err = differentialRoundTrip(proxyAddr, proxyReq); err != nil {
+		t.Fatalf("mcptest: proxy leg: %v", err)
+	}
+	res.UpstreamViaProxy = differentialWaitHit(t, up, 2)
+	res.FlowID = h.waitDifferentialFlow(t, seen)
+	var rec differentialRecording
+	res.RecordedRequest, res.RecordedResponse, rec = h.fetchDifferentialRecording(t, res.FlowID)
+
+	obs := differentialHTTP1Observation{
+		ProxyRequest: proxyReq,
+		Response:     spec.Response,
+		Result:       res,
+		Recorded:     rec,
+	}
+	reportDifferentialMismatches(t, compareDifferentialHTTP1(obs))
+
+	wantHits := 2
+	t.Run("iv_resend", func(t *testing.T) {
+		if spec.SkipResend != "" {
+			t.Skip(spec.SkipResend)
+		}
+		res.ResendStreamID = h.differentialResend(t, res.FlowID)
+		wantHits = 3
+		if res.ResendStreamID == res.FlowID {
+			t.Errorf("(iv) resend_http stream_id = %q, the original flow id; want a new stream", res.ResendStreamID)
+		}
+		res.UpstreamViaResend = differentialWaitHit(t, up, 3)
+		obs.Result = res
+		obs.ResendChecked = true
+		var resend []DifferentialMismatch
+		for _, m := range compareDifferentialHTTP1(obs) {
+			if m.Invariant == "(iv)" {
+				resend = append(resend, m)
+			}
+		}
+		reportDifferentialMismatches(t, resend)
+	})
+	if got := up.hitCount(); got != wantHits {
+		t.Errorf("mcptest: upstream read %d requests, want %d (one per leg)", got, wantHits)
+	}
+	return res
+}
+
+func differentialWaitHit(t *testing.T, up *differentialUpstream, n int) []byte {
+	t.Helper()
+	b, err := up.waitHit(n, 10*time.Second)
+	if err != nil {
+		t.Fatalf("mcptest: %v", err)
+	}
+	return b
+}
+
+func reportDifferentialMismatches(t *testing.T, ms []DifferentialMismatch) {
+	t.Helper()
+	for _, m := range ms {
+		t.Errorf("%s %s", m.Invariant, m.Detail)
+	}
 }
