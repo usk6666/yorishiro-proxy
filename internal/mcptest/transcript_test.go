@@ -406,3 +406,82 @@ func TestMaybeWriteTranscriptGolden(t *testing.T) {
 		}
 	})
 }
+
+// transcriptTestErrorGolden renders a one-tool-step golden whose
+// response is resp, with expect_error set when expectError is true.
+func transcriptTestErrorGolden(resp string, expectError bool) []byte {
+	expect := ""
+	if expectError {
+		expect = `"expect_error": true, `
+	}
+	return []byte(`{"format_version": 1, "session": "s", "upstream_case": "c", "steps": [` +
+		`{"kind": "tool", ` + expect + `"request": {"method": "tools/call", "params": {"name": "query"}}, "response": ` + resp + `}]}` + "\n")
+}
+
+// F-1 (PR review): an update run must not bake an unexpected error
+// response into a golden. A positional <uuid:N> that shifted binds a
+// later request to the wrong live id; both runs agree on the resulting
+// error, so agreement alone does not catch it.
+func TestMaybeWriteTranscriptGolden_ErrorResponses(t *testing.T) {
+	cases := []struct {
+		name      string
+		golden    []byte
+		wantWrite bool
+	}{
+		{"tool_is_error_refused", transcriptTestErrorGolden(`{"result": {"content": [], "isError": true}}`, false), false},
+		{"jsonrpc_error_refused", transcriptTestErrorGolden(`{"error": "invalid params"}`, false), false},
+		{"tool_is_error_expected_writes", transcriptTestErrorGolden(`{"result": {"content": [], "isError": true}}`, true), true},
+		{"jsonrpc_error_expected_writes", transcriptTestErrorGolden(`{"error": "invalid params"}`, true), true},
+		{"tool_success_writes", transcriptTestErrorGolden(`{"result": {"content": [], "isError": false}}`, false), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(transcriptUpdateEnv, "1")
+			path := filepath.Join(t.TempDir(), "g.json")
+			written, err := maybeWriteTranscriptGolden(path, tc.golden, tc.golden)
+			_, statErr := os.Stat(path)
+			if tc.wantWrite {
+				if err != nil || !written || statErr != nil {
+					t.Errorf("written=%v err=%v stat=%v, want the golden written", written, err, statErr)
+				}
+				return
+			}
+			if err == nil || written {
+				t.Errorf("written=%v err=%v, want false and an error", written, err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "expect_error") {
+				t.Errorf("err = %v, want it to name expect_error", err)
+			}
+			if !os.IsNotExist(statErr) {
+				t.Errorf("golden written although a tool step returned an unexpected error (stat err %v)", statErr)
+			}
+		})
+	}
+}
+
+func TestLoadTranscript_ExpectError(t *testing.T) {
+	dir := t.TempDir()
+	ok := filepath.Join(dir, "ok.json")
+	if err := os.WriteFile(ok, transcriptTestErrorGolden(`{"error": "x"}`, true), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := LoadTranscript(ok)
+	if err != nil {
+		t.Fatalf("LoadTranscript(tool step with expect_error): %v", err)
+	}
+	// The flag survives a load / marshal round trip, so an update run
+	// keeps it in the rewritten golden.
+	out, err := MarshalTranscript(tr)
+	if err != nil || !bytes.Contains(out, []byte(`"expect_error": true`)) {
+		t.Errorf("MarshalTranscript = %s (err %v), want expect_error kept", out, err)
+	}
+
+	bad := filepath.Join(dir, "bad.json")
+	src := `{"format_version": 1, "session": "s", "upstream_case": "c", "steps": [{"kind": "await_held", "expect_error": true}]}`
+	if err := os.WriteFile(bad, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadTranscript(bad); err == nil || !strings.Contains(err.Error(), "expect_error") {
+		t.Errorf("LoadTranscript(await_held with expect_error) err = %v, want one naming expect_error", err)
+	}
+}
