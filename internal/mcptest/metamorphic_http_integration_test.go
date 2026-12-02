@@ -23,10 +23,13 @@ const (
 	metamorphicHTTPPath     = "/metamorphic/get"
 	metamorphicHTTPResponse = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 	// metamorphicNoResendRaw is the skip reason for comparing a resend's
-	// recorded raw_request: RecordStep runs before the Layer encodes the
-	// synthetic request, so the send row of a resend / fuzz stream has no
-	// wire bytes (query(flow) omits raw_request).
-	metamorphicNoResendRaw = "not yet implemented: resend_http / fuzz_http send rows record no wire bytes (found by USK-1024)"
+	// recorded raw_request. The skip is unconditional so a regression
+	// cannot hide behind it once the gap is closed: the fix deletes the
+	// t.Skip line and the assertion after it takes effect.
+	metamorphicNoResendRaw = "not yet implemented: the send row of a stream created by resend_http or fuzz_http " +
+		"(internal/mcp/resend_http.go, internal/mcp/fuzz_http.go) records no wire bytes, so query(resource: flow) " +
+		"returns an empty raw_request: RecordStep records the synthetic request envelope before the HTTP/1.x Layer " +
+		"encodes it, and the encoded bytes are never written back to the recorded send row"
 )
 
 type metamorphicHTTPFixture struct {
@@ -98,9 +101,7 @@ func TestE2E_Metamorphic_ResendHTTPIdempotent(t *testing.T) {
 	mcptest.AssertBytesEqual(t, "resend wire request (got) vs transformed original (want)", wire, f.want)
 	mcptest.AssertHTTPRequestL7Equal(t, mcptest.FirstMessage(t, ex.Messages, "send"), f.original)
 	t.Run("recorded_raw_request", func(t *testing.T) {
-		if len(ex.RawRequest) == 0 {
-			t.Skip(metamorphicNoResendRaw)
-		}
+		t.Skip(metamorphicNoResendRaw)
 		mcptest.AssertBytesEqual(t, "resend raw_request (got) vs transformed original (want)", ex.RawRequest, f.want)
 	})
 
@@ -142,9 +143,7 @@ func TestE2E_Metamorphic_FuzzHTTPIdentityVariant(t *testing.T) {
 	ex := f.h.RecordedExchange(t, id)
 	mcptest.AssertHTTPRequestL7Equal(t, mcptest.FirstMessage(t, ex.Messages, "send"), f.original)
 	t.Run("recorded_raw_request", func(t *testing.T) {
-		if len(ex.RawRequest) == 0 {
-			t.Skip(metamorphicNoResendRaw)
-		}
+		t.Skip(metamorphicNoResendRaw)
 		mcptest.AssertBytesEqual(t, "identity variant raw_request (got) vs transformed original (want)", ex.RawRequest, f.want)
 	})
 }

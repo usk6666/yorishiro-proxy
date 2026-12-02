@@ -148,21 +148,31 @@ func TestE2E_Metamorphic_ResendGRPCIdempotent(t *testing.T) {
 	mcptest.AssertGRPCStartEqual(t, start[0], origStart[0])
 	mcptest.AssertGRPCDataEqual(t, data[0], origData[0])
 	t.Run("content_type", func(t *testing.T) {
-		if start[0].Metadata["grpc_content_type"] != origStart[0].Metadata["grpc_content_type"] {
-			// buildResendGRPCStartEnvelope hard-codes application/grpc+proto.
-			t.Skip("not yet implemented: resend_grpc does not inherit the recorded content-type (found by USK-1024)")
-		}
+		// Unconditional so a regression cannot hide behind the skip once
+		// the gap is closed: the fix deletes the t.Skip line.
+		t.Skip("not yet implemented: resend_grpc (and fuzz_grpc, which shares the builder) does not inherit " +
+			"the recorded gRPC content-type: buildResendGRPCStartEnvelope in internal/mcp/resend_grpc_helpers.go " +
+			"hard-codes ContentType: \"application/grpc+proto\", so a flow recorded with any other content-type " +
+			"(e.g. application/grpc) is resent with a different content-type header")
 		mcptest.AssertGRPCContentTypeEqual(t, start[0], origStart[0])
 	})
 }
 
 // rawCaptureUpstream reads exactly n bytes per connection, records them,
 // answers "ack:" + those bytes and closes, so resend_raw / fuzz_raw see EOF.
+// t.Cleanup closes the listener and every accepted connection and waits
+// for the accept loop and every serve goroutine to return.
 type rawCaptureUpstream struct {
-	ln  net.Listener
-	n   int
-	mu  sync.Mutex
-	got [][]byte
+	ln     net.Listener
+	n      int
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	got    [][]byte
+	conns  []net.Conn
+	closed bool
+	// hit is a one-slot wake-up: serve never blocks on it, and wait
+	// re-checks len(got) under mu after every wake-up, so a dropped
+	// notification (slot already full) is never a missed one.
 	hit chan struct{}
 }
 
@@ -172,21 +182,35 @@ func startRawCaptureUpstream(t *testing.T, n int) *rawCaptureUpstream {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	u := &rawCaptureUpstream{ln: ln, n: n, hit: make(chan struct{}, 16)}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go u.serve(c)
-		}
-	}()
+	u := &rawCaptureUpstream{ln: ln, n: n, hit: make(chan struct{}, 1)}
+	t.Cleanup(u.close)
+	u.wg.Add(1)
+	go u.acceptLoop()
 	return u
 }
 
+func (u *rawCaptureUpstream) acceptLoop() {
+	defer u.wg.Done()
+	for {
+		c, err := u.ln.Accept()
+		if err != nil {
+			return
+		}
+		u.mu.Lock()
+		if u.closed {
+			u.mu.Unlock()
+			_ = c.Close()
+			return
+		}
+		u.conns = append(u.conns, c)
+		u.wg.Add(1)
+		u.mu.Unlock()
+		go u.serve(c)
+	}
+}
+
 func (u *rawCaptureUpstream) serve(c net.Conn) {
+	defer u.wg.Done()
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	buf := make([]byte, u.n)
@@ -194,8 +218,24 @@ func (u *rawCaptureUpstream) serve(c net.Conn) {
 	u.mu.Lock()
 	u.got = append(u.got, buf[:n])
 	u.mu.Unlock()
-	u.hit <- struct{}{}
+	select {
+	case u.hit <- struct{}{}:
+	default:
+	}
 	_, _ = c.Write(append([]byte("ack:"), buf[:n]...))
+}
+
+func (u *rawCaptureUpstream) close() {
+	u.mu.Lock()
+	u.closed = true
+	conns := u.conns
+	u.conns = nil
+	u.mu.Unlock()
+	_ = u.ln.Close()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	u.wg.Wait()
 }
 
 func (u *rawCaptureUpstream) wait(t *testing.T, k int) []byte {
