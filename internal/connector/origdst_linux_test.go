@@ -21,17 +21,24 @@ func TestPlatformOriginalDst_NonNATedConnection(t *testing.T) {
 		name       string
 		listenAddr string
 		dialHost   string
+		// optional rows depend on host networking (wildcard binds, IPv6)
+		// that a sandbox may not offer; they skip instead of failing when
+		// the bind or dial is refused. IPv4 loopback is always available.
+		optional bool
 	}{
 		{name: "IPv4 loopback listener", listenAddr: "127.0.0.1:0", dialHost: "127.0.0.1"},
-		{name: "IPv4 wildcard listener", listenAddr: "0.0.0.0:0", dialHost: "127.0.0.1"},
-		{name: "dual-stack wildcard listener, IPv4 client", listenAddr: "[::]:0", dialHost: "127.0.0.1"},
-		{name: "IPv6 loopback listener", listenAddr: "[::1]:0", dialHost: "::1"},
+		{name: "IPv4 wildcard listener", listenAddr: "0.0.0.0:0", dialHost: "127.0.0.1", optional: true},
+		{name: "dual-stack wildcard listener, IPv4 client", listenAddr: "[::]:0", dialHost: "127.0.0.1", optional: true},
+		{name: "IPv6 loopback listener", listenAddr: "[::1]:0", dialHost: "::1", optional: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := ListenTCP(tc.listenAddr)
 			if err != nil {
-				t.Skipf("listen %s: %v", tc.listenAddr, err)
+				if tc.optional {
+					t.Skipf("cannot bind %s in this environment: %v", tc.listenAddr, err)
+				}
+				t.Fatalf("listen %s: %v", tc.listenAddr, err)
 			}
 			defer ln.Close()
 			_, port, _ := net.SplitHostPort(ln.Addr().String())
@@ -48,7 +55,10 @@ func TestPlatformOriginalDst_NonNATedConnection(t *testing.T) {
 			}()
 			client, err := net.Dial("tcp", net.JoinHostPort(tc.dialHost, port))
 			if err != nil {
-				t.Skipf("dial %s: %v", tc.dialHost, err)
+				if tc.optional {
+					t.Skipf("cannot dial %s in this environment: %v", tc.dialHost, err)
+				}
+				t.Fatalf("dial %s: %v", tc.dialHost, err)
 			}
 			defer client.Close()
 			server, ok := <-done
