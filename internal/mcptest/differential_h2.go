@@ -1,6 +1,10 @@
 package mcptest
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+)
 
 // Differential oracle for HTTP/2 (USK-1431).
 //
@@ -73,6 +77,104 @@ type DifferentialH2Result struct {
 // on h while it runs.
 func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec DifferentialH2Spec) DifferentialH2Result {
 	t.Helper()
-	t.Fatalf("mcptest: AssertDifferentialH2: not implemented")
-	return DifferentialH2Result{}
+	if spec.Request == nil {
+		t.Fatalf("mcptest: DifferentialH2Spec.Request is nil")
+	}
+	up := startDifferentialH2Upstream(t, spec.Response)
+	res := DifferentialH2Result{Request: spec.Request(up.addr())}
+	for name, m := range map[string]H2Message{"Request": res.Request, "Response": spec.Response} {
+		if err := validateDifferentialH2Message(m); err != nil {
+			t.Fatalf("mcptest: unsupported DifferentialH2Spec.%s: %v", name, err)
+		}
+	}
+
+	// The legs run one after another, so the upstream's n-th hit belongs
+	// to leg n: 1 direct, 2 proxy.
+	var err error
+	if res.ClientViaDirect, err = differentialH2Leg("", up.addr(), res.Request); err != nil {
+		t.Fatalf("mcptest: direct leg: %v", err)
+	}
+	res.UpstreamViaDirect = differentialH2WaitHit(t, up, 1)
+
+	seen := h.differentialFlowIDs(t)
+	if res.ClientViaProxy, err = differentialH2Leg(proxyAddr, up.addr(), res.Request); err != nil {
+		t.Fatalf("mcptest: proxy leg: %v", err)
+	}
+	res.UpstreamViaProxy = differentialH2WaitHit(t, up, 2)
+	res.FlowID = h.waitDifferentialFlow(t, seen)
+
+	var rec differentialH2Recording
+	rec.RawRequest, rec.RawResponse, rec.differentialRecording = h.fetchDifferentialRecording(t, res.FlowID)
+	rec.RequestHeaders, rec.ResponseHeaders = h.fetchDifferentialHeaderMaps(t, res.FlowID)
+
+	var ms []DifferentialMismatch
+	res.RecordedRequest, res.RecordedResponse, ms = compareDifferentialH2(differentialH2Observation{
+		Response: spec.Response,
+		Result:   res,
+		Recorded: rec,
+	})
+	reportDifferentialMismatches(t, ms)
+
+	res.UpstreamHits = up.hitCount()
+	if res.UpstreamHits != 2 {
+		t.Errorf("mcptest: h2 upstream decoded %d requests, want 2 (one per leg)", res.UpstreamHits)
+	}
+	return res
+}
+
+func differentialH2Leg(proxyAddr, target string, req H2Message) (H2Message, error) {
+	conn, err := differentialH2Dial(proxyAddr, target)
+	if err != nil {
+		return H2Message{}, err
+	}
+	return differentialH2RoundTrip(conn, req)
+}
+
+func differentialH2WaitHit(t *testing.T, up *differentialH2Upstream, n int) H2Message {
+	t.Helper()
+	m, err := up.waitHit(n, differentialPollTimeout)
+	if err != nil {
+		t.Fatalf("mcptest: %v", err)
+	}
+	return m
+}
+
+// validateDifferentialH2Message rejects messages the oracle's writer and
+// readers cannot carry: an open-ended stream (a reader would wait for
+// ever), a DATA frame over the default SETTINGS_MAX_FRAME_SIZE, or more
+// DATA than the default flow-control window (the oracle sends no
+// WINDOW_UPDATE).
+func validateDifferentialH2Message(m H2Message) error {
+	if len(m.Headers) == 0 {
+		return fmt.Errorf("no headers")
+	}
+	if m.End.Kind != H2EndStream && m.End.Kind != H2EndReset {
+		return fmt.Errorf("the stream must end with END_STREAM or RST_STREAM, got %s", m.End)
+	}
+	total := 0
+	for i, d := range m.Data {
+		if len(d) > h2MaxFrame {
+			return fmt.Errorf("DATA frame %d is %d bytes, over %d", i, len(d), h2MaxFrame)
+		}
+		total += len(d)
+	}
+	if total > 65535 {
+		return fmt.Errorf("%d DATA bytes exceed the default 65535-byte flow-control window", total)
+	}
+	return nil
+}
+
+// fetchDifferentialHeaderMaps returns query(flow) request_headers and
+// response_headers (an unordered map view).
+func (h *Harness) fetchDifferentialHeaderMaps(t *testing.T, id string) (req, resp map[string][]string) {
+	t.Helper()
+	res := h.MustOK(t, "query", map[string]any{"resource": "flow", "id": id})
+	var flow struct {
+		RequestHeaders  map[string][]string `json:"request_headers"`
+		ResponseHeaders map[string][]string `json:"response_headers"`
+	}
+	if err := json.Unmarshal([]byte(res.Text), &flow); err != nil {
+		t.Fatalf("mcptest: decode query(flow): %v (text=%q)", err, res.Text)
+	}
+	return flow.RequestHeaders, flow.ResponseHeaders
 }
