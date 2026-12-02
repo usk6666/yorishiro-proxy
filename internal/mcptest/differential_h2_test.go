@@ -343,3 +343,27 @@ func TestRebuildH2Recorded(t *testing.T) {
 		t.Errorf("bodyless rebuild = %+v, %+v", got, ms)
 	}
 }
+
+// TestValidateDifferentialH2Spec: a client-reset Request is rejected (the
+// proxy relays no response for it, so the proxy leg would only time out),
+// while a Response may end with RST_STREAM.
+func TestValidateDifferentialH2Spec(t *testing.T) {
+	reset := H2StreamEnd{Kind: H2EndReset, Code: 8}
+
+	if err := validateDifferentialH2Spec(diffH2TestRequest(), diffH2TestResponse()); err != nil {
+		t.Errorf("END_STREAM request + response: %v, want nil", err)
+	}
+
+	resp := diffH2TestResponse()
+	resp.End = reset
+	if err := validateDifferentialH2Spec(diffH2TestRequest(), resp); err != nil {
+		t.Errorf("RST_STREAM response: %v, want nil", err)
+	}
+
+	req := diffH2TestRequest()
+	req.End = reset
+	err := validateDifferentialH2Spec(req, diffH2TestResponse())
+	if err == nil || !strings.Contains(err.Error(), "Request") {
+		t.Errorf("RST_STREAM request: err = %v, want a Request error", err)
+	}
+}
