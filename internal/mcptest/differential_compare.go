@@ -30,6 +30,8 @@ type differentialRecording struct {
 }
 
 type differentialMessage struct {
+	// Sequence orders rows within one (direction, wire level).
+	Sequence  int
 	Direction string
 	WireLevel string
 	RawBytes  []byte
