@@ -115,8 +115,12 @@ func TestProxyStart_DefaultAddr(t *testing.T) {
 		// The default listen address is a fixed port that another process
 		// on the host may own; only that bind conflict is environmental.
 		// Any other failure is a real regression of the default-addr path.
+		// The error reaches us as MCP tool-result text, so errors.Is
+		// (syscall.EADDRINUSE) is not available; match both the POSIX
+		// EADDRINUSE text and Windows' WSAEADDRINUSE text.
 		text := proxyStartErrorText(result)
-		if strings.Contains(text, "address already in use") {
+		if strings.Contains(text, "address already in use") ||
+			strings.Contains(text, "Only one usage of each socket address") {
 			t.Skipf("127.0.0.1:8080 already in use on this host: %v", text)
 		}
 		t.Fatalf("proxy_start with default addr: %v", text)
