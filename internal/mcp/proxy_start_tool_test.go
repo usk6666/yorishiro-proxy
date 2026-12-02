@@ -112,8 +112,14 @@ func TestProxyStart_DefaultAddr(t *testing.T) {
 	}
 
 	if result.IsError {
-		// Port 127.0.0.1:8080 might be in use; skip the test.
-		t.Skipf("proxy_start with default addr failed (port likely in use): %v", result.Content)
+		// The default listen address is a fixed port that another process
+		// on the host may own; only that bind conflict is environmental.
+		// Any other failure is a real regression of the default-addr path.
+		text := proxyStartErrorText(result)
+		if strings.Contains(text, "address already in use") {
+			t.Skipf("127.0.0.1:8080 already in use on this host: %v", text)
+		}
+		t.Fatalf("proxy_start with default addr: %v", text)
 	}
 
 	out := unmarshalProxyStartResult(t, result)

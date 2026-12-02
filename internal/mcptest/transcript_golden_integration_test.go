@@ -78,7 +78,7 @@ func TestE2E_TranscriptGolden(t *testing.T) {
 // transcripts, so the normalization leaves nothing volatile behind.
 func TestE2E_TranscriptReplayIsStable(t *testing.T) {
 	if transcriptUpdating() {
-		t.Skip("golden update run")
+		t.Skip("golden update run (MCPTEST_UPDATE_GOLDEN=1): replay comparisons are skipped while goldens are rewritten")
 	}
 	for _, s := range transcriptSessions {
 		t.Run(s, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestE2E_TranscriptReplayIsStable(t *testing.T) {
 // comparison reports it.
 func TestE2E_TranscriptDetectsChangedOutput(t *testing.T) {
 	if transcriptUpdating() {
-		t.Skip("golden update run")
+		t.Skip("golden update run (MCPTEST_UPDATE_GOLDEN=1): replay comparisons are skipped while goldens are rewritten")
 	}
 	const from, to = "/transcript/capture", "/transcript/perturbed"
 	golden := loadTranscriptOrFatal(t, "capture_query_resend")

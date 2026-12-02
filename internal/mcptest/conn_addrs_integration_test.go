@@ -213,7 +213,7 @@ func TestE2E_ConnAddrs_EntryPaths_Full(t *testing.T) {
 
 	t.Run("jsonl_export", func(t *testing.T) {
 		if plainStreamID == "" {
-			t.Skip("plain_http_forward did not record a stream")
+			t.Skip("prerequisite subtest plain_http_forward failed or did not run (e.g. -run filter); its failure is reported there")
 		}
 		const outName = "conn-addrs-export.jsonl"
 		h.MustOK(t, "manage", map[string]any{
