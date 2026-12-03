@@ -306,6 +306,37 @@ func TestCollectDifferentialRawRows_Errors(t *testing.T) {
 	}
 }
 
+func TestIndexDifferentialRawExport(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString
+	data := []byte(`{"stream":{"id":"other"},"flows":[{"id":"x","raw_bytes":"` + b64([]byte("nope")) + `"}]}` + "\n" +
+		`{"stream":{"id":"s1"},"flows":[{"id":"a","raw_bytes":"` + b64([]byte("\x00\xff")) + `"},{"id":"b"}]}` + "\n")
+	raw, err := indexDifferentialRawExport(data, "s1")
+	if err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	if len(raw) != 2 || !bytes.Equal(raw["a"], []byte("\x00\xff")) || len(raw["b"]) != 0 {
+		t.Errorf("index = %q, want a=\\x00\\xff and an empty b", raw)
+	}
+	if _, ok := raw["x"]; ok {
+		t.Errorf("index carries a message of another stream")
+	}
+	chunks := []differentialRawChunk{{ID: "a"}, {ID: "b"}, {ID: "missing"}}
+	attachDifferentialRawBytes(chunks, raw)
+	if !chunks[0].HasRaw || !bytes.Equal(chunks[0].Raw, []byte("\x00\xff")) || !chunks[1].HasRaw || chunks[2].HasRaw {
+		t.Errorf("attach = %+v", chunks)
+	}
+
+	for name, bad := range map[string]string{
+		"stream absent": `{"stream":{"id":"other"},"flows":[]}`,
+		"bad json":      `{`,
+		"bad base64":    `{"stream":{"id":"s1"},"flows":[{"id":"a","raw_bytes":"!!"}]}`,
+	} {
+		if _, err := indexDifferentialRawExport([]byte(bad), "s1"); err == nil {
+			t.Errorf("%s: index succeeded, want an error", name)
+		}
+	}
+}
+
 func equalInts(a, b []int) bool {
 	if len(a) != len(b) {
 		return false

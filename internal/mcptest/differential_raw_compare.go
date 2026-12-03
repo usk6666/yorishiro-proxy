@@ -3,6 +3,7 @@ package mcptest
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"sort"
 )
@@ -135,6 +136,16 @@ func compareDifferentialRawRecording(obs differentialRawObservation) []Different
 		got := concatDifferentialRawChunks(chunks)
 		addIf(!bytes.Equal(got, d.want), "recorded %s chunks concatenated (got) vs %s (want): %s",
 			d.dir, d.what, diffBytes(got, d.want))
+		// The L4 projection (Flow.RawBytes) is stored separately from the
+		// body, so it is checked on its own: a regression in only one of
+		// the two projections must not pass.
+		var raw []byte
+		for _, c := range chunks {
+			addIf(!c.HasRaw, "%s chunk sequence %d has no exported raw_bytes row", d.dir, c.Sequence)
+			raw = append(raw, c.Raw...)
+		}
+		addIf(!bytes.Equal(raw, d.want), "recorded %s raw_bytes concatenated (got) vs %s (want): %s",
+			d.dir, d.what, diffBytes(raw, d.want))
 	}
 	return out
 }
@@ -156,6 +167,7 @@ func concatDifferentialRawChunks(chunks []differentialRawChunk) []byte {
 
 // differentialRawRow is one query(messages) row as returned on the wire.
 type differentialRawRow struct {
+	ID           string            `json:"id"`
 	Sequence     int               `json:"sequence"`
 	Direction    string            `json:"direction"`
 	WireLevel    string            `json:"wire_level"`
@@ -186,6 +198,7 @@ func collectDifferentialRawRows(fetch func(offset int) (differentialRawPage, err
 				return nil, fmt.Errorf("%s row sequence %d: %w", r.Direction, r.Sequence, err)
 			}
 			out = append(out, differentialRawChunk{
+				ID:        r.ID,
 				Sequence:  r.Sequence,
 				Direction: r.Direction,
 				WireLevel: r.WireLevel,
@@ -216,5 +229,54 @@ func decodeDifferentialRawBody(body, encoding string) ([]byte, error) {
 		return b, nil
 	default:
 		return nil, fmt.Errorf("unknown body_encoding %q", encoding)
+	}
+}
+
+// differentialRawExportLine is the part of a manage export_flows JSONL
+// line the oracle reads: each message's id and base64 raw_bytes.
+type differentialRawExportLine struct {
+	Stream *struct {
+		ID string `json:"id"`
+	} `json:"stream"`
+	Flows []struct {
+		ID       string `json:"id"`
+		RawBytes string `json:"raw_bytes"`
+	} `json:"flows"`
+}
+
+// indexDifferentialRawExport returns the decoded raw_bytes of every
+// message of stream id in the JSONL export data, keyed by message id. A
+// message without raw bytes maps to an empty slice. It fails when the
+// stream is absent.
+func indexDifferentialRawExport(data []byte, id string) (map[string][]byte, error) {
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var rec differentialRawExportLine
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return nil, fmt.Errorf("decode export line: %w", err)
+		}
+		if rec.Stream == nil || rec.Stream.ID != id {
+			continue
+		}
+		out := make(map[string][]byte, len(rec.Flows))
+		for _, f := range rec.Flows {
+			raw, err := base64.StdEncoding.DecodeString(f.RawBytes)
+			if err != nil {
+				return nil, fmt.Errorf("message %s: decode raw_bytes: %w", f.ID, err)
+			}
+			out[f.ID] = raw
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("stream %s not in the export", id)
+}
+
+// attachDifferentialRawBytes sets each chunk's Raw / HasRaw from raw
+// (message id -> raw bytes).
+func attachDifferentialRawBytes(chunks []differentialRawChunk, raw map[string][]byte) {
+	for i := range chunks {
+		chunks[i].Raw, chunks[i].HasRaw = raw[chunks[i].ID]
 	}
 }
