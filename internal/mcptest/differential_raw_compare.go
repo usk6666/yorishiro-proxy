@@ -52,6 +52,9 @@ type differentialRawChunk struct {
 	WireLevel string
 	// Variant is metadata["variant"]; empty for an unmodified chunk.
 	Variant string
+	// Metadata is the row's whole metadata map (the WebSocket oracle
+	// reads ws_opcode / ws_fin / ws_compressed / ws_close_* from it).
+	Metadata map[string]string
 	// Body is the L7 projection (Flow.Body = RawMessage.Bytes).
 	Body []byte
 	// Raw is the separately stored L4 projection (Flow.RawBytes, from
@@ -203,6 +206,7 @@ func collectDifferentialRawRows(fetch func(offset int) (differentialRawPage, err
 				Direction: r.Direction,
 				WireLevel: r.WireLevel,
 				Variant:   r.Metadata["variant"],
+				Metadata:  r.Metadata,
 				Body:      body,
 			})
 		}
