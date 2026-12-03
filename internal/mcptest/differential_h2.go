@@ -33,9 +33,9 @@ import (
 // DifferentialH2Spec describes one request for AssertDifferentialH2.
 type DifferentialH2Spec struct {
 	// Request returns the request the client sends, given the upstream's
-	// host:port (use it as :authority). It must end with END_STREAM or
-	// RST_STREAM. Both legs send it unchanged on stream 1 of a fresh
-	// connection.
+	// host:port (use it as :authority). It must end with END_STREAM (a
+	// client-reset stream gets no relayed response). Both legs send it
+	// unchanged on stream 1 of a fresh connection.
 	Request func(upstreamAddr string) H2Message
 
 	// Response is written verbatim by the upstream for every request it
@@ -82,10 +82,8 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 	}
 	up := startDifferentialH2Upstream(t, spec.Response)
 	res := DifferentialH2Result{Request: spec.Request(up.addr())}
-	for name, m := range map[string]H2Message{"Request": res.Request, "Response": spec.Response} {
-		if err := validateDifferentialH2Message(m); err != nil {
-			t.Fatalf("mcptest: unsupported DifferentialH2Spec.%s: %v", name, err)
-		}
+	if err := validateDifferentialH2Spec(res.Request, spec.Response); err != nil {
+		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
 	}
 
 	// The legs run one after another, so the upstream's n-th hit belongs
@@ -137,6 +135,23 @@ func differentialH2WaitHit(t *testing.T, up *differentialH2Upstream, n int) H2Me
 		t.Fatalf("mcptest: %v", err)
 	}
 	return m
+}
+
+// validateDifferentialH2Spec validates both messages of a spec. The
+// Request must end with END_STREAM: the test upstream answers every
+// completed stream, reset ones included, but the proxy relays no response
+// for a client-reset stream, so the proxy leg would only time out.
+func validateDifferentialH2Spec(req, resp H2Message) error {
+	if err := validateDifferentialH2Message(req); err != nil {
+		return fmt.Errorf("spec.Request: %w", err)
+	}
+	if req.End.Kind != H2EndStream {
+		return fmt.Errorf("spec.Request: the stream must end with END_STREAM, got %s", req.End)
+	}
+	if err := validateDifferentialH2Message(resp); err != nil {
+		return fmt.Errorf("spec.Response: %w", err)
+	}
+	return nil
 }
 
 // validateDifferentialH2Message rejects messages the oracle's writer and
