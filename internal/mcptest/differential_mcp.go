@@ -112,6 +112,7 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 	})
 	var msgs struct {
 		Messages []struct {
+			Sequence  int    `json:"sequence"`
 			Direction string `json:"direction"`
 			WireLevel string `json:"wire_level"`
 			RawBytes  string `json:"raw_bytes"`
@@ -122,6 +123,7 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 	}
 	for _, m := range msgs.Messages {
 		rec.Messages = append(rec.Messages, differentialMessage{
+			Sequence:  m.Sequence,
 			Direction: m.Direction,
 			WireLevel: m.WireLevel,
 			RawBytes:  differentialB64(t, "raw_bytes", m.RawBytes),
