@@ -43,12 +43,22 @@ type differentialRawRecording struct {
 
 // differentialRawChunk is one recorded message row with its body decoded.
 type differentialRawChunk struct {
+	// ID is the recorded message (flow) id; it keys the chunk's raw bytes
+	// in the JSONL export.
+	ID        string
 	Sequence  int
 	Direction string
 	WireLevel string
 	// Variant is metadata["variant"]; empty for an unmodified chunk.
 	Variant string
-	Body    []byte
+	// Body is the L7 projection (Flow.Body = RawMessage.Bytes).
+	Body []byte
+	// Raw is the separately stored L4 projection (Flow.RawBytes, from
+	// Envelope.Raw), read from manage export_flows because query(messages)
+	// emits raw_bytes only for rows without a body. HasRaw is false when
+	// the export carried no row with this chunk's ID.
+	Raw    []byte
+	HasRaw bool
 }
 
 // compareDifferentialRaw returns every violated invariant of a raw TCP

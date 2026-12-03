@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -24,13 +25,21 @@ var (
 func diffRawSplit(dir string, b []byte, seq0 int, sizes ...int) []differentialRawChunk {
 	var out []differentialRawChunk
 	for _, n := range sizes {
-		out = append(out, differentialRawChunk{Sequence: seq0 + len(out), Direction: dir, WireLevel: "semantic", Body: append([]byte(nil), b[:n]...)})
+		out = append(out, diffRawChunk(dir, seq0+len(out), b[:n]))
 		b = b[n:]
 	}
 	if len(b) > 0 {
-		out = append(out, differentialRawChunk{Sequence: seq0 + len(out), Direction: dir, WireLevel: "semantic", Body: append([]byte(nil), b...)})
+		out = append(out, diffRawChunk(dir, seq0+len(out), b))
 	}
 	return out
+}
+
+// diffRawChunk is a faithful semantic chunk: Raw equals Body.
+func diffRawChunk(dir string, seq int, b []byte) differentialRawChunk {
+	return differentialRawChunk{
+		ID: fmt.Sprintf("%s-%d", dir, seq), Sequence: seq, Direction: dir, WireLevel: "semantic",
+		Body: append([]byte(nil), b...), Raw: append([]byte(nil), b...), HasRaw: true,
+	}
 }
 
 func diffRawGoodObservation() differentialRawObservation {
@@ -155,6 +164,25 @@ func TestCompareDifferentialRaw_EachMutationUnderItsOwnInvariant(t *testing.T) {
 			c.Sequence = 99
 			o.Recorded.Chunks = append(o.Recorded.Chunks, c)
 		}, "(iii)", "recorded receive"},
+		{"recorded send raw_bytes 1 byte changed", func(o *differentialRawObservation) {
+			i := chunkIdx(o, "send", 1)
+			o.Recorded.Chunks[i].Raw = flip(o.Recorded.Chunks[i].Raw, 2)
+		}, "(iii)", "recorded send raw_bytes"},
+		{"recorded send raw_bytes 1 byte dropped", func(o *differentialRawObservation) {
+			i := chunkIdx(o, "send", 0)
+			o.Recorded.Chunks[i].Raw = drop(o.Recorded.Chunks[i].Raw, 0)
+		}, "(iii)", "recorded send raw_bytes"},
+		{"recorded receive raw_bytes 1 byte changed", func(o *differentialRawObservation) {
+			i := chunkIdx(o, "receive", 1)
+			o.Recorded.Chunks[i].Raw = flip(o.Recorded.Chunks[i].Raw, 0)
+		}, "(iii)", "recorded receive raw_bytes"},
+		{"recorded receive raw_bytes empty", func(o *differentialRawObservation) {
+			o.Recorded.Chunks[chunkIdx(o, "receive", 0)].Raw = nil
+		}, "(iii)", "recorded receive raw_bytes"},
+		{"recorded send raw_bytes missing from the export", func(o *differentialRawObservation) {
+			i := chunkIdx(o, "send", 1)
+			o.Recorded.Chunks[i].Raw, o.Recorded.Chunks[i].HasRaw = nil, false
+		}, "(iii)", "no exported raw_bytes"},
 		{"duplicate sequence", func(o *differentialRawObservation) {
 			o.Recorded.Chunks[chunkIdx(o, "send", 1)].Sequence = o.Recorded.Chunks[chunkIdx(o, "send", 0)].Sequence
 		}, "(iii)", "share sequence"},
