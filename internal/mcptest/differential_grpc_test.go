@@ -312,7 +312,7 @@ func TestCompareDifferentialGRPC_MutationsAreReported(t *testing.T) {
 		}, "(ii)", "2 LPMs, want 3"},
 		{"(ii) response LPM length tampered via proxy", func(t *testing.T, o *differentialGRPCObservation) {
 			o.Result.ClientViaProxy = diffGRPCTestBumpLength(o.Result.ClientViaProxy)
-		}, "(ii)", "LPM"},
+		}, "(ii)", "LPM 0 length 3, want 2"},
 		{"(ii) grpc-status changed via proxy", func(t *testing.T, o *differentialGRPCObservation) {
 			o.Result.ClientViaProxy.Trailers = diffGRPCTestSetField(o.Result.ClientViaProxy.Trailers, "grpc-status", "0")
 		}, "(ii)", `"grpc-status: 0"`},
