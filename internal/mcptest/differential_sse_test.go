@@ -261,8 +261,9 @@ func TestDifferentialSSEUpstream_WritesExactlyTheScript(t *testing.T) {
 }
 
 // TestDifferentialSSEUpstream_SplitWritesArriveSeparately: with MaxWrite
-// the pause between writes makes each write its own read on the peer,
-// so the proxy really sees an event cut mid-line.
+// the pause between writes splits the response across more than one
+// read on the peer, so the proxy really sees an event cut mid-line. The
+// exact read boundaries are up to the kernel and are not asserted.
 func TestDifferentialSSEUpstream_SplitWritesArriveSeparately(t *testing.T) {
 	response := append(differentialSSEHead(DifferentialSSEConnectionClose), "data: abcdefghij\n\n"...)
 	up := startDifferentialSSEUpstream(t, response, 4, false, 5*time.Second)
