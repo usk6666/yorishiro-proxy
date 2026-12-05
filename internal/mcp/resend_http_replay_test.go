@@ -467,6 +467,33 @@ func TestResendHTTP_AbsoluteFormRecordingScope(t *testing.T) {
 	}
 }
 
+// TestInheritResendHTTPReplay_RawHeadCutFallsBack: a recording whose head
+// was capped at max_raw_capture_size stores the capped head followed by
+// the body, and RecordStep marks it with http_anomaly_raw_header_truncated
+// (the anomaly Detail as value). The replay path must not re-parse those
+// bytes — here the multipart body supplies a blank line, so they would
+// parse — and must leave the caller on the Flow.Headers fallback
+// (USK-1430 review F-1).
+func TestInheritResendHTTPReplay_RawHeadCutFallsBack(t *testing.T) {
+	raw := "POST /up HTTP/1.1\r\nHost: a.example\r\nX-Long: a" +
+		"1a\r\n--b\r\nContent-Type: x\r\n\r\nhello\r\n--b--\r\n\r\n0\r\n\r\n"
+	sendFlow := &flow.Flow{
+		Direction:   "send",
+		HTTPVersion: "http/1.1",
+		RawBytes:    []byte(raw),
+		Metadata: map[string]string{
+			"http_anomaly_raw_header_truncated": "RawBytes capped at 45 of 4096 header bytes (max_raw_capture_size)",
+		},
+	}
+	f := &resendHTTPBaseFields{scheme: "http"}
+	if inheritResendHTTPReplay(sendFlow, f) {
+		t.Errorf("inheritResendHTTPReplay(capped head) = true with headers %v; want false (fall back to Flow.Headers)", f.headers)
+	}
+	if f.replay != nil {
+		t.Errorf("f.replay set for a capped head")
+	}
+}
+
 // TestResendHTTP_RecordCappedChunkedBody is Test Plan row 10.
 func TestResendHTTP_RecordCappedChunkedBody(t *testing.T) {
 	up, hits := startReplayCapture(t)
@@ -491,6 +518,25 @@ func TestResendHTTP_RecordCappedChunkedBody(t *testing.T) {
 		"Content-Length: 10\r\n" +
 		"\r\n" +
 		"0123456789"
+	if got := waitReplayHit(t, hits); string(got) != want {
+		t.Errorf("upstream received\n%q\nwant\n%q", got, want)
+	}
+}
+
+// TestResendHTTP_DeclaredBodyNeverSent: Content-Length 10 recorded with no
+// body bytes (the client closed first) is re-framed with Content-Length 0,
+// so the upstream does not wait for bytes that never come (USK-1430
+// review F-2).
+func TestResendHTTP_DeclaredBodyNeverSent(t *testing.T) {
+	up, hits := startReplayCapture(t)
+	cs, store := setupReplaySession(t)
+	raw := "POST /p HTTP/1.1\r\nHost: " + up + "\r\nContent-Length: 10\r\n\r\n"
+	id := seedReplayFlow(t, store, replaySeed{
+		raw: raw, version: "http/1.1",
+		metadata: map[string]string{"http_anomaly_truncated_body": "body ended after 0 of 10 bytes"},
+	})
+	mustResendOK(t, cs, map[string]any{"flow_id": id})
+	want := "POST /p HTTP/1.1\r\nHost: " + up + "\r\nContent-Length: 0\r\n\r\n"
 	if got := waitReplayHit(t, hits); string(got) != want {
 		t.Errorf("upstream received\n%q\nwant\n%q", got, want)
 	}

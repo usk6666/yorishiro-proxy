@@ -127,6 +127,14 @@ func TestBuildReplaySendEnvelope_Wire(t *testing.T) {
 			want: "POST /p HTTP/1.1\r\nHost: h.test\r\nContent-Length: 5\r\n\r\n01234",
 		},
 		{
+			name: "identity body with no bytes recorded is sent with Content-Length 0",
+			req: ReplayRequest{
+				Raw:    []byte("POST /p HTTP/1.1\r\nHost: h.test\r\nContent-Length: 10\r\n\r\n"),
+				Scheme: "http",
+			},
+			want: "POST /p HTTP/1.1\r\nHost: h.test\r\nContent-Length: 0\r\n\r\n",
+		},
+		{
 			name: "bytes after the parsed body are ignored",
 			req:  ReplayRequest{Raw: []byte("GET /p HTTP/1.1\r\nHost: h.test\r\n\r\nGARBAGE"), Scheme: "http"},
 			want: "GET /p HTTP/1.1\r\nHost: h.test\r\n\r\n",
@@ -215,6 +223,23 @@ func TestBuildReplaySendEnvelope_Unparseable(t *testing.T) {
 	}
 }
 
+// TestBuildReplaySendEnvelope_RawHeadCut: a recording whose head was
+// capped (http_anomaly_raw_header_truncated) holds the capped head followed
+// by the body. Even when the body bytes happen to parse as the rest of a
+// head (a blank line inside a multipart body), the replay must refuse so
+// the caller falls back rather than sending body bytes as header lines
+// (USK-1430 review F-1).
+func TestBuildReplaySendEnvelope_RawHeadCut(t *testing.T) {
+	raw := "POST /up HTTP/1.1\r\nHost: a.example\r\nX-Long: a" +
+		"1a\r\n--b\r\nContent-Type: x\r\n\r\nhello\r\n--b--\r\n\r\n0\r\n\r\n"
+	if _, err := BuildReplaySendEnvelope(ReplayRequest{Raw: []byte(raw), Scheme: "http"}); err != nil {
+		t.Fatalf("fixture must parse without the cut mark (else the test proves nothing): %v", err)
+	}
+	if env, err := BuildReplaySendEnvelope(ReplayRequest{Raw: []byte(raw), Scheme: "http", RawHeadCut: true}); err == nil {
+		t.Errorf("BuildReplaySendEnvelope(capped head) = %v, nil; want an error", env)
+	}
+}
+
 // TestSentAbsoluteFormAuthority is the http1 half of Test Plan row 8: the
 // authority judged by the scope check is the one in the request-target
 // actually written — for a replay envelope that is the opaque render.
@@ -235,6 +260,12 @@ func TestSentAbsoluteFormAuthority(t *testing.T) {
 	moved.Message.(*envelope.HTTPMessage).Path = "/y"
 	if got := SentAbsoluteFormAuthority(moved); got != "denied.example" {
 		t.Errorf("Host-less absolute-form replay with a new path: authority = %q, want denied.example", got)
+	}
+	// The parser splits the request line on single spaces, so a doubled
+	// space leaves RequestURI empty while the unchanged start line still
+	// goes out verbatim with the absolute target (USK-1430 review S-1).
+	if got := SentAbsoluteFormAuthority(replay("GET  http://other.example/ HTTP/1.1\r\n\r\n")); got != "other.example" {
+		t.Errorf("Host-less replay with a doubled space before the target: authority = %q, want other.example", got)
 	}
 	if got := SentAbsoluteFormAuthority(replay(replayCase2Request)); got != "" {
 		t.Errorf("forward replay with Host (sent origin-form): authority = %q, want empty", got)
