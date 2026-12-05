@@ -17,8 +17,11 @@ import (
 // of the WebSocket differential oracle (USK-1434). The deflate codec is
 // a stdlib compress/flate implementation of RFC 7692, independent of the
 // proxy's own (internal/layer/ws/deflate.go), so a bug there cannot hide
-// behind a shared helper. Only the frame codec (ws.WriteFrame /
-// ws.ReadFrameRawLimit) is shared with the proxy.
+// behind a shared helper. The frame codec (ws.WriteFrame /
+// ws.ReadFrameRawLimit) is shared with the proxy, so every frame a peer
+// writes or reads is also decoded by decodeDifferentialWSHeader, an
+// independent RFC 6455 §5.2 decoder, and must agree with it: a symmetric
+// bug in that codec cannot then pass unseen.
 
 // differentialWSTail is the RFC 7692 §7.2.1 trailer a sender strips from
 // each compressed message and a receiver appends before inflating.
@@ -129,6 +132,9 @@ func encodeDifferentialWSFrames(frames []DifferentialWSFrame, masked, takeover b
 		if err := wslayer.WriteFrame(&b, wf); err != nil {
 			return nil, fmt.Errorf("frame %d: %w", i, err)
 		}
+		if err := checkDifferentialWSFrameBytes(b.Bytes(), wf); err != nil {
+			return nil, fmt.Errorf("frame %d: ws.WriteFrame output: %w", i, err)
+		}
 		out = append(out, b.Bytes())
 	}
 	return out, nil
@@ -152,10 +158,93 @@ func parseDifferentialWSFrame(r io.Reader) (differentialWSWireFrame, error) {
 	if err != nil {
 		return differentialWSWireFrame{Raw: raw}, err
 	}
+	if err := checkDifferentialWSFrameBytes(raw, f); err != nil {
+		return differentialWSWireFrame{Raw: raw}, fmt.Errorf("ws.ReadFrameRawLimit result: %w", err)
+	}
 	return differentialWSWireFrame{
 		Fin: f.Fin, RSV1: f.RSV1, RSV2: f.RSV2, RSV3: f.RSV3, Masked: f.Masked,
 		Opcode: f.Opcode, Payload: f.Payload, Raw: raw,
 	}, nil
+}
+
+// decodeDifferentialWSHeader decodes one complete frame's wire bytes by
+// RFC 6455 §5.2 directly - FIN, RSV1-3 and opcode from byte 0, MASK and
+// the 7/16/64-bit payload length from byte 1 on, then the masking key -
+// and unmasks the payload (§5.3). It shares no code with the proxy's
+// frame codec.
+func decodeDifferentialWSHeader(raw []byte) (wslayer.Frame, error) {
+	var f wslayer.Frame
+	if len(raw) < 2 {
+		return f, fmt.Errorf("frame of %d bytes is shorter than its 2-byte header", len(raw))
+	}
+	b0, b1 := raw[0], raw[1]
+	f.Fin = b0&0x80 != 0
+	f.RSV1 = b0&0x40 != 0
+	f.RSV2 = b0&0x20 != 0
+	f.RSV3 = b0&0x10 != 0
+	f.Opcode = b0 & 0x0f
+	f.Masked = b1&0x80 != 0
+	n, off := uint64(b1&0x7f), 2
+	switch n {
+	case 126:
+		if len(raw) < 4 {
+			return f, fmt.Errorf("frame of %d bytes ends inside its 16-bit length", len(raw))
+		}
+		n, off = uint64(raw[2])<<8|uint64(raw[3]), 4
+	case 127:
+		if len(raw) < 10 {
+			return f, fmt.Errorf("frame of %d bytes ends inside its 64-bit length", len(raw))
+		}
+		n = 0
+		for _, c := range raw[2:10] {
+			n = n<<8 | uint64(c)
+		}
+		off = 10
+	}
+	if f.Masked {
+		if len(raw) < off+4 {
+			return f, fmt.Errorf("frame of %d bytes ends inside its masking key", len(raw))
+		}
+		copy(f.MaskKey[:], raw[off:off+4])
+		off += 4
+	}
+	if uint64(len(raw)-off) != n {
+		return f, fmt.Errorf("frame carries %d payload bytes after its header, length field says %d", len(raw)-off, n)
+	}
+	f.Payload = make([]byte, n)
+	for i := range f.Payload {
+		f.Payload[i] = raw[off+i]
+		if f.Masked {
+			f.Payload[i] ^= f.MaskKey[i%4]
+		}
+	}
+	return f, nil
+}
+
+// checkDifferentialWSFrameBytes reports whether raw, decoded by
+// decodeDifferentialWSHeader, is the frame f the proxy's codec wrote or
+// read: every header bit, the masking key and the unmasked payload.
+func checkDifferentialWSFrameBytes(raw []byte, f *wslayer.Frame) error {
+	g, err := decodeDifferentialWSHeader(raw)
+	if err != nil {
+		return fmt.Errorf("independent RFC 6455 decode: %w", err)
+	}
+	var bad []string
+	add := func(cond bool, format string, args ...any) {
+		if cond {
+			bad = append(bad, fmt.Sprintf(format, args...))
+		}
+	}
+	add(g.Fin != f.Fin, "FIN %v vs %v", g.Fin, f.Fin)
+	add(g.RSV1 != f.RSV1 || g.RSV2 != f.RSV2 || g.RSV3 != f.RSV3, "RSV1-3 %v/%v/%v vs %v/%v/%v", g.RSV1, g.RSV2, g.RSV3, f.RSV1, f.RSV2, f.RSV3)
+	add(g.Opcode != f.Opcode, "opcode %#x vs %#x", g.Opcode, f.Opcode)
+	add(g.Masked != f.Masked, "MASK %v vs %v", g.Masked, f.Masked)
+	add(g.Masked && g.MaskKey != f.MaskKey, "masking key % x vs % x", g.MaskKey, f.MaskKey)
+	add(!bytes.Equal(g.Payload, f.Payload), "unmasked payload: %s", diffBytes(g.Payload, f.Payload))
+	if len(bad) > 0 {
+		return fmt.Errorf("independent RFC 6455 decode (first) disagrees with the frame codec (second): %v", bad)
+	}
+	return nil
 }
 
 // playDifferentialWSPeer plays one peer's side of the lockstep script on

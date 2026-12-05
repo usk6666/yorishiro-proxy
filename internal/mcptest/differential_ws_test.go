@@ -217,3 +217,103 @@ func TestValidateDifferentialWSSpec_Rejects(t *testing.T) {
 		})
 	}
 }
+
+// TestDifferentialWSFrameCodec_RFC6455Vectors pins the frame codec both
+// peers share with the proxy to the hand-written examples of RFC 6455
+// §5.7 (plus 16- and 64-bit lengths): the encoder must produce exactly
+// these bytes, and the peers' reader and the independent header decoder
+// must both decode them to the frame described.
+func TestDifferentialWSFrameCodec_RFC6455Vectors(t *testing.T) {
+	hello := []byte("Hello")
+	len16 := append([]byte{0x82, 0x7e, 0x01, 0x00}, bytes.Repeat([]byte{0x11}, 256)...)
+	len64 := append([]byte{0x82, 0x7f, 0, 0, 0, 0, 0, 0x01, 0x00, 0x00}, bytes.Repeat([]byte{0x22}, 65536)...)
+	tests := []struct {
+		name  string
+		frame wslayer.Frame
+		wire  []byte
+	}{
+		{"unmasked text", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodeText, Payload: hello},
+			[]byte{0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f}},
+		{"masked text", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodeText, Masked: true, MaskKey: [4]byte{0x37, 0xfa, 0x21, 0x3d}, Payload: hello},
+			[]byte{0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58}},
+		{"first fragment", wslayer.Frame{Opcode: wslayer.OpcodeText, Payload: []byte("Hel")},
+			[]byte{0x01, 0x03, 0x48, 0x65, 0x6c}},
+		{"last fragment", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodeContinuation, Payload: []byte("lo")},
+			[]byte{0x80, 0x02, 0x6c, 0x6f}},
+		{"unmasked ping", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodePing, Payload: hello},
+			[]byte{0x89, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f}},
+		{"masked pong", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodePong, Masked: true, MaskKey: [4]byte{0x37, 0xfa, 0x21, 0x3d}, Payload: hello},
+			[]byte{0x8a, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58}},
+		{"compressed text (RSV1)", wslayer.Frame{Fin: true, RSV1: true, Opcode: wslayer.OpcodeText, Payload: []byte{0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}},
+			[]byte{0xc1, 0x07, 0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}},
+		{"16-bit length", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodeBinary, Payload: len16[4:]}, len16},
+		{"64-bit length", wslayer.Frame{Fin: true, Opcode: wslayer.OpcodeBinary, Payload: len64[10:]}, len64},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var b bytes.Buffer
+			f := tt.frame
+			if err := wslayer.WriteFrame(&b, &f); err != nil {
+				t.Fatalf("WriteFrame: %v", err)
+			}
+			if !bytes.Equal(b.Bytes(), tt.wire) {
+				t.Errorf("WriteFrame wire (got) vs RFC 6455 vector (want): %s", diffBytes(b.Bytes(), tt.wire))
+			}
+			g, err := decodeDifferentialWSHeader(tt.wire)
+			if err != nil {
+				t.Fatalf("independent decode: %v", err)
+			}
+			if g.Fin != tt.frame.Fin || g.RSV1 != tt.frame.RSV1 || g.RSV2 || g.RSV3 || g.Opcode != tt.frame.Opcode ||
+				g.Masked != tt.frame.Masked || g.MaskKey != tt.frame.MaskKey || !bytes.Equal(g.Payload, tt.frame.Payload) {
+				t.Errorf("independent decode = %+v, want %+v", g, tt.frame)
+			}
+			p, err := parseDifferentialWSFrame(bytes.NewReader(tt.wire))
+			if err != nil {
+				t.Fatalf("parseDifferentialWSFrame: %v", err)
+			}
+			if p.Fin != tt.frame.Fin || p.RSV1 != tt.frame.RSV1 || p.RSV2 || p.RSV3 || p.Opcode != tt.frame.Opcode ||
+				p.Masked != tt.frame.Masked || !bytes.Equal(p.Payload, tt.frame.Payload) || !bytes.Equal(p.Raw, tt.wire) {
+				t.Errorf("parseDifferentialWSFrame = %+v, want %+v", p, tt.frame)
+			}
+		})
+	}
+}
+
+// TestCheckDifferentialWSFrameBytes_ReportsCodecDisagreement checks that
+// the independent decode catches a frame codec that writes or reads any
+// header field differently from the wire bytes.
+func TestCheckDifferentialWSFrameBytes_ReportsCodecDisagreement(t *testing.T) {
+	wire := []byte{0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58}
+	good := wslayer.Frame{Fin: true, Opcode: wslayer.OpcodeText, Masked: true, MaskKey: [4]byte{0x37, 0xfa, 0x21, 0x3d}, Payload: []byte("Hello")}
+	if err := checkDifferentialWSFrameBytes(wire, &good); err != nil {
+		t.Fatalf("faithful frame: %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(f *wslayer.Frame)
+		want   string
+	}{
+		{"FIN", func(f *wslayer.Frame) { f.Fin = false }, "FIN"},
+		{"RSV1", func(f *wslayer.Frame) { f.RSV1 = true }, "RSV1-3"},
+		{"RSV2", func(f *wslayer.Frame) { f.RSV2 = true }, "RSV1-3"},
+		{"RSV3", func(f *wslayer.Frame) { f.RSV3 = true }, "RSV1-3"},
+		{"opcode", func(f *wslayer.Frame) { f.Opcode = wslayer.OpcodeBinary }, "opcode"},
+		{"MASK", func(f *wslayer.Frame) { f.Masked = false }, "MASK"},
+		{"masking key", func(f *wslayer.Frame) { f.MaskKey[3] ^= 1 }, "masking key"},
+		{"payload", func(f *wslayer.Frame) { f.Payload = []byte("Hellp") }, "unmasked payload"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := good
+			f.Payload = append([]byte(nil), good.Payload...)
+			tt.mutate(&f)
+			err := checkDifferentialWSFrameBytes(wire, &f)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want one naming %q", err, tt.want)
+			}
+		})
+	}
+	if err := checkDifferentialWSFrameBytes(wire[:len(wire)-1], &good); err == nil || !strings.Contains(err.Error(), "length field") {
+		t.Errorf("truncated frame: err = %v, want a length mismatch", err)
+	}
+}
