@@ -12,14 +12,16 @@ The resend goes out over the protocol the original flow used — it is not silen
 |------------------------|--------|
 | `http_version` supplied | that protocol (`http/1.1`, `h2` or `h2c`) |
 | `flow_id` whose recorded `http_version` is `h2` / `h2c` | HTTP/2: `h2` (TLS, ALPN) when the resolved scheme is `https`, `h2c` (cleartext, prior knowledge) when it is `http` |
-| anything else (HTTP/1.x flow, unversioned flow, from-scratch request) | `http/1.1` |
+| `flow_id` whose recorded `http_version` is `http/1.0` | `http/1.0` |
+| anything else (HTTP/1.1 flow, unversioned flow, from-scratch request) | `http/1.1` |
 
 - **HTTP/2 over TLS (`h2`)** offers the server's configured ALPN list unchanged (the uTLS browser profile's own list, or `["h2","http/1.1"]`), so the ClientHello matches the live proxy path, and requires the upstream to select `h2`. If it selects anything else the call fails with an error naming the negotiated ALPN — pass `http_version: "http/1.1"` to send the request over HTTP/1.1 deliberately. The HTTP/2 SETTINGS and pseudo-header order follow the configured `tls_fingerprint` like the live path.
 - **HTTP/2 headers**: the request target is sent as `:method` / `:scheme` / `:authority` / `:path` built from `method` / `scheme` / `authority` / `path`+`raw_query`. No `Host` header is added; a `host` header in the header list is sent as an ordinary header. Header names are lowercased on the wire (RFC 9113 §8.2.1) and connection-specific headers (`Connection`, `Keep-Alive`, `Transfer-Encoding`, `Upgrade`, `Proxy-Connection`, `TE` other than `trailers`) are stripped — relevant when an HTTP/1.x flow is forced to `h2`. The recorded send flow still lists them (it is recorded before the request is encoded).
-- **HTTP/1.1** pins ALPN to `http/1.1` and adds a `Host` header from `authority` when the header list has none.
+- **HTTP/1.x replay of a recorded flow**: with `flow_id`, no `headers` and the recorded HTTP/1.x version (no `http_version`, or the same one), the recorded header section is sent byte-for-byte — names, casing, order and whitespace, the same on every resend — in origin-form, with `Proxy-Connection` / `Proxy-Authorization` (any casing) dropped. Only what you override changes: `method` / `path` / `raw_query` rebuild just the request line, a new `body` re-stamps `Content-Length`. No `Host` is added (the recorded one is sent; `authority` only picks the dial target). A Host-less absolute-form recording keeps its target, and its authority is checked against the target scope. The recorded flow is not modified.
+- **HTTP/1.1 otherwise** pins ALPN to `http/1.1` and adds a `Host` header from `authority` when the header list has none. Headers inherited from a flow keep the recorded order (when the recorded bytes are available; otherwise sorted by name) without `Proxy-*` headers; an explicit `headers` list is sent exactly as given, including any `Proxy-*` header in it.
 - The new flows record the protocol actually used in `http_version` (`http/1.1`, `h2`, `h2c`).
 - 1xx interim responses (`100 Continue`, `103 Early Hints`, ...) are recorded as their own receive flows; `status_code` / `headers` / `body` in the result are the final response's.
-- Not covered: WebSocket over HTTP/2 (RFC 8441) — use `resend_ws`. The recorded order of HTTP/2 pseudo-headers and the original header order across names are not replayed (headers are stored as a map); supply `headers` explicitly to control order.
+- Not covered: WebSocket over HTTP/2 (RFC 8441) — use `resend_ws`. For HTTP/2 flows the recorded order of pseudo-headers and of header names is not replayed (headers are stored as a map); supply `headers` explicitly to control order.
 
 ## Pipeline placement (RFC-001 §9.3)
 

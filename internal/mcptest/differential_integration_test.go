@@ -72,8 +72,9 @@ func TestE2E_DifferentialHTTP1_ForwardBodylessGET(t *testing.T) {
 
 // TestE2E_DifferentialHTTP1_ForwardMultiHeaderPOST is Case 2: mixed
 // casing, OWS, duplicate names in different casing, both Proxy-* headers
-// and a Content-Length body. (i)–(iii) hold strictly; resend does not yet
-// preserve header order, OWS or drop Proxy-* (USK-1430).
+// and a Content-Length body. (i)–(iv) hold strictly: resend_http with
+// only flow_id sends the recorded header section byte-for-byte minus
+// Proxy-* (USK-1430).
 func TestE2E_DifferentialHTTP1_ForwardMultiHeaderPOST(t *testing.T) {
 	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
 	proxyAddr := diffStartForwardProxy(t, h)
@@ -99,7 +100,6 @@ func TestE2E_DifferentialHTTP1_ForwardMultiHeaderPOST(t *testing.T) {
 			"Content-Length: 5\r\n" +
 			"\r\n" +
 			"hello"),
-		SkipResend: "not yet implemented: USK-1430",
 	})
-	assertDiffResultPopulated(t, res, false)
+	assertDiffResultPopulated(t, res, true)
 }

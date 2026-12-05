@@ -170,7 +170,7 @@ func encodeRequestSynthetic(msg *envelope.HTTPMessage) ([]byte, error) {
 	if method == "" {
 		method = "GET"
 	}
-	_ = serializeRequestLine(&buf, method, requestURI, "HTTP/1.1")
+	_ = serializeRequestLine(&buf, method, requestURI, syntheticRequestProto(msg))
 
 	headers := kvToRawHeaders(msg.Headers)
 	if headers.Get("Content-Length") == "" {
