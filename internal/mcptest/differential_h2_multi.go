@@ -3,7 +3,6 @@ package mcptest
 import (
 	"bytes"
 	"fmt"
-	"strings"
 	"testing"
 
 	"golang.org/x/net/http2/hpack"
@@ -102,21 +101,12 @@ func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec
 		rec.RequestHeaders, rec.ResponseHeaders = h.fetchDifferentialHeaderMaps(t, r.FlowID)
 		res.RecordedUsesDynamicTable[i] = h2HeadNeedsTable("send", rec.RawRequest, rec.Messages) &&
 			h2HeadNeedsTable("receive", rec.RawResponse, rec.Messages)
-		var ms []DifferentialMismatch
-		r.RecordedRequest, r.RecordedResponse, ms = compareDifferentialH2(differentialH2Observation{
+		var lines []string
+		r.RecordedRequest, r.RecordedResponse, lines = checkDifferentialH2MultiStream(i, differentialH2Observation{
 			Response: spec.Streams[i].Response, Result: *r, Recorded: rec, SendDec: sendDec, RecvDec: recvDec,
-		})
-		// A failed decode leaves the shared decoder's table unknown, so a
-		// later stream's failures may only be its cascade.
-		note := ""
-		if brokenAt > 0 {
-			note = fmt.Sprintf(" (may cascade from the HPACK decode failure on stream %d)", brokenAt)
-		}
-		for _, m := range ms {
-			if note == "" && strings.Contains(m.Detail, "does not HPACK-decode") {
-				brokenAt = i + 1
-			}
-			t.Errorf("%s stream %d (h2 id %d): %s%s", m.Invariant, i+1, 2*i+1, m.Detail, note)
+		}, &brokenAt)
+		for _, l := range lines {
+			t.Error(l)
 		}
 	}
 	res.UpstreamHits = up.hitCount()

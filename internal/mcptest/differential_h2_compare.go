@@ -181,6 +181,27 @@ func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Mes
 	return recReq, recResp, out
 }
 
+// checkDifferentialH2MultiStream compares stream i (0-based) of one
+// proxied connection, whose obs carries the connection's shared decoders
+// (AssertDifferentialH2Multi), and returns each mismatch as an error
+// line. *brokenAt is the first stream (1-based) that left a shared
+// decoder's table unknown, 0 while none has: a later stream's lines are
+// marked as a possible cascade, the breaking stream's own are not.
+func checkDifferentialH2MultiStream(i int, obs differentialH2Observation, brokenAt *int) (recReq, recResp H2Message, lines []string) {
+	recReq, recResp, ms := compareDifferentialH2(obs)
+	note := ""
+	if *brokenAt > 0 {
+		note = fmt.Sprintf(" (may cascade from the HPACK decode failure on stream %d)", *brokenAt)
+	}
+	for _, m := range ms {
+		if note == "" && strings.Contains(m.Detail, "does not HPACK-decode") {
+			*brokenAt = i + 1
+		}
+		lines = append(lines, fmt.Sprintf("%s stream %d (h2 id %d): %s%s", m.Invariant, i+1, 2*i+1, m.Detail, note))
+	}
+	return recReq, recResp, lines
+}
+
 // RST_STREAM error codes (RFC 9113 §7) the oracle treats specially.
 const (
 	h2CodeRefusedStream uint32 = 0x7
