@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -42,6 +43,10 @@ type ReplayRequest struct {
 	// RawBodyCut reports that the recording marked the raw body as cut
 	// (metadata http_anomaly_raw_body_truncated).
 	RawBodyCut bool
+	// RawHeadCut reports that the recording marked the head as capped
+	// (metadata http_anomaly_raw_header_truncated): Raw is then the capped
+	// head followed by the body, and is not replayed.
+	RawHeadCut bool
 }
 
 // bodyTruncationReporter is implemented by the parser's body readers: a
@@ -64,11 +69,15 @@ type bodyTruncationReporter interface {
 // dropped), as the forward path does for a capped chunked body.
 //
 // Bytes after the parsed body are ignored. A head that does not parse
-// (empty, or cut before its blank line) is an error: the caller falls back
-// to a synthetic send.
+// (empty, or cut before its blank line) or that the recording marked as
+// capped (req.RawHeadCut: body bytes follow the cut and could parse as
+// header lines) is an error: the caller falls back to a synthetic send.
 func BuildReplaySendEnvelope(req ReplayRequest) (*envelope.Envelope, error) {
 	if len(req.Raw) == 0 {
 		return nil, errors.New("http1: replay: no recorded request bytes")
+	}
+	if req.RawHeadCut {
+		return nil, errors.New("http1: replay: recorded header section was capped")
 	}
 	br := bufio.NewReader(bytes.NewReader(req.Raw))
 	rawReq, err := parser.ParseRequestWithOptions(br, parser.ParseOptions{MaxRawCapture: int64(len(req.Raw)) + 1})
@@ -164,6 +173,12 @@ func drainReplayBody(rawReq *parser.RawRequest) (body []byte, incomplete bool) {
 // so its authority reaches the wire even when only the path was edited.
 // For any other envelope it is SyntheticAbsoluteFormAuthority. MCP resend
 // scope checks judge this authority (USK-1274, USK-1430).
+//
+// When the start line is unchanged the renderer may write it verbatim from
+// WireHead, which can carry an absolute target the parser did not put in
+// RequestURI (the line is split on single spaces, so a doubled space
+// leaves RequestURI empty). The first absolute-form token of that line is
+// then judged instead (fail closed); the line sent is not touched.
 func SentAbsoluteFormAuthority(env *envelope.Envelope) string {
 	if env == nil {
 		return ""
@@ -173,10 +188,29 @@ func SentAbsoluteFormAuthority(env *envelope.Envelope) string {
 		return ""
 	}
 	if opaque, ok := env.Opaque.(*opaqueHTTP1); ok && opaque != nil && opaque.rawReq != nil {
-		_, target, _ := opaque.requestLine(msg)
-		return absoluteFormAuthority(target)
+		_, target, changed := opaque.requestLine(msg)
+		if a := absoluteFormAuthority(target); a != "" || changed {
+			return a
+		}
+		return wireStartLineAbsoluteFormAuthority(opaque.rawReq.WireHead)
 	}
 	return SyntheticAbsoluteFormAuthority(msg)
+}
+
+// wireStartLineAbsoluteFormAuthority returns the authority of the first
+// whitespace-separated token of head's start line that is an absolute-form
+// request-target, or "" when there is none.
+func wireStartLineAbsoluteFormAuthority(head []byte) string {
+	line := head
+	if i := bytes.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	for _, tok := range strings.Fields(string(line)) {
+		if a := absoluteFormAuthority(tok); a != "" {
+			return a
+		}
+	}
+	return ""
 }
 
 // IsForwardProxyHeader reports whether a header name, exactly as parsed

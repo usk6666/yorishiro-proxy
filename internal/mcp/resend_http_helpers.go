@@ -166,7 +166,8 @@ func validateResendHTTPScheme(scheme string) error {
 
 // validateResendHTTPVersion applies the http_version allowlist (http/1.1,
 // h2, h2c — the canonical envelope.HTTPVersion* values minus http/1.0,
-// which the synthetic HTTP/1 send path does not emit) and, when the caller
+// which stays off the explicit allowlist by design: an HTTP/1.0 send comes
+// only from a recorded HTTP/1.0 flow, USK-1430) and, when the caller
 // also supplied a scheme, the scheme compatibility rule. On the flow_id
 // path without a scheme the rule is re-checked against the resolved scheme
 // by resolveResendHTTPVersion.
@@ -443,7 +444,8 @@ func inheritResendHTTPReplay(sendFlow *flow.Flow, f *resendHTTPBaseFields) bool 
 		Raw:        sendFlow.RawBytes,
 		Scheme:     f.scheme,
 		Body:       sendFlow.Body,
-		RawBodyCut: sendFlow.Metadata[resendHTTPRawBodyCutKey] == "true",
+		RawBodyCut: sendFlow.Metadata[resendHTTPRawBodyCutKey] != "",
+		RawHeadCut: sendFlow.Metadata[resendHTTPRawHeadCutKey] != "",
 	})
 	if err != nil {
 		return false
@@ -455,9 +457,14 @@ func inheritResendHTTPReplay(sendFlow *flow.Flow, f *resendHTTPBaseFields) bool 
 	return true
 }
 
-// resendHTTPRawBodyCutKey is the recorded Flow metadata key that marks an
-// HTTP/1.x raw body cut at the raw-capture cap.
-const resendHTTPRawBodyCutKey = "http_anomaly_raw_body_truncated"
+// resendHTTPRawBodyCutKey and resendHTTPRawHeadCutKey are the recorded
+// Flow metadata keys that mark an HTTP/1.x raw body cut at a cap and a
+// head capped at max_raw_capture_size. RecordStep stores the anomaly
+// Detail as the value, so presence (non-empty) is the signal.
+const (
+	resendHTTPRawBodyCutKey = "http_anomaly_raw_body_truncated"
+	resendHTTPRawHeadCutKey = "http_anomaly_raw_header_truncated"
+)
 
 // inheritResendHTTPFlow loads flowID's first send Flow and fills every
 // empty field of f from it. The scheme never stays empty — see
