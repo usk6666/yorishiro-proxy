@@ -137,7 +137,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.checkResendHTTPScope(msg, addr, input.OverrideHost); err != nil {
+	if err := s.checkResendHTTPScope(env, addr, input.OverrideHost); err != nil {
 		return nil, nil, err
 	}
 	if v := s.checkSafetyInput(msg.Body, resendHTTPRequestURL(msg), msg.Headers); v != nil {

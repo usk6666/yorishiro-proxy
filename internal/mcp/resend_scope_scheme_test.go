@@ -253,7 +253,7 @@ func TestResendScopeScheme_NonTLSDialMatchesSchemeConditionedRules(t *testing.T)
 					Authority: "example.com",
 					Path:      "/",
 				}
-				return s.checkResendHTTPScope(msg, "169.254.169.254:80", "169.254.169.254:80")
+				return s.checkResendHTTPScope(&envelope.Envelope{Message: msg}, "169.254.169.254:80", "169.254.169.254:80")
 			},
 			wantErr:         true,
 			wantErrContains: "blocked by agent deny rule",
@@ -268,7 +268,7 @@ func TestResendScopeScheme_NonTLSDialMatchesSchemeConditionedRules(t *testing.T)
 					Authority: "example.com",
 					Path:      "/",
 				}
-				return s.checkResendHTTPScope(msg, "10.0.0.5:80", "10.0.0.5:80")
+				return s.checkResendHTTPScope(&envelope.Envelope{Message: msg}, "10.0.0.5:80", "10.0.0.5:80")
 			},
 		},
 
@@ -734,7 +734,7 @@ func TestBuildResendHTTPEnvelope_SchemelessFlow_ScopeChecksAsPlaintext(t *testin
 		if msg.Scheme != "http" {
 			t.Fatalf("msg.Scheme = %q, want %q — a blank reaches the scope check and matches no schemes-bearing rule", msg.Scheme, "http")
 		}
-		err = s.checkResendHTTPScope(msg, input.OverrideHost, input.OverrideHost)
+		err = s.checkResendHTTPScope(&envelope.Envelope{Message: msg}, input.OverrideHost, input.OverrideHost)
 		assertScopeVerdict(t, err, true, "blocked by agent deny rule")
 	})
 
@@ -755,7 +755,7 @@ func TestBuildResendHTTPEnvelope_SchemelessFlow_ScopeChecksAsPlaintext(t *testin
 			t.Fatalf("buildResendHTTPEnvelope: %v", err)
 		}
 		msg := env.Message.(*envelope.HTTPMessage)
-		assertScopeVerdict(t, s.checkResendHTTPScope(msg, "internal.example:80", ""), false, "")
+		assertScopeVerdict(t, s.checkResendHTTPScope(&envelope.Envelope{Message: msg}, "internal.example:80", ""), false, "")
 	})
 
 	t.Run("recorded_stream_transport_wins_over_the_http_fallback", func(t *testing.T) {
