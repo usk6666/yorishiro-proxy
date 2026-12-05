@@ -153,7 +153,7 @@ func (h *Harness) AssertDifferentialRaw(t *testing.T, spec DifferentialRawSpec) 
 		reportDifferentialMismatches(t, compareDifferentialRawLegs(obs))
 		t.Fatalf("mcptest: no finished flow for the exchange within %v (%d new flows)", differentialPollTimeout, newFlows)
 	}
-	obs.Recorded = h.fetchDifferentialRawRecording(t, res.FlowID)
+	obs.Recorded = h.fetchDifferentialRawRecording(t, res.FlowID, "raw")
 	obs.Recorded.NewFlows = newFlows
 
 	for _, c := range sortDifferentialRawChunks(obs.Recorded.Chunks) {
@@ -237,8 +237,9 @@ func differentialRawFreeAddr(t *testing.T) string {
 
 // fetchDifferentialRawRecording reads the flow metadata from query(flow)
 // and every message row from query(messages, wire_level=all), paging
-// until it holds the reported total.
-func (h *Harness) fetchDifferentialRawRecording(t *testing.T, id string) differentialRawRecording {
+// until it holds the reported total, with each row's raw bytes from a
+// manage export_flows filtered by protocol ("raw", "ws").
+func (h *Harness) fetchDifferentialRawRecording(t *testing.T, id, protocol string) differentialRawRecording {
 	t.Helper()
 	var flow struct {
 		Protocol         string          `json:"protocol"`
@@ -267,7 +268,7 @@ func (h *Harness) fetchDifferentialRawRecording(t *testing.T, id string) differe
 	if err != nil {
 		t.Fatalf("mcptest: read recorded chunks of %s: %v", id, err)
 	}
-	attachDifferentialRawBytes(chunks, h.exportDifferentialRawBytes(t, id))
+	attachDifferentialRawBytes(chunks, h.exportDifferentialRawBytes(t, id, protocol))
 	return differentialRawRecording{
 		Protocol:            flow.Protocol,
 		State:               flow.State,
@@ -278,16 +279,17 @@ func (h *Harness) fetchDifferentialRawRecording(t *testing.T, id string) differe
 }
 
 // exportDifferentialRawBytes reads every message's stored raw bytes
-// (Flow.RawBytes) of stream id through manage export_flows, the only MCP
+// (Flow.RawBytes) of stream id, exported under the given protocol filter
+// ("raw", "ws"), through manage export_flows, the only MCP
 // surface that returns them per message for a body-bearing row:
 // query(messages) emits raw_bytes only for rows without a body, and
 // query(flow) raw_request / raw_response hold the first chunk only. The
 // export goes to a file in h.ExportDir (inline export is capped at 100
 // streams).
-func (h *Harness) exportDifferentialRawBytes(t *testing.T, id string) map[string][]byte {
+func (h *Harness) exportDifferentialRawBytes(t *testing.T, id, protocol string) map[string][]byte {
 	t.Helper()
 	// The stream id is not a file name (a raw stream's is "<uuid>/client").
-	name := "differential-raw-" + strings.Map(func(r rune) rune {
+	name := "differential-" + protocol + "-" + strings.Map(func(r rune) rune {
 		if r == '-' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') {
 			return r
 		}
@@ -299,16 +301,16 @@ func (h *Harness) exportDifferentialRawBytes(t *testing.T, id string) map[string
 			"format":         "jsonl",
 			"output_path":    name,
 			"include_bodies": true,
-			"filter":         map[string]any{"protocol": "raw", "wire_level": "all"},
+			"filter":         map[string]any{"protocol": protocol, "wire_level": "all"},
 		},
 	})
 	data, err := os.ReadFile(filepath.Join(h.ExportDir, name))
 	if err != nil {
-		t.Fatalf("mcptest: read raw export of %s: %v", id, err)
+		t.Fatalf("mcptest: read %s export of %s: %v", protocol, id, err)
 	}
 	raw, err := indexDifferentialRawExport(data, id)
 	if err != nil {
-		t.Fatalf("mcptest: index raw export of %s: %v", id, err)
+		t.Fatalf("mcptest: index %s export of %s: %v", protocol, id, err)
 	}
 	return raw
 }
