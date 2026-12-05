@@ -45,6 +45,13 @@ func (h *Harness) differentialListFlows(t *testing.T) []differentialFlowRow {
 // reach state "complete" and returns its id.
 func (h *Harness) waitDifferentialFlow(t *testing.T, seen map[string]bool) string {
 	t.Helper()
+	return h.waitDifferentialFlowState(t, seen, "complete")
+}
+
+// waitDifferentialFlowState waits for exactly one proxy flow not in seen
+// to reach state want and returns its id.
+func (h *Harness) waitDifferentialFlowState(t *testing.T, seen map[string]bool, want string) string {
+	t.Helper()
 	deadline := time.Now().Add(differentialPollTimeout)
 	for {
 		var fresh []differentialFlowRow
@@ -56,11 +63,11 @@ func (h *Harness) waitDifferentialFlow(t *testing.T, seen map[string]bool) strin
 		if len(fresh) > 1 {
 			t.Fatalf("mcptest: the proxy leg recorded %d flows, want 1: %+v", len(fresh), fresh)
 		}
-		if len(fresh) == 1 && fresh[0].State == "complete" {
+		if len(fresh) == 1 && fresh[0].State == want {
 			return fresh[0].ID
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("mcptest: no complete flow for the proxy leg within %v (new flows: %+v)", differentialPollTimeout, fresh)
+			t.Fatalf("mcptest: no %s flow for the proxy leg within %v (new flows: %+v)", want, differentialPollTimeout, fresh)
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
@@ -112,10 +119,11 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 	})
 	var msgs struct {
 		Messages []struct {
-			Sequence  int    `json:"sequence"`
-			Direction string `json:"direction"`
-			WireLevel string `json:"wire_level"`
-			RawBytes  string `json:"raw_bytes"`
+			Sequence  int               `json:"sequence"`
+			Direction string            `json:"direction"`
+			WireLevel string            `json:"wire_level"`
+			RawBytes  string            `json:"raw_bytes"`
+			Metadata  map[string]string `json:"metadata"`
 		} `json:"messages"`
 	}
 	if err := json.Unmarshal([]byte(res.Text), &msgs); err != nil {
@@ -127,6 +135,7 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 			Direction: m.Direction,
 			WireLevel: m.WireLevel,
 			RawBytes:  differentialB64(t, "raw_bytes", m.RawBytes),
+			Metadata:  m.Metadata,
 		})
 	}
 	return req, resp, rec

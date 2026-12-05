@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"golang.org/x/net/http2/hpack"
 )
 
 // H2Field is one decoded HTTP/2 header field, pseudo-headers included,
@@ -139,20 +141,34 @@ func (e H2StreamEnd) String() string {
 // compareDifferentialH2 returns every violated invariant, plus the
 // request and response rebuilt from the recording. It is pure so the unit
 // tests can prove each check fires.
+//
+// Two differences are allowed beyond those decoding erases (USK-1435):
+//
+//   - REFUSED_STREAM after the response HEADERS reaches the client via the
+//     proxy as CANCEL (allowH2RefusedAfterHeaders);
+//   - the recording keeps no RST_STREAM code, so a recorded reset takes
+//     the code the upstream sent (the client legs check the exact code).
 func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Message, out []DifferentialMismatch) {
 	r := obs.Result
 	out = append(out, compareH2Message("(i)", "direct leg: upstream decoded (got) vs client sent (want)", r.UpstreamViaDirect, r.Request)...)
 	out = append(out, compareH2Message("(i)", "upstream decoded via proxy (got) vs direct (want)", r.UpstreamViaProxy, r.UpstreamViaDirect)...)
 	out = append(out, compareH2Message("(ii)", "direct leg: client decoded (got) vs upstream sent (want)", r.ClientViaDirect, obs.Response)...)
-	out = append(out, compareH2Message("(ii)", "client decoded via proxy (got) vs direct (want)", r.ClientViaProxy, r.ClientViaDirect)...)
+	out = append(out, compareH2Message("(ii)", "client decoded via proxy (got) vs direct (want)",
+		allowH2RefusedAfterHeaders(r.ClientViaProxy, r.ClientViaDirect), r.ClientViaDirect)...)
 
 	rec := obs.Recorded
-	out = append(out, checkH2RecordingShape(rec)...)
+	out = append(out, checkH2RecordingShape(rec, wantH2FlowState(obs.Response))...)
 	var ms []DifferentialMismatch
 	recReq, ms = rebuildH2Recorded("send", rec.RawRequest, rec.Messages, rec.State)
 	out = append(out, ms...)
 	recResp, ms = rebuildH2Recorded("receive", rec.RawResponse, rec.Messages, rec.State)
 	out = append(out, ms...)
+	// Allowed difference: a streamed body cut by RST_STREAM is recorded
+	// with only http_anomaly_truncated_body and state "error"; the code is
+	// not stored (pipeline/record_step_stream.go finishStreamedFlow).
+	if recResp.End.Kind == H2EndReset && obs.Response.End.Kind == H2EndReset {
+		recResp.End.Code = obs.Response.End.Code
+	}
 	out = append(out, compareH2Message("(iii)", "recorded request (got) vs client sent (want)", recReq, r.Request)...)
 	out = append(out, compareH2Message("(iii)", "recorded response (got) vs upstream sent (want)", recResp, obs.Response)...)
 	out = append(out, compareH2HeaderMap("request_headers", rec.RequestHeaders, r.Request.Headers)...)
@@ -160,10 +176,34 @@ func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Mes
 	return recReq, recResp, out
 }
 
-// checkH2RecordingShape checks the flow metadata and message rows: one
-// semantic send and receive row, only h2-frame overlays besides, and a
-// bodyless semantic row's raw_bytes equal to its raw dump.
-func checkH2RecordingShape(rec differentialH2Recording) []DifferentialMismatch {
+// RST_STREAM error codes (RFC 9113 §7) the oracle treats specially.
+const (
+	h2CodeRefusedStream uint32 = 0x7
+	h2CodeCancel        uint32 = 0x8
+)
+
+// allowH2RefusedAfterHeaders returns viaProxy with direct's end when the
+// only end difference is the allowed one: the upstream reset with
+// REFUSED_STREAM after it sent the response HEADERS, and the proxy reset
+// the client stream with CANCEL instead. RFC 9113 §8.7 lets REFUSED_STREAM
+// promise that no application processing happened, which is false once a
+// response has started, so the proxy's client channel rewrites it
+// (internal/layer/http2/channel.go closeStream; see the CloseWithCode
+// doc). Any other end difference is still reported.
+func allowH2RefusedAfterHeaders(viaProxy, direct H2Message) H2Message {
+	if direct.End == (H2StreamEnd{Kind: H2EndReset, Code: h2CodeRefusedStream}) &&
+		len(direct.Headers) > 0 &&
+		viaProxy.End == (H2StreamEnd{Kind: H2EndReset, Code: h2CodeCancel}) {
+		viaProxy.End = direct.End
+	}
+	return viaProxy
+}
+
+// checkH2RecordingShape checks the flow metadata and message rows: the
+// wanted flow state, one semantic send and receive row, only h2-frame
+// overlays besides, and a bodyless semantic row's raw_bytes equal to its
+// raw dump.
+func checkH2RecordingShape(rec differentialH2Recording, wantState string) []DifferentialMismatch {
 	var out []DifferentialMismatch
 	addIf := func(bad bool, format string, args ...any) {
 		if bad {
@@ -172,7 +212,7 @@ func checkH2RecordingShape(rec differentialH2Recording) []DifferentialMismatch {
 	}
 	addIf(rec.Protocol != "http", "flow protocol = %q, want http", rec.Protocol)
 	addIf(rec.Scheme != "https", "flow scheme = %q, want https", rec.Scheme)
-	addIf(rec.State != "complete", "flow state = %q, want complete", rec.State)
+	addIf(rec.State != wantState, "flow state = %q, want %s", rec.State, wantState)
 	addIf(rec.HasOriginalRequest, "original_request present: a request variant was recorded")
 	addIf(rec.HasOriginalResponse, "original_response present: a response variant was recorded")
 
@@ -199,24 +239,45 @@ func checkH2RecordingShape(rec differentialH2Recording) []DifferentialMismatch {
 	return out
 }
 
+// Semantic-row metadata keys rebuildH2Recorded reads (the anomaly
+// metadata of pipeline/record_step.go).
+const (
+	h2MetaRawBodyTruncated = "http_anomaly_raw_body_truncated"
+	h2MetaTruncatedBody    = "http_anomaly_truncated_body"
+)
+
 // rebuildH2Recorded rebuilds one direction of the recorded flow. The
 // recorded raw dump of an HTTP/2 message is its header block as HPACK
-// encoded on the source connection, unframed, followed by the DATA
-// payloads (and a trailer block, which these inputs do not have); each
-// DATA payload is also its own h2-frame overlay row. So the DATA list is
-// the overlay rows of dir in sequence order, raw must end with their
-// concatenation, and the prefix before it is the header block. The block
-// decodes with a fresh HPACK decoder because every leg is a fresh
-// connection and the block is its first. The query(flow) header map is
-// unordered, so it cannot be the source of the header order.
+// encoded on the source connection, unframed, then the DATA payloads,
+// then the trailer block if any; each DATA payload is also its own
+// h2-frame overlay row. So the DATA list is the overlay rows of dir in
+// sequence order, and the header and trailer blocks are what surrounds
+// their concatenation in raw. Both blocks decode with ONE HPACK decoder,
+// fresh because every leg is a fresh connection and the head block is its
+// first: the trailer block may reference the dynamic table the head block
+// filled. The query(flow) header map is unordered, so it cannot be the
+// source of the header order.
 //
-// The end is END_STREAM when the flow is complete; the recording keeps no
-// RST_STREAM code for this path yet.
+// When dir's semantic row carries http_anomaly_raw_body_truncated, the
+// stored raw dump was cut at max_record_body_size
+// (pipeline/record_step_stream.go finishStreamedFlow,
+// pipeline/record_step.go readCappedWireBytes) while the overlay rows are
+// not: raw must then be the header block followed by a strict, non-empty
+// prefix of the payloads. Without the flag a cut dump is a mismatch.
+//
+// The end is RST_STREAM (code 0: the recording keeps none) when the flow
+// state is "error" and the row carries http_anomaly_truncated_body, and
+// END_STREAM otherwise for a finished ("complete" / "error") flow.
 func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state string) (H2Message, []DifferentialMismatch) {
 	var overlays []differentialMessage
+	var meta map[string]string
 	for _, m := range msgs {
-		if m.Direction == dir && m.WireLevel == "h2-frame" {
+		switch {
+		case m.Direction != dir:
+		case m.WireLevel == "h2-frame":
 			overlays = append(overlays, m)
+		case m.WireLevel == "" || m.WireLevel == "semantic":
+			meta = m.Metadata
 		}
 	}
 	sort.SliceStable(overlays, func(i, j int) bool { return overlays[i].Sequence < overlays[j].Sequence })
@@ -227,23 +288,77 @@ func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state
 		out.Data = append(out.Data, m.RawBytes)
 		payload = append(payload, m.RawBytes...)
 	}
-	if state == "complete" {
+	_, truncated := meta[h2MetaTruncatedBody]
+	switch {
+	case state == "error" && truncated:
+		out.End = H2StreamEnd{Kind: H2EndReset}
+	case state == "complete" || state == "error":
 		out.End = H2StreamEnd{Kind: H2EndStream}
 	}
 	fail := func(format string, args ...any) (H2Message, []DifferentialMismatch) {
 		return out, []DifferentialMismatch{{Invariant: "(iii)", Detail: fmt.Sprintf("recorded %s: ", dir) + fmt.Sprintf(format, args...)}}
 	}
-	if !bytes.HasSuffix(raw, payload) {
-		return fail("raw dump does not end with the %d h2-frame overlay payloads: suffix (got) vs payloads (want): %s",
-			len(overlays), diffBytes(raw[max(len(raw)-len(payload), 0):], payload))
+
+	head, trailer, why := splitH2RawDump(raw, payload, meta, len(overlays))
+	if why != "" {
+		return fail("%s", why)
 	}
-	block := raw[:len(raw)-len(payload)]
-	fields, err := decodeH2Block(block)
+	hdec := hpack.NewDecoder(4096, nil)
+	fields, err := hdec.DecodeFull(head)
 	if err != nil {
-		return fail("header block (%d bytes) does not HPACK-decode: %v", len(block), err)
+		return fail("header block (%d bytes) does not HPACK-decode: %v", len(head), err)
 	}
-	out.Headers = fields
+	out.Headers = toH2Fields(fields)
+	if trailer != nil {
+		if fields, err = hdec.DecodeFull(trailer); err != nil {
+			return fail("trailer block (%d bytes) does not HPACK-decode: %v", len(trailer), err)
+		}
+		out.Trailers = toH2Fields(fields)
+	}
 	return out, nil
+}
+
+// splitH2RawDump finds the header and trailer blocks around the DATA
+// payloads in a recorded raw dump (see rebuildH2Recorded); why is
+// non-empty when raw has no such shape.
+func splitH2RawDump(raw, payload []byte, meta map[string]string, overlays int) (head, trailer []byte, why string) {
+	if _, cut := meta[h2MetaRawBodyTruncated]; cut {
+		k := h2CutHeadLen(raw, payload)
+		if k < 0 {
+			return nil, nil, fmt.Sprintf("raw dump (%d bytes) is marked %s but is not a header block followed by a strict, non-empty prefix of the %d h2-frame overlay payloads (%d bytes)",
+				len(raw), h2MetaRawBodyTruncated, overlays, len(payload))
+		}
+		return raw[:k], nil, ""
+	}
+	if bytes.HasSuffix(raw, payload) {
+		return raw[:len(raw)-len(payload)], nil, ""
+	}
+	k := bytes.Index(raw, payload)
+	if len(payload) == 0 || k < 0 {
+		return nil, nil, fmt.Sprintf("raw dump does not contain the %d h2-frame overlay payloads: suffix (got) vs payloads (want): %s",
+			overlays, diffBytes(raw[max(len(raw)-len(payload), 0):], payload))
+	}
+	if k != bytes.LastIndex(raw, payload) {
+		return nil, nil, fmt.Sprintf("raw dump contains the %d h2-frame overlay payloads more than once: the header / trailer boundary is ambiguous", overlays)
+	}
+	return raw[:k], raw[k+len(payload):], ""
+}
+
+// h2CutHeadLen returns the length of the header block of a raw dump cut
+// inside its body: the smallest k >= 1 such that raw[k:] is a non-empty,
+// strict prefix of payload and raw[:k] HPACK-decodes on its own. It
+// returns -1 when there is none.
+func h2CutHeadLen(raw, payload []byte) int {
+	for k := 1; k < len(raw); k++ {
+		rest := raw[k:]
+		if len(rest) >= len(payload) || !bytes.HasPrefix(payload, rest) {
+			continue
+		}
+		if _, err := decodeH2Block(raw[:k]); err == nil {
+			return k
+		}
+	}
+	return -1
 }
 
 // compareH2HeaderMap checks the query(flow) map view against the regular

@@ -367,3 +367,20 @@ func TestValidateDifferentialH2Spec(t *testing.T) {
 		t.Errorf("RST_STREAM request: err = %v, want a Request error", err)
 	}
 }
+
+// TestValidateDifferentialH2Spec_TrailersNeedData (USK-1435): trailers
+// with no non-empty DATA would leave the recorded dump two adjacent
+// header blocks; the spec is rejected.
+func TestValidateDifferentialH2Spec_TrailersNeedData(t *testing.T) {
+	resp := diffH2TestResponse()
+	resp.Trailers = []H2Field{{"x-checksum", "c0ffee"}}
+	if err := validateDifferentialH2Spec(diffH2TestRequest(), resp); err != nil {
+		t.Errorf("trailers after DATA: %v, want nil", err)
+	}
+	for name, data := range map[string][][]byte{"no DATA": nil, "empty DATA": {{}}} {
+		resp.Data = data
+		if err := validateDifferentialH2Spec(diffH2TestRequest(), resp); err == nil {
+			t.Errorf("trailers with %s: err = nil, want rejection", name)
+		}
+	}
+}

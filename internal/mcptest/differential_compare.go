@@ -35,6 +35,8 @@ type differentialMessage struct {
 	Direction string
 	WireLevel string
 	RawBytes  []byte
+	// Metadata is the row's query(messages) metadata (anomaly flags etc.).
+	Metadata map[string]string
 }
 
 // compareDifferentialHTTP1 returns every violated invariant. It is pure so
