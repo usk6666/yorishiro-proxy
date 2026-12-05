@@ -65,6 +65,11 @@ type differentialH2Observation struct {
 	Response H2Message
 	Result   DifferentialH2Result
 	Recorded differentialH2Recording
+	// SendDec / RecvDec, when set, decode the recorded send / receive
+	// header blocks instead of a fresh decoder: one per direction of a
+	// connection, already fed that connection's earlier flows in wire
+	// order (AssertDifferentialH2Multi). nil means a fresh decoder.
+	SendDec, RecvDec *hpack.Decoder
 }
 
 // differentialH2Recording is what the oracle read back for the proxied
@@ -159,9 +164,9 @@ func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Mes
 	rec := obs.Recorded
 	out = append(out, checkH2RecordingShape(rec, wantH2FlowState(obs.Response))...)
 	var ms []DifferentialMismatch
-	recReq, ms = rebuildH2Recorded("send", rec.RawRequest, rec.Messages, rec.State)
+	recReq, ms = rebuildH2Recorded("send", rec.RawRequest, rec.Messages, rec.State, obs.SendDec)
 	out = append(out, ms...)
-	recResp, ms = rebuildH2Recorded("receive", rec.RawResponse, rec.Messages, rec.State)
+	recResp, ms = rebuildH2Recorded("receive", rec.RawResponse, rec.Messages, rec.State, obs.RecvDec)
 	out = append(out, ms...)
 	// Allowed difference: a streamed body cut by RST_STREAM is recorded
 	// with only http_anomaly_truncated_body and state "error"; the code is
@@ -252,10 +257,12 @@ const (
 // then the trailer block if any; each DATA payload is also its own
 // h2-frame overlay row. So the DATA list is the overlay rows of dir in
 // sequence order, and the header and trailer blocks are what surrounds
-// their concatenation in raw. Both blocks decode with ONE HPACK decoder,
-// fresh because every leg is a fresh connection and the head block is its
-// first: the trailer block may reference the dynamic table the head block
-// filled. The query(flow) header map is unordered, so it cannot be the
+// their concatenation in raw. Both blocks decode with ONE HPACK decoder
+// per connection and direction, fed that connection's flows in wire
+// order: the trailer block may reference the dynamic table the head block
+// filled, and a later flow's blocks the entries an earlier flow added
+// (RFC 7541 §2.3.2). hdec is that decoder; nil means a fresh one, right
+// for the first flow of a connection. The query(flow) header map is unordered, so it cannot be the
 // source of the header order.
 //
 // When dir's semantic row carries http_anomaly_raw_body_truncated, the
@@ -268,7 +275,7 @@ const (
 // The end is RST_STREAM (code 0: the recording keeps none) when the flow
 // state is "error" and the row carries http_anomaly_truncated_body, and
 // END_STREAM otherwise for a finished ("complete" / "error") flow.
-func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state string) (H2Message, []DifferentialMismatch) {
+func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state string, hdec *hpack.Decoder) (H2Message, []DifferentialMismatch) {
 	var overlays []differentialMessage
 	var meta map[string]string
 	for _, m := range msgs {
@@ -303,7 +310,7 @@ func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state
 	if why != "" {
 		return fail("%s", why)
 	}
-	hdec := hpack.NewDecoder(4096, nil)
+	hdec = orFreshH2Decoder(hdec)
 	fields, err := hdec.DecodeFull(head)
 	if err != nil {
 		return fail("header block (%d bytes) does not HPACK-decode: %v", len(head), err)
@@ -316,6 +323,15 @@ func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state
 		out.Trailers = toH2Fields(fields)
 	}
 	return out, nil
+}
+
+// orFreshH2Decoder returns d, or a fresh decoder (default 4096-byte
+// table) when d is nil.
+func orFreshH2Decoder(d *hpack.Decoder) *hpack.Decoder {
+	if d == nil {
+		return hpack.NewDecoder(4096, nil)
+	}
+	return d
 }
 
 // splitH2RawDump finds the header and trailer blocks around the DATA

@@ -324,7 +324,7 @@ func TestRebuildH2Recorded(t *testing.T) {
 	req.Data = [][]byte{[]byte("ab"), []byte("cd")}
 	raw := diffH2TestRaw(req)
 
-	got, ms := rebuildH2Recorded("send", raw, msgs, "complete")
+	got, ms := rebuildH2Recorded("send", raw, msgs, "complete", nil)
 	if len(ms) != 0 {
 		t.Errorf("rebuild mismatches = %+v, want none", ms)
 	}
@@ -332,13 +332,13 @@ func TestRebuildH2Recorded(t *testing.T) {
 		t.Errorf("rebuilt = %+v: %+v", got, d)
 	}
 
-	_, ms = rebuildH2Recorded("send", append(raw[:len(raw)-1:len(raw)-1], 'X'), msgs, "complete")
+	_, ms = rebuildH2Recorded("send", append(raw[:len(raw)-1:len(raw)-1], 'X'), msgs, "complete", nil)
 	if len(ms) == 0 || ms[0].Invariant != "(iii)" {
 		t.Errorf("wrong suffix: mismatches = %+v, want a (iii) report", ms)
 	}
 
 	bodyless := H2Message{Headers: req.Headers, End: H2StreamEnd{Kind: H2EndStream}}
-	got, ms = rebuildH2Recorded("send", diffH2TestRaw(bodyless), []differentialMessage{{Direction: "send", WireLevel: "semantic"}}, "complete")
+	got, ms = rebuildH2Recorded("send", diffH2TestRaw(bodyless), []differentialMessage{{Direction: "send", WireLevel: "semantic"}}, "complete", nil)
 	if len(ms) != 0 || len(compareH2Message("", "", got, bodyless)) != 0 {
 		t.Errorf("bodyless rebuild = %+v, %+v", got, ms)
 	}
