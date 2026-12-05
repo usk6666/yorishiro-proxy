@@ -25,7 +25,16 @@ import (
 //
 // The allowed differences — HPACK encoding and dynamic-table use, stream
 // ids, 9-byte frame headers, padding, CONTINUATION fragmentation — are
-// dropped by decoding; nothing else is allowed.
+// dropped by decoding. Two more are allowed explicitly (USK-1435, see
+// compareDifferentialH2): REFUSED_STREAM after the response HEADERS
+// reaching the client as CANCEL, and a recorded reset carrying no code.
+// A raw dump cut at max_record_body_size is accepted only when flagged
+// http_anomaly_raw_body_truncated (see rebuildH2Recorded). Nothing else is
+// allowed.
+//
+// A Response ending with RST_STREAM is checked in streamed body mode
+// only: in buffered mode the reset stream records no response row
+// (USK-1444), so use DifferentialH2Legs there.
 //
 // (iii) assumes no Output SafetyFilter preset is active (the default
 // harness).
@@ -99,7 +108,7 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 		t.Fatalf("mcptest: proxy leg: %v", err)
 	}
 	res.UpstreamViaProxy = differentialH2WaitHit(t, up, 2)
-	res.FlowID = h.waitDifferentialFlow(t, seen)
+	res.FlowID = h.waitDifferentialFlowState(t, seen, wantH2FlowState(spec.Response))
 
 	var rec differentialH2Recording
 	rec.RawRequest, rec.RawResponse, rec.differentialRecording = h.fetchDifferentialRecording(t, res.FlowID)
@@ -118,6 +127,41 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 		t.Errorf("mcptest: h2 upstream decoded %d requests, want 2 (one per leg)", res.UpstreamHits)
 	}
 	return res
+}
+
+// DifferentialH2Legs runs only the two legs of the oracle — spec's
+// request directly and through the proxy on proxyAddr, against a fresh
+// upstream answering spec.Response — and returns what each client
+// decoded, comparing nothing. It is for inputs the full oracle cannot
+// read back (e.g. a buffered-mode reset whose response is not recorded,
+// USK-1444) and for witnesses of the proxy's body mode.
+func (h *Harness) DifferentialH2Legs(t *testing.T, proxyAddr string, spec DifferentialH2Spec) (direct, viaProxy H2Message) {
+	t.Helper()
+	if spec.Request == nil {
+		t.Fatalf("mcptest: DifferentialH2Spec.Request is nil")
+	}
+	up := startDifferentialH2Upstream(t, spec.Response)
+	req := spec.Request(up.addr())
+	if err := validateDifferentialH2Spec(req, spec.Response); err != nil {
+		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
+	}
+	var err error
+	if direct, err = differentialH2Leg("", up.addr(), req); err != nil {
+		t.Fatalf("mcptest: direct leg: %v", err)
+	}
+	if viaProxy, err = differentialH2Leg(proxyAddr, up.addr(), req); err != nil {
+		t.Fatalf("mcptest: proxy leg: %v", err)
+	}
+	return direct, viaProxy
+}
+
+// wantH2FlowState is the state the proxied flow must reach: a stream the
+// upstream reset is recorded as "error", any other as "complete".
+func wantH2FlowState(resp H2Message) string {
+	if resp.End.Kind == H2EndReset {
+		return "error"
+	}
+	return "complete"
 }
 
 func differentialH2Leg(proxyAddr, target string, req H2Message) (H2Message, error) {
@@ -156,9 +200,11 @@ func validateDifferentialH2Spec(req, resp H2Message) error {
 
 // validateDifferentialH2Message rejects messages the oracle's writer and
 // readers cannot carry: an open-ended stream (a reader would wait for
-// ever), a DATA frame over the default SETTINGS_MAX_FRAME_SIZE, or more
+// ever), a DATA frame over the default SETTINGS_MAX_FRAME_SIZE, more
 // DATA than the default flow-control window (the oracle sends no
-// WINDOW_UPDATE).
+// WINDOW_UPDATE), or trailers without a non-empty DATA frame (the
+// recorded raw dump would be two adjacent header blocks with no payload
+// to find the boundary by; see rebuildH2Recorded).
 func validateDifferentialH2Message(m H2Message) error {
 	if len(m.Headers) == 0 {
 		return fmt.Errorf("no headers")
@@ -175,6 +221,9 @@ func validateDifferentialH2Message(m H2Message) error {
 	}
 	if total > 65535 {
 		return fmt.Errorf("%d DATA bytes exceed the default 65535-byte flow-control window", total)
+	}
+	if len(m.Trailers) > 0 && total == 0 {
+		return fmt.Errorf("trailers need at least one non-empty DATA frame")
 	}
 	return nil
 }
