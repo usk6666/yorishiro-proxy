@@ -202,6 +202,7 @@ func TestDechunkDifferentialSSE_Malformed(t *testing.T) {
 		"3\nabc\r\n0\r\n\r\n",    // bare LF after the size (stays in the size line)
 		"0\r\nnocolon\r\n\r\n",   // trailer without a colon
 		";x\r\n\r\n",             // empty size
+		"80000000\r\nab\r\n",     // size over MaxInt32 (negative int on 32-bit)
 	} {
 		if _, _, _, err := dechunkDifferentialSSE([]byte(in)); err == nil {
 			t.Errorf("dechunk(%q): want error", in)

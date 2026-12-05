@@ -12,8 +12,10 @@ import (
 )
 
 // differentialSSEWritePause separates two writes of a split response so
-// each write reaches the proxy as its own read: without it, loopback TCP
-// coalesces back-to-back writes and a "split" body arrives whole.
+// the proxy likely sees them as separate reads: without it, loopback TCP
+// coalesces back-to-back writes and a "split" body arrives whole. The
+// kernel may still coalesce writes, so exact read boundaries are not
+// guaranteed.
 const differentialSSEWritePause = 2 * time.Millisecond
 
 // differentialSSEUpstream is a plain-TCP HTTP/1.1 upstream for the SSE
@@ -198,7 +200,9 @@ func readDifferentialSSEHead(c net.Conn, d time.Duration) ([]byte, error) {
 
 // writeDifferentialSSESplit writes b to c in writes of at most maxWrite
 // bytes (all of b when maxWrite <= 0), pausing between writes, and passes
-// each written slice to wrote.
+// each written slice to wrote. writeDifferentialRaw is not reused: it
+// neither pauses between writes nor reports the bytes written, and the
+// oracle keeps every byte that reached the wire, even a partial write.
 func writeDifferentialSSESplit(c net.Conn, b []byte, maxWrite int, d time.Duration, wrote func([]byte)) error {
 	_ = c.SetWriteDeadline(time.Now().Add(d))
 	for first := true; len(b) > 0; first = false {
@@ -265,6 +269,8 @@ var errDifferentialSSEChunked = errors.New("malformed chunked body")
 // each chunk's data, trailer field lines, final CRLF). It returns the
 // data, how many bytes of b the body spans, and whether it is complete;
 // complete is false with a nil error when b ends inside the body.
+// readChunkedBody is not reused: it reads from a bufio.Reader, while the
+// oracle re-parses a growing byte slice and needs the body's span.
 func dechunkDifferentialSSE(b []byte) (data []byte, n int, complete bool, err error) {
 	off := 0
 	for {
@@ -320,7 +326,9 @@ func differentialSSECRLFLine(b []byte, off int) ([]byte, int, bool) {
 	return b[off : off+i], off + i + 2, true
 }
 
-// parseDifferentialSSEChunkSize parses "<hex>[;ext...]".
+// parseDifferentialSSEChunkSize parses "<hex>[;ext...]". The size is
+// capped at math.MaxInt32 (bitSize 31) so int(n) is never negative, even
+// on 32-bit platforms.
 func parseDifferentialSSEChunkSize(line []byte) (int, error) {
 	if i := bytes.IndexByte(line, ';'); i >= 0 {
 		line = line[:i]
@@ -328,7 +336,7 @@ func parseDifferentialSSEChunkSize(line []byte) (int, error) {
 	if len(line) == 0 || len(line) > 8 {
 		return 0, fmt.Errorf("size of %d hex digits", len(line))
 	}
-	n, err := strconv.ParseUint(string(line), 16, 32)
+	n, err := strconv.ParseUint(string(line), 16, 31)
 	if err != nil {
 		return 0, err
 	}

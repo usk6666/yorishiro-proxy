@@ -95,7 +95,9 @@ type DifferentialSSESpec struct {
 	// ending in CRLF.
 	Trailers string
 	// MaxWrite, when > 0, splits the upstream's response (head and body)
-	// into writes of at most MaxWrite bytes, each its own TCP segment.
+	// into writes of at most MaxWrite bytes with a short pause between
+	// them, making split reads at the proxy likely (the kernel may still
+	// coalesce writes, so exact read boundaries are not guaranteed).
 	MaxWrite int
 }
 
