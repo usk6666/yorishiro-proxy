@@ -32,6 +32,10 @@ type differentialH2Upstream struct {
 	closed bool
 	notify chan struct{}
 	wg     sync.WaitGroup
+
+	// respond, when set (setRespond, guarded by mu), picks the response
+	// for each decoded request instead of response.
+	respond func(req H2Message) H2Message
 }
 
 // startDifferentialH2Upstream listens on loopback; t.Cleanup closes the
@@ -80,8 +84,9 @@ func (u *differentialH2Upstream) acceptLoop() {
 }
 
 // serve runs one connection until a read error (EOF, deadline, GOAWAY or
-// close on cleanup). A fresh HPACK encoder per connection keeps the
-// recorded response block decodable on its own.
+// close on cleanup). One HPACK encoder per connection, shared by its
+// streams: the first response block decodes on its own, later ones may
+// reference the dynamic table earlier responses filled.
 func (u *differentialH2Upstream) serve(c net.Conn) {
 	defer u.wg.Done()
 	defer c.Close()
@@ -115,14 +120,18 @@ func (u *differentialH2Upstream) serve(c net.Conn) {
 		if !done || id == 0 {
 			continue
 		}
+		req, resp := dec.message(id), u.response
 		u.mu.Lock()
-		u.hits = append(u.hits, dec.message(id))
+		u.hits = append(u.hits, req)
+		if u.respond != nil {
+			resp = u.respond(req)
+		}
 		u.mu.Unlock()
 		select {
 		case u.notify <- struct{}{}:
 		default:
 		}
-		if err := writeH2Message(fr, enc, &hb, id, u.response); err != nil {
+		if err := writeH2Message(fr, enc, &hb, id, resp); err != nil {
 			return
 		}
 	}
@@ -171,6 +180,13 @@ func (u *differentialH2Upstream) waitHit(n int, timeout time.Duration) (H2Messag
 			return H2Message{}, fmt.Errorf("h2 upstream decoded %d requests within %v, want at least %d", got, timeout, n)
 		}
 	}
+}
+
+// setRespond makes the upstream answer each request with respond(req).
+func (u *differentialH2Upstream) setRespond(respond func(req H2Message) H2Message) {
+	u.mu.Lock()
+	u.respond = respond
+	u.mu.Unlock()
 }
 
 func (u *differentialH2Upstream) hitCount() int {

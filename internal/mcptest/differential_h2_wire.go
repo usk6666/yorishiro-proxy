@@ -246,36 +246,66 @@ func differentialCONNECT(c net.Conn, target string) error {
 // and returns the decoded response stream. It closes conn.
 func differentialH2RoundTrip(conn net.Conn, req H2Message) (H2Message, error) {
 	defer conn.Close()
+	c, err := newH2Client(conn)
+	if err != nil {
+		return H2Message{}, err
+	}
+	return c.roundTrip(req)
+}
+
+// h2Client is an oracle client connection. Its streams (1, 3, 5, ...)
+// share one HPACK encoder and one stream decoder, as on a real client, so
+// a later stream's header blocks may reference the dynamic table an
+// earlier stream filled (USK-1446).
+type h2Client struct {
+	conn net.Conn
+	fr   *http2.Framer
+	hb   bytes.Buffer
+	enc  *hpack.Encoder
+	dec  *h2StreamDecoder
+	next uint32
+}
+
+// newH2Client writes the client preface and SETTINGS on conn.
+func newH2Client(conn net.Conn) (*h2Client, error) {
 	_ = conn.SetDeadline(time.Now().Add(h2ConnDeadline))
 	if _, err := io.WriteString(conn, http2.ClientPreface); err != nil {
-		return H2Message{}, fmt.Errorf("write preface: %w", err)
+		return nil, fmt.Errorf("write preface: %w", err)
 	}
-	fr := http2.NewFramer(conn, conn)
-	if err := fr.WriteSettings(); err != nil {
-		return H2Message{}, fmt.Errorf("write settings: %w", err)
+	c := &h2Client{conn: conn, fr: http2.NewFramer(conn, conn), dec: newH2StreamDecoder(), next: 1}
+	c.enc = hpack.NewEncoder(&c.hb)
+	if err := c.fr.WriteSettings(); err != nil {
+		return nil, fmt.Errorf("write settings: %w", err)
 	}
-	var hb bytes.Buffer
-	if err := writeH2Message(fr, hpack.NewEncoder(&hb), &hb, 1, req); err != nil {
-		return H2Message{}, fmt.Errorf("write request: %w", err)
+	return c, nil
+}
+
+// roundTrip sends req on the next client stream and returns the decoded
+// response once that stream ended. Streams run one at a time.
+func (c *h2Client) roundTrip(req H2Message) (H2Message, error) {
+	id := c.next
+	c.next += 2
+	_ = c.conn.SetDeadline(time.Now().Add(h2ConnDeadline))
+	if err := writeH2Message(c.fr, c.enc, &c.hb, id, req); err != nil {
+		return H2Message{}, fmt.Errorf("write request on stream %d: %w", id, err)
 	}
-	dec := newH2StreamDecoder()
 	for {
-		f, err := fr.ReadFrame()
+		f, err := c.fr.ReadFrame()
 		if err != nil {
-			return dec.message(1), fmt.Errorf("read response frame: %w", err)
+			return c.dec.message(id), fmt.Errorf("read response frame on stream %d: %w", id, err)
 		}
-		if handled, ok := answerH2Control(fr, f); handled {
+		if handled, ok := answerH2Control(c.fr, f); handled {
 			if !ok {
-				return dec.message(1), fmt.Errorf("connection ended (%s) before the response did", f.Header().Type)
+				return c.dec.message(id), fmt.Errorf("connection ended (%s) before the response on stream %d did", f.Header().Type, id)
 			}
 			continue
 		}
-		id, done, err := dec.feed(f)
+		got, done, err := c.dec.feed(f)
 		if err != nil {
-			return dec.message(1), err
+			return c.dec.message(id), err
 		}
-		if done && id == 1 {
-			return dec.message(1), nil
+		if done && got == id {
+			return c.dec.message(id), nil
 		}
 	}
 }

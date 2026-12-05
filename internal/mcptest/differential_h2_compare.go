@@ -65,6 +65,11 @@ type differentialH2Observation struct {
 	Response H2Message
 	Result   DifferentialH2Result
 	Recorded differentialH2Recording
+	// SendDec / RecvDec, when set, decode the recorded send / receive
+	// header blocks instead of a fresh decoder: one per direction of a
+	// connection, already fed that connection's earlier flows in wire
+	// order (AssertDifferentialH2Multi). nil means a fresh decoder.
+	SendDec, RecvDec *hpack.Decoder
 }
 
 // differentialH2Recording is what the oracle read back for the proxied
@@ -149,6 +154,14 @@ func (e H2StreamEnd) String() string {
 //   - the recording keeps no RST_STREAM code, so a recorded reset takes
 //     the code the upstream sent (the client legs check the exact code).
 func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Message, out []DifferentialMismatch) {
+	recReq, recResp, out, _ = compareDifferentialH2Tracked(obs)
+	return recReq, recResp, out
+}
+
+// compareDifferentialH2Tracked is compareDifferentialH2 plus decoderLost:
+// true when either direction's rebuild stopped before feeding all its
+// header blocks to its decoder, so a shared decoder's table is unknown.
+func compareDifferentialH2Tracked(obs differentialH2Observation) (recReq, recResp H2Message, out []DifferentialMismatch, decoderLost bool) {
 	r := obs.Result
 	out = append(out, compareH2Message("(i)", "direct leg: upstream decoded (got) vs client sent (want)", r.UpstreamViaDirect, r.Request)...)
 	out = append(out, compareH2Message("(i)", "upstream decoded via proxy (got) vs direct (want)", r.UpstreamViaProxy, r.UpstreamViaDirect)...)
@@ -159,9 +172,10 @@ func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Mes
 	rec := obs.Recorded
 	out = append(out, checkH2RecordingShape(rec, wantH2FlowState(obs.Response))...)
 	var ms []DifferentialMismatch
-	recReq, ms = rebuildH2Recorded("send", rec.RawRequest, rec.Messages, rec.State)
+	var sendLost, recvLost bool
+	recReq, ms, sendLost = rebuildH2Recorded("send", rec.RawRequest, rec.Messages, rec.State, obs.SendDec)
 	out = append(out, ms...)
-	recResp, ms = rebuildH2Recorded("receive", rec.RawResponse, rec.Messages, rec.State)
+	recResp, ms, recvLost = rebuildH2Recorded("receive", rec.RawResponse, rec.Messages, rec.State, obs.RecvDec)
 	out = append(out, ms...)
 	// Allowed difference: a streamed body cut by RST_STREAM is recorded
 	// with only http_anomaly_truncated_body and state "error"; the code is
@@ -173,7 +187,27 @@ func compareDifferentialH2(obs differentialH2Observation) (recReq, recResp H2Mes
 	out = append(out, compareH2Message("(iii)", "recorded response (got) vs upstream sent (want)", recResp, obs.Response)...)
 	out = append(out, compareH2HeaderMap("request_headers", rec.RequestHeaders, r.Request.Headers)...)
 	out = append(out, compareH2HeaderMap("response_headers", rec.ResponseHeaders, obs.Response.Headers)...)
-	return recReq, recResp, out
+	return recReq, recResp, out, sendLost || recvLost
+}
+
+// checkDifferentialH2MultiStream compares stream i (0-based) of one
+// proxied connection, whose obs carries the connection's shared decoders
+// (AssertDifferentialH2Multi), and returns each mismatch as an error
+// line. *brokenAt is the first stream (1-based) that left a shared
+// decoder's table unknown, 0 while none has: a later stream's lines are
+// marked as a possible cascade, the breaking stream's own are not.
+func checkDifferentialH2MultiStream(i int, obs differentialH2Observation, brokenAt *int) (recReq, recResp H2Message, lines []string) {
+	recReq, recResp, ms, lost := compareDifferentialH2Tracked(obs)
+	note := ""
+	if *brokenAt > 0 {
+		note = fmt.Sprintf(" (may cascade from the HPACK decode failure on stream %d)", *brokenAt)
+	} else if lost {
+		*brokenAt = i + 1
+	}
+	for _, m := range ms {
+		lines = append(lines, fmt.Sprintf("%s stream %d (h2 id %d): %s%s", m.Invariant, i+1, 2*i+1, m.Detail, note))
+	}
+	return recReq, recResp, lines
 }
 
 // RST_STREAM error codes (RFC 9113 §7) the oracle treats specially.
@@ -252,10 +286,12 @@ const (
 // then the trailer block if any; each DATA payload is also its own
 // h2-frame overlay row. So the DATA list is the overlay rows of dir in
 // sequence order, and the header and trailer blocks are what surrounds
-// their concatenation in raw. Both blocks decode with ONE HPACK decoder,
-// fresh because every leg is a fresh connection and the head block is its
-// first: the trailer block may reference the dynamic table the head block
-// filled. The query(flow) header map is unordered, so it cannot be the
+// their concatenation in raw. Both blocks decode with ONE HPACK decoder
+// per connection and direction, fed that connection's flows in wire
+// order: the trailer block may reference the dynamic table the head block
+// filled, and a later flow's blocks the entries an earlier flow added
+// (RFC 7541 §2.3.2). hdec is that decoder; nil means a fresh one, right
+// for the first flow of a connection. The query(flow) header map is unordered, so it cannot be the
 // source of the header order.
 //
 // When dir's semantic row carries http_anomaly_raw_body_truncated, the
@@ -268,7 +304,11 @@ const (
 // The end is RST_STREAM (code 0: the recording keeps none) when the flow
 // state is "error" and the row carries http_anomaly_truncated_body, and
 // END_STREAM otherwise for a finished ("complete" / "error") flow.
-func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state string) (H2Message, []DifferentialMismatch) {
+//
+// decoderLost is true when it returned before feeding every header block
+// of dir to hdec (a dump it cannot split, or a block that fails to
+// decode): a shared hdec's table is then unknown for later flows.
+func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state string, hdec *hpack.Decoder) (_ H2Message, _ []DifferentialMismatch, decoderLost bool) {
 	var overlays []differentialMessage
 	var meta map[string]string
 	for _, m := range msgs {
@@ -295,15 +335,15 @@ func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state
 	case state == "complete" || state == "error":
 		out.End = H2StreamEnd{Kind: H2EndStream}
 	}
-	fail := func(format string, args ...any) (H2Message, []DifferentialMismatch) {
-		return out, []DifferentialMismatch{{Invariant: "(iii)", Detail: fmt.Sprintf("recorded %s: ", dir) + fmt.Sprintf(format, args...)}}
+	fail := func(format string, args ...any) (H2Message, []DifferentialMismatch, bool) {
+		return out, []DifferentialMismatch{{Invariant: "(iii)", Detail: fmt.Sprintf("recorded %s: ", dir) + fmt.Sprintf(format, args...)}}, true
 	}
 
 	head, trailer, why := splitH2RawDump(raw, payload, meta, len(overlays))
 	if why != "" {
 		return fail("%s", why)
 	}
-	hdec := hpack.NewDecoder(4096, nil)
+	hdec = orFreshH2Decoder(hdec)
 	fields, err := hdec.DecodeFull(head)
 	if err != nil {
 		return fail("header block (%d bytes) does not HPACK-decode: %v", len(head), err)
@@ -315,7 +355,16 @@ func rebuildH2Recorded(dir string, raw []byte, msgs []differentialMessage, state
 		}
 		out.Trailers = toH2Fields(fields)
 	}
-	return out, nil
+	return out, nil, false
+}
+
+// orFreshH2Decoder returns d, or a fresh decoder (default 4096-byte
+// table) when d is nil.
+func orFreshH2Decoder(d *hpack.Decoder) *hpack.Decoder {
+	if d == nil {
+		return hpack.NewDecoder(4096, nil)
+	}
+	return d
 }
 
 // splitH2RawDump finds the header and trailer blocks around the DATA
