@@ -57,7 +57,7 @@ func TestRebuildH2Recorded_TrailersShareDynamicTable(t *testing.T) {
 	want.Trailers = []H2Field{{"x-up", "Alpha"}, {"x-checksum", "c0ffee"}}
 	raw := diffH2TestRawShared(want)
 
-	got, ms := rebuildH2Recorded("receive", raw, diffH2TestOverlays("receive", want.Data, nil), "complete", nil)
+	got, ms, _ := rebuildH2Recorded("receive", raw, diffH2TestOverlays("receive", want.Data, nil), "complete", nil)
 	if len(ms) != 0 {
 		t.Fatalf("rebuild mismatches = %+v, want none", ms)
 	}
@@ -76,7 +76,7 @@ func TestRebuildH2Recorded_RawBodyCut(t *testing.T) {
 	cut := full[:64]
 	flag := map[string]string{h2MetaRawBodyTruncated: "cut"}
 
-	got, ms := rebuildH2Recorded("receive", cut, diffH2TestOverlays("receive", want.Data, flag), "complete", nil)
+	got, ms, _ := rebuildH2Recorded("receive", cut, diffH2TestOverlays("receive", want.Data, flag), "complete", nil)
 	if len(ms) != 0 {
 		t.Errorf("cut + flag: mismatches = %+v, want none", ms)
 	}
@@ -92,7 +92,7 @@ func TestRebuildH2Recorded_RawBodyCut(t *testing.T) {
 		"non-prefix with flag": {append(append([]byte(nil), cut[:len(cut)-1]...), 'X'), flag},
 		"whole dump with flag": {full, flag},
 	} {
-		_, ms := rebuildH2Recorded("receive", tc.raw, diffH2TestOverlays("receive", want.Data, tc.meta), "complete", nil)
+		_, ms, _ := rebuildH2Recorded("receive", tc.raw, diffH2TestOverlays("receive", want.Data, tc.meta), "complete", nil)
 		if len(ms) == 0 || ms[0].Invariant != "(iii)" {
 			t.Errorf("%s: mismatches = %+v, want a (iii) report", name, ms)
 		}
