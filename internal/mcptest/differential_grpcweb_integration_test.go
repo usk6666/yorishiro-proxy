@@ -79,9 +79,26 @@ func diffGRPCWebContentType(text bool) string {
 	return diffGRPCWebBinaryType
 }
 
+// Control-header values the requests carry (USK-1452). "1S" is the
+// discriminating timeout: the gRPC-Web Layer's own formatter would render
+// it "1000m", so a recording that re-renders instead of keeping the wire
+// value is caught. The accept-encoding list keeps its wire spacing, which
+// a re-join of the parsed list would lose.
+const (
+	diffGRPCWebTimeout            = "1S"
+	diffGRPCWebAcceptEncoding     = "gzip, identity"
+	diffGRPCWebRespAcceptEncoding = "identity, gzip"
+)
+
 // diffGRPCWebH1Request is a grpc-web-js style request in absolute-form
 // with a canonical head.
 func diffGRPCWebH1Request(text bool, body []byte) func(string) []byte {
+	return diffGRPCWebH1RequestTimeout(text, body, diffGRPCWebTimeout)
+}
+
+// diffGRPCWebH1RequestTimeout is diffGRPCWebH1Request with the given
+// grpc-timeout value.
+func diffGRPCWebH1RequestTimeout(text bool, body []byte, timeout string) func(string) []byte {
 	return func(up string) []byte {
 		return []byte(fmt.Sprintf("POST http://%s%s HTTP/1.1\r\n"+
 			"Host: %s\r\n"+
@@ -89,10 +106,11 @@ func diffGRPCWebH1Request(text bool, body []byte) func(string) []byte {
 			"Accept: %s\r\n"+
 			"X-Grpc-Web: 1\r\n"+
 			"X-User-Agent: grpc-web-javascript/0.1\r\n"+
-			"grpc-timeout: 9999m\r\n"+
-			"grpc-accept-encoding: identity\r\n"+
+			"grpc-timeout: %s\r\n"+
+			"grpc-accept-encoding: %s\r\n"+
 			"Content-Length: %d\r\n"+
-			"\r\n%s", up, diffGRPCWebPath, up, diffGRPCWebContentType(text), diffGRPCWebContentType(text), len(body), body))
+			"\r\n%s", up, diffGRPCWebPath, up, diffGRPCWebContentType(text), diffGRPCWebContentType(text),
+			timeout, diffGRPCWebAcceptEncoding, len(body), body))
 	}
 }
 
@@ -101,6 +119,7 @@ func diffGRPCWebH1Response(text bool, body []byte) []byte {
 		"Content-Type: %s\r\n"+
 		"Access-Control-Expose-Headers: grpc-status,grpc-message\r\n"+
 		"X-Resp: r1\r\n"+
+		"grpc-accept-encoding: "+diffGRPCWebRespAcceptEncoding+"\r\n"+
 		"Content-Length: %d\r\n"+
 		"\r\n%s", diffGRPCWebContentType(text), len(body), body))
 }
@@ -108,6 +127,12 @@ func diffGRPCWebH1Response(text bool, body []byte) []byte {
 // diffGRPCWebH2Request has the pseudo-headers in the proxy's default
 // fingerprint order, like the HTTP/2 and gRPC oracles' requests.
 func diffGRPCWebH2Request(text bool, data ...[]byte) func(string) mcptest.H2Message {
+	return diffGRPCWebH2RequestTimeout(text, diffGRPCWebTimeout, data...)
+}
+
+// diffGRPCWebH2RequestTimeout is diffGRPCWebH2Request with the given
+// grpc-timeout value.
+func diffGRPCWebH2RequestTimeout(text bool, timeout string, data ...[]byte) func(string) mcptest.H2Message {
 	return func(up string) mcptest.H2Message {
 		return mcptest.H2Message{
 			Headers: []mcptest.H2Field{
@@ -119,8 +144,8 @@ func diffGRPCWebH2Request(text bool, data ...[]byte) func(string) mcptest.H2Mess
 				{Name: "accept", Value: diffGRPCWebContentType(text)},
 				{Name: "x-grpc-web", Value: "1"},
 				{Name: "x-user-agent", Value: "grpc-web-javascript/0.1"},
-				{Name: "grpc-timeout", Value: "9999m"},
-				{Name: "grpc-accept-encoding", Value: "identity"},
+				{Name: "grpc-timeout", Value: timeout},
+				{Name: "grpc-accept-encoding", Value: diffGRPCWebAcceptEncoding},
 			},
 			Data: data,
 			End:  mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
@@ -135,6 +160,7 @@ func diffGRPCWebH2Response(text bool, data ...[]byte) mcptest.H2Message {
 			{Name: "content-type", Value: diffGRPCWebContentType(text)},
 			{Name: "access-control-expose-headers", Value: "grpc-status,grpc-message"},
 			{Name: "x-resp", Value: "r1"},
+			{Name: "grpc-accept-encoding", Value: diffGRPCWebRespAcceptEncoding},
 		},
 		Data: data,
 		End:  mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
@@ -327,4 +353,25 @@ func TestE2E_DifferentialGRPCWeb_NonCanonicalText(t *testing.T) {
 			assertDiffGRPCWebH2Populated(t, res, 2, 3)
 		})
 	}
+}
+
+// T7: a grpc-timeout the Layer cannot parse ("soon") still reaches the
+// upstream verbatim and is recorded verbatim as grpc_timeout (USK-1452),
+// over HTTP/1.1 and HTTP/2. The iii_grpc_timeout_recording subtest holds
+// the recording check.
+func TestE2E_DifferentialGRPCWeb_UnparseableTimeout(t *testing.T) {
+	t.Run("h1", func(t *testing.T) {
+		res := runDiffGRPCWebH1(t, mcptest.DifferentialGRPCWebH1Spec{
+			Request:  diffGRPCWebH1RequestTimeout(false, diffGRPCWebBody(false, diffGRPCWebRequestFrames()), "soon"),
+			Response: diffGRPCWebH1Response(false, diffGRPCWebBody(false, diffGRPCWebResponseFrames())),
+		})
+		assertDiffGRPCWebH1Populated(t, res, 2, 3)
+	})
+	t.Run("h2", func(t *testing.T) {
+		res := runDiffGRPCWebH2(t, mcptest.DifferentialGRPCWebH2Spec{
+			Request:  diffGRPCWebH2RequestTimeout(false, "soon", diffGRPCWebBody(false, diffGRPCWebRequestFrames())),
+			Response: diffGRPCWebH2Response(false, diffGRPCWebBody(false, diffGRPCWebResponseFrames())),
+		})
+		assertDiffGRPCWebH2Populated(t, res, 2, 3)
+	})
 }

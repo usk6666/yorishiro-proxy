@@ -129,9 +129,16 @@ func diffGRPCWebUnitRows(t *testing.T, want grpcWebRecordingWant) []differential
 		d   grpcWebDirWant
 	}{{"send", want.Request}, {"receive", want.Response}} {
 		d := side.d
+		startMD := map[string]string{"protocol": "grpc-web", "grpc_event": "start", "grpc_content_type": d.ContentType}
+		if d.Timeout != "" {
+			startMD["grpc_timeout"] = d.Timeout
+		}
+		if d.AcceptEncoding != "" {
+			startMD["grpc_accept_encoding"] = d.AcceptEncoding
+		}
 		add(differentialRawChunk{
 			Direction: side.dir,
-			Metadata:  map[string]string{"protocol": "grpc-web", "grpc_event": "start", "grpc_content_type": d.ContentType},
+			Metadata:  startMD,
 			Method:    d.Method, URL: d.URL, StatusCode: d.StatusCode, Headers: d.Headers,
 		})
 		bin := d.Body
@@ -256,6 +263,7 @@ func (c diffGRPCWebUnitCase) compare() (reqFrames, respFrames []GRPCLPM, out []D
 	}
 	reqFrames, respFrames, ms := compareDifferentialGRPCWebRecording(c.rec, c.want)
 	out = append(out, ms...)
+	out = append(out, compareGRPCWebControlHeaders(c.rec.Rows, c.want)...)
 	return reqFrames, respFrames, append(out, compareGRPCWebBase64Overlay(c.rec.Rows, c.want)...)
 }
 
@@ -431,6 +439,16 @@ func TestCompareDifferentialGRPCWeb_MutationsAreReported(t *testing.T) {
 			c.rec.Rows = diffGRPCTestRowsMutate(c.rec.Rows, isGRPCRow("receive", "start", 0),
 				set("grpc_content_type", "application/grpc-web+proto"))
 		}, "(iii)", `grpc_content_type = "application/grpc-web+proto"`},
+		{"(iii) Start grpc_timeout re-rendered", "h1", false, func(t *testing.T, c *diffGRPCWebUnitCase) {
+			c.rec.Rows = diffGRPCTestRowsMutate(c.rec.Rows, isGRPCRow("send", "start", 0), set("grpc_timeout", "9999000u"))
+		}, "(iii)", `grpc_timeout = "9999000u" (present true), want "9999m"`},
+		{"(iii) Start grpc_timeout dropped", "h2", false, func(t *testing.T, c *diffGRPCWebUnitCase) {
+			c.rec.Rows = diffGRPCTestRowsMutate(c.rec.Rows, isGRPCRow("send", "start", 0),
+				func(r *differentialRawChunk) bool { delete(r.Metadata, "grpc_timeout"); return true })
+		}, "(iii)", `grpc_timeout = "" (present false), want "9999m"`},
+		{"(iii) Start grpc_accept_encoding fabricated", "h2", true, func(t *testing.T, c *diffGRPCWebUnitCase) {
+			c.rec.Rows = diffGRPCTestRowsMutate(c.rec.Rows, isGRPCRow("receive", "start", 0), set("grpc_accept_encoding", "gzip"))
+		}, "(iii)", `grpc_accept_encoding = "gzip", but the source sent no such header`},
 		{"(iii) Start headers", "h1", false, func(t *testing.T, c *diffGRPCWebUnitCase) {
 			c.rec.Rows = diffGRPCTestRowsMutate(c.rec.Rows, isGRPCRow("send", "start", 0),
 				func(r *differentialRawChunk) bool { r.Headers = map[string][]string{"Host": {"x"}}; return true })

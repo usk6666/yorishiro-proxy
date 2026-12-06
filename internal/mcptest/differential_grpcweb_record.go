@@ -42,6 +42,14 @@ type grpcWebDirWant struct {
 	StatusCode  int
 	Headers     map[string][]string
 	ContentType string
+
+	// Timeout and AcceptEncoding are the source grpc-timeout /
+	// grpc-accept-encoding values verbatim (the first occurrence, the one
+	// the gRPC-Web Layer parses); empty when the source sent none. The
+	// GRPCStart row records them as grpc_timeout / grpc_accept_encoding
+	// (USK-1452).
+	Timeout        string
+	AcceptEncoding string
 }
 
 // grpcWebStartHeaders is the header map a GRPCStart row records for the
@@ -94,11 +102,15 @@ func grpcWebH1RecordingWant(req, resp []byte) (grpcWebRecordingWant, error) {
 			Body: rq.Body, Text: reqText,
 			Method: line[0], URL: line[1],
 			Headers: grpcWebStartHeaders(rq.Headers), ContentType: reqCT,
+			Timeout:        firstOr(rq.header("grpc-timeout"), ""),
+			AcceptEncoding: firstOr(rq.header("grpc-accept-encoding"), ""),
 		},
 		Response: grpcWebDirWant{
 			Body: rs.Body, Text: respText,
 			StatusCode: code,
 			Headers:    grpcWebStartHeaders(rs.Headers), ContentType: respCT,
+			Timeout:        firstOr(rs.header("grpc-timeout"), ""),
+			AcceptEncoding: firstOr(rs.header("grpc-accept-encoding"), ""),
 		},
 	}, nil
 }
@@ -119,6 +131,8 @@ func grpcWebH2RecordingWant(req, resp H2Message) grpcWebRecordingWant {
 		return grpcWebDirWant{
 			Body: bytes.Join(m.Data, nil), Text: text, H2Data: m.Data,
 			Headers: grpcWebStartHeaders(pairs(m.Headers)), ContentType: ct,
+			Timeout:        h2FieldValue(m.Headers, "grpc-timeout"),
+			AcceptEncoding: h2FieldValue(m.Headers, "grpc-accept-encoding"),
 		}
 	}
 	w := grpcWebRecordingWant{Scheme: "https", H2: true, Request: dir(req), Response: dir(resp)}
@@ -374,6 +388,48 @@ func compareGRPCWebStart(dir string, r differentialRawChunk, d grpcWebDirWant) [
 	addIf(r.StatusCode != d.StatusCode, "status_code = %d, want %d", r.StatusCode, d.StatusCode)
 	addIf(r.Metadata["grpc_content_type"] != d.ContentType, "grpc_content_type = %q, want %q", r.Metadata["grpc_content_type"], d.ContentType)
 	addIf(!reflect.DeepEqual(nonEmptyHeaders(r.Headers), nonEmptyHeaders(d.Headers)), "headers = %v, want %v", r.Headers, d.Headers)
+	return out
+}
+
+// compareGRPCWebControlHeaders checks that each direction's GRPCStart row
+// records the source grpc-timeout / grpc-accept-encoding verbatim as
+// grpc_timeout / grpc_accept_encoding, and records no such key when the
+// source sent none (USK-1452). It is pure.
+func compareGRPCWebControlHeaders(rows []differentialRawChunk, want grpcWebRecordingWant) []DifferentialMismatch {
+	var out []DifferentialMismatch
+	for _, side := range []struct {
+		dir string
+		d   grpcWebDirWant
+	}{{"send", want.Request}, {"receive", want.Response}} {
+		var starts []differentialRawChunk
+		for _, r := range rows {
+			if r.Direction == side.dir && (r.WireLevel == "" || r.WireLevel == "semantic") && r.Metadata["grpc_event"] == "start" {
+				starts = append(starts, r)
+			}
+		}
+		if len(starts) != 1 {
+			out = append(out, DifferentialMismatch{Invariant: "(iii)", Detail: fmt.Sprintf("recorded %s: %d GRPCStart rows, want 1", side.dir, len(starts))})
+			continue
+		}
+		out = append(out, compareGRPCControlHeaderKeys("recorded "+side.dir+" GRPCStart", starts[0].Metadata, side.d.Timeout, side.d.AcceptEncoding)...)
+	}
+	return out
+}
+
+// compareGRPCControlHeaderKeys checks a GRPCStart row's grpc_timeout and
+// grpc_accept_encoding metadata against the source values verbatim (empty
+// means the source sent none, so the key must be absent). USK-1452.
+func compareGRPCControlHeaderKeys(at string, md map[string]string, timeout, acceptEncoding string) []DifferentialMismatch {
+	var out []DifferentialMismatch
+	for _, kv := range [][2]string{{"grpc_timeout", timeout}, {"grpc_accept_encoding", acceptEncoding}} {
+		got, has := md[kv[0]]
+		switch {
+		case kv[1] == "" && has:
+			out = append(out, DifferentialMismatch{Invariant: "(iii)", Detail: fmt.Sprintf("%s: %s = %q, but the source sent no such header", at, kv[0], got)})
+		case kv[1] != "" && (!has || got != kv[1]):
+			out = append(out, DifferentialMismatch{Invariant: "(iii)", Detail: fmt.Sprintf("%s: %s = %q (present %v), want %q (the wire value)", at, kv[0], got, has, kv[1])})
+		}
+	}
 	return out
 }
 

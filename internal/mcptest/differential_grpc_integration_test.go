@@ -23,7 +23,17 @@ const diffGRPCPath = "/mcptest.differential.Echo/"
 // proxy's default (Firefox) fingerprint order like the HTTP/2 oracle's
 // requests — the proxy re-orders request pseudo-headers to its
 // fingerprint, an HTTP/2-layer behavior this oracle does not cover.
+//
+// grpc-timeout is "1000m" on purpose (USK-1452): the native Layer's
+// formatter renders that duration "1S", so a recording that re-renders
+// instead of keeping the wire value is caught. grpc-accept-encoding keeps
+// its wire spacing, which a re-join of the parsed list would lose.
 func diffGRPCRequest(method string, data ...[]byte) func(string) mcptest.H2Message {
+	return diffGRPCRequestTimeout(method, "1000m", data...)
+}
+
+// diffGRPCRequestTimeout is diffGRPCRequest with the given grpc-timeout.
+func diffGRPCRequestTimeout(method, timeout string, data ...[]byte) func(string) mcptest.H2Message {
 	return func(up string) mcptest.H2Message {
 		return mcptest.H2Message{
 			Headers: []mcptest.H2Field{
@@ -34,7 +44,8 @@ func diffGRPCRequest(method string, data ...[]byte) func(string) mcptest.H2Messa
 				{Name: "content-type", Value: "application/grpc"},
 				{Name: "user-agent", Value: "grpc-go/1.70.0"},
 				{Name: "te", Value: "trailers"},
-				{Name: "grpc-timeout", Value: "9999m"},
+				{Name: "grpc-timeout", Value: timeout},
+				{Name: "grpc-accept-encoding", Value: "gzip, identity"},
 				{Name: "x-call", Value: method},
 			},
 			Data: data,
@@ -43,9 +54,15 @@ func diffGRPCRequest(method string, data ...[]byte) func(string) mcptest.H2Messa
 	}
 }
 
-// diffGRPCResponseHeaders is grpc-go's response header block.
+// diffGRPCResponseHeaders is grpc-go's response header block, with the
+// grpc-accept-encoding grpc-go advertises (recorded verbatim on the
+// Receive Start, USK-1452).
 func diffGRPCResponseHeaders() []mcptest.H2Field {
-	return []mcptest.H2Field{{Name: ":status", Value: "200"}, {Name: "content-type", Value: "application/grpc"}}
+	return []mcptest.H2Field{
+		{Name: ":status", Value: "200"},
+		{Name: "content-type", Value: "application/grpc"},
+		{Name: "grpc-accept-encoding", Value: "identity, gzip"},
+	}
 }
 
 // diffGRPCOKTrailers is grpc-go's trailer block for status OK, plus one
@@ -128,6 +145,17 @@ func TestE2E_DifferentialGRPC_Unary(t *testing.T) {
 	if len(res.RecordedResponse.Trailers) == 0 {
 		t.Errorf("RecordedResponse.Trailers is empty: the recorded trailer block was not rebuilt")
 	}
+}
+
+// TestE2E_DifferentialGRPC_UnparseableTimeout: a grpc-timeout the Layer
+// cannot parse ("soon") reaches the upstream verbatim and is recorded
+// verbatim as grpc_timeout on the request Start (USK-1452).
+func TestE2E_DifferentialGRPC_UnparseableTimeout(t *testing.T) {
+	res := runDiffGRPC(t, mcptest.DifferentialGRPCSpec{
+		Request:  diffGRPCRequestTimeout("Unary", "soon", diffGRPCLPM("\x0a\x05hello")),
+		Response: diffGRPCResponse(diffGRPCOKTrailers(), diffGRPCLPM("\x0a\x05world")),
+	})
+	assertDiffGRPCResultPopulated(t, res, 1, 1)
 }
 
 // TestE2E_DifferentialGRPC_ServerStreaming (E2): one request LPM, three

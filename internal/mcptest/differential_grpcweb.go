@@ -330,8 +330,9 @@ func (h *Harness) runGRPCWebRecordingChecks(t *testing.T, flowID string, seen ma
 	})
 	t.Run("iii_grpc_timeout_recording", func(t *testing.T) {
 		// grpc-timeout and grpc-accept-encoding are stripped from the
-		// GRPCStart metadata and not projected onto the recorded row.
-		t.Skip("not yet implemented: USK-1452")
+		// GRPCStart metadata; the row records them verbatim as
+		// grpc_timeout / grpc_accept_encoding (USK-1452).
+		reportDifferentialMismatches(t, compareGRPCWebControlHeaders(h.fetchDifferentialGRPCWebRecording(t, flowID).Rows, want))
 	})
 }
 

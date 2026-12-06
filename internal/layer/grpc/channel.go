@@ -1591,10 +1591,16 @@ func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*enve
 			msg.Encoding = kv.Value
 			continue
 		case "grpc-accept-encoding":
+			// USK-1452: keep the wire value next to the parsed list, from
+			// the same (last) occurrence, so the recording can show it.
 			msg.AcceptEncoding = splitCommaTrim(kv.Value)
+			msg.RawAcceptEncoding = kv.Value
+			msg.RawAcceptEncodingPresent = true
 			continue
 		case "grpc-timeout":
 			msg.Timeout = parseGRPCTimeout(kv.Value)
+			msg.RawTimeout = kv.Value
+			msg.RawTimeoutPresent = true
 			continue
 		}
 		if strings.HasPrefix(kv.Name, ":") {
@@ -1744,25 +1750,12 @@ func parseGRPCTimeout(v string) time.Duration {
 
 // formatGRPCTimeout serializes a time.Duration to "<n><unit>". Picks the
 // largest unit that yields a non-fractional integer, with a fallback to
-// nanoseconds for sub-microsecond values. Empty for zero/negative.
+// nanoseconds for sub-microsecond values. Empty for zero/negative. The
+// shared envelope formatter is also what RecordStep renders an edited
+// native Timeout with, so the recording matches what this Layer sends
+// (USK-1452).
 func formatGRPCTimeout(d time.Duration) string {
-	if d <= 0 {
-		return ""
-	}
-	switch {
-	case d%time.Hour == 0:
-		return strconv.FormatInt(int64(d/time.Hour), 10) + "H"
-	case d%time.Minute == 0:
-		return strconv.FormatInt(int64(d/time.Minute), 10) + "M"
-	case d%time.Second == 0:
-		return strconv.FormatInt(int64(d/time.Second), 10) + "S"
-	case d%time.Millisecond == 0:
-		return strconv.FormatInt(int64(d/time.Millisecond), 10) + "m"
-	case d%time.Microsecond == 0:
-		return strconv.FormatInt(int64(d/time.Microsecond), 10) + "u"
-	default:
-		return strconv.FormatInt(int64(d), 10) + "n"
-	}
+	return envelope.FormatGRPCTimeoutLargestUnit(d)
 }
 
 // percentDecode decodes %XX escapes in s. Invalid escapes are left

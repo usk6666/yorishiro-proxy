@@ -1442,7 +1442,7 @@ func (s *RecordStep) envelopeToFlow(ctx context.Context, env *envelope.Envelope)
 	case *envelope.WSMessage:
 		projectWSMessage(m, fl)
 	case *envelope.GRPCStartMessage:
-		projectGRPCStart(m, fl)
+		projectGRPCStart(env.Protocol, m, fl)
 	case *envelope.GRPCDataMessage:
 		projectGRPCData(m, fl)
 	case *envelope.GRPCEndMessage:
@@ -1753,7 +1753,13 @@ func wsAnomalyMetadataKey(t envelope.AnomalyType) string {
 // as HTTPMessage. Parser-detected Anomalies project into stable per-type
 // grpc_anomaly_* keys (USK-659); stream-terminating problems surface as
 // *layer.StreamError elsewhere and never reach this slice.
-func projectGRPCStart(m *envelope.GRPCStartMessage, fl *flow.Flow) {
+//
+// USK-1452: grpc-timeout and grpc-accept-encoding, which the Layers strip
+// from Metadata, are recorded as grpc_timeout / grpc_accept_encoding
+// (grpcStartTimeoutValue / grpcStartAcceptEncodingValue), on both the
+// request and the response Start. They go to Flow.Metadata, not
+// Flow.Headers, so resend_grpc's metadata replay does not pick them up.
+func projectGRPCStart(proto envelope.Protocol, m *envelope.GRPCStartMessage, fl *flow.Flow) {
 	fl.Metadata["grpc_event"] = "start"
 	fl.Metadata["grpc_service"] = m.Service
 	fl.Metadata["grpc_method"] = m.Method
@@ -1762,6 +1768,12 @@ func projectGRPCStart(m *envelope.GRPCStartMessage, fl *flow.Flow) {
 	}
 	if m.Encoding != "" {
 		fl.Metadata["grpc_encoding"] = m.Encoding
+	}
+	if v, ok := grpcStartTimeoutValue(proto, m); ok {
+		fl.Metadata["grpc_timeout"] = v
+	}
+	if v, ok := grpcStartAcceptEncodingValue(m); ok {
+		fl.Metadata["grpc_accept_encoding"] = v
 	}
 	// USK-1219: the gRPC-Web response-side Start carries the upstream HTTP
 	// status; record it so the Receive start flow matches the wire. Zero
@@ -1808,6 +1820,37 @@ func projectGRPCStart(m *envelope.GRPCStartMessage, fl *flow.Flow) {
 		}
 		fl.Metadata[key] = a.Detail
 	}
+}
+
+// grpcStartTimeoutValue is the grpc_timeout value recorded for a Start:
+// the wire value verbatim when the Layer observed one (RawTimeout, kept
+// even when unparseable). Without one — a plugin edited Timeout, which
+// clears RawTimeout, or a synthetic producer set only Timeout — it renders
+// Timeout the way that protocol's Layer sends it on the wire: whole
+// milliseconds for gRPC-Web, the largest exact unit for native gRPC.
+// ok is false when neither is set (the key is then omitted); a header
+// observed with an empty value (RawTimeoutPresent) is recorded as "".
+func grpcStartTimeoutValue(proto envelope.Protocol, m *envelope.GRPCStartMessage) (string, bool) {
+	if m.RawTimeout != "" || m.RawTimeoutPresent {
+		return m.RawTimeout, true
+	}
+	v := envelope.FormatGRPCTimeoutLargestUnit(m.Timeout)
+	if proto == envelope.ProtocolGRPCWeb {
+		v = envelope.FormatGRPCTimeoutMillis(m.Timeout)
+	}
+	return v, v != ""
+}
+
+// grpcStartAcceptEncodingValue is the grpc_accept_encoding value recorded
+// for a Start: the wire value verbatim (RawAcceptEncoding), else the
+// parsed list joined with "," — how both Layers emit an edited list.
+// ok follows the same rules as grpcStartTimeoutValue.
+func grpcStartAcceptEncodingValue(m *envelope.GRPCStartMessage) (string, bool) {
+	if m.RawAcceptEncoding != "" || m.RawAcceptEncodingPresent {
+		return m.RawAcceptEncoding, true
+	}
+	v := strings.Join(m.AcceptEncoding, ",")
+	return v, v != ""
 }
 
 // grpcAnomalyMetadataKey returns the stable Metadata key under which a

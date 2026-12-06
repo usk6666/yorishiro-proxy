@@ -1,6 +1,9 @@
 package envelope
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // gRPC (native, over HTTP/2) LPM framing anomalies (USK-1254). Both are
 // attached to GRPCDataMessage.Anomalies on a wire_level=grpc-lpm-frame
@@ -159,6 +162,31 @@ type GRPCStartMessage struct {
 	// AcceptEncoding is the parsed grpc-accept-encoding list.
 	AcceptEncoding []string
 
+	// RawTimeout is the grpc-timeout header value exactly as observed on
+	// the wire (e.g. "1000m", or an unparseable "soon" for which Timeout
+	// stays zero). It is a read-only L7 overlay filled by the gRPC and
+	// gRPC-Web Layers from the same occurrence they parse into Timeout, so
+	// the two always agree; empty when the header was absent (or for
+	// synthetic producers). RecordStep records it as the grpc_timeout
+	// Flow metadata key. A plugin that changes Timeout clears it, and the
+	// recording then renders Timeout instead. USK-1452.
+	RawTimeout string
+
+	// RawAcceptEncoding is the grpc-accept-encoding header value exactly
+	// as observed on the wire (e.g. "gzip, identity"), the source of
+	// AcceptEncoding. Same overlay rules as RawTimeout; recorded as the
+	// grpc_accept_encoding Flow metadata key. USK-1452.
+	RawAcceptEncoding string
+
+	// RawTimeoutPresent / RawAcceptEncodingPresent report that the Layer
+	// observed the header at all, so a header sent with an empty value
+	// ("grpc-timeout:") — which the Layer forwards as observed — is told
+	// apart from an absent one and recorded as an empty-string metadata
+	// entry. Same overlay rules as the Raw* strings: set together with
+	// them by the Layers, cleared together with them on edit. USK-1452.
+	RawTimeoutPresent        bool
+	RawAcceptEncodingPresent bool
+
 	// Anomalies records parser-detected deviations observed while
 	// constructing this Start envelope from the underlying HTTP body.
 	// Wire-format failures (malformed base64, malformed LPM framing,
@@ -175,22 +203,66 @@ func (m *GRPCStartMessage) Protocol() Protocol { return ProtocolGRPC }
 // CloneMessage returns a deep copy of the GRPCStartMessage.
 func (m *GRPCStartMessage) CloneMessage() Message {
 	return &GRPCStartMessage{
-		Service:          m.Service,
-		Method:           m.Method,
-		Authority:        m.Authority,
-		Scheme:           m.Scheme,
-		Path:             m.Path,
-		RawQuery:         m.RawQuery,
-		HTTPMethod:       m.HTTPMethod,
-		HTTPStatus:       m.HTTPStatus,
-		HTTPStatusReason: m.HTTPStatusReason,
-		Metadata:         cloneKeyValues(m.Metadata),
-		Timeout:          m.Timeout,
-		ContentType:      m.ContentType,
-		Encoding:         m.Encoding,
-		AcceptEncoding:   cloneStrings(m.AcceptEncoding),
-		Anomalies:        cloneAnomalies(m.Anomalies),
+		Service:           m.Service,
+		Method:            m.Method,
+		Authority:         m.Authority,
+		Scheme:            m.Scheme,
+		Path:              m.Path,
+		RawQuery:          m.RawQuery,
+		HTTPMethod:        m.HTTPMethod,
+		HTTPStatus:        m.HTTPStatus,
+		HTTPStatusReason:  m.HTTPStatusReason,
+		Metadata:          cloneKeyValues(m.Metadata),
+		Timeout:           m.Timeout,
+		ContentType:       m.ContentType,
+		Encoding:          m.Encoding,
+		AcceptEncoding:    cloneStrings(m.AcceptEncoding),
+		RawTimeout:        m.RawTimeout,
+		RawAcceptEncoding: m.RawAcceptEncoding,
+		Anomalies:         cloneAnomalies(m.Anomalies),
+
+		RawTimeoutPresent:        m.RawTimeoutPresent,
+		RawAcceptEncodingPresent: m.RawAcceptEncodingPresent,
 	}
+}
+
+// FormatGRPCTimeoutLargestUnit renders d as a grpc-timeout value in the
+// largest unit that divides it exactly ("1S", "1500m", "250u", ...), the
+// form the native gRPC Layer sends for an edited or synthetic Timeout.
+// Returns "" for d <= 0. USK-1452.
+func FormatGRPCTimeoutLargestUnit(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	switch {
+	case d%time.Hour == 0:
+		return strconv.FormatInt(int64(d/time.Hour), 10) + "H"
+	case d%time.Minute == 0:
+		return strconv.FormatInt(int64(d/time.Minute), 10) + "M"
+	case d%time.Second == 0:
+		return strconv.FormatInt(int64(d/time.Second), 10) + "S"
+	case d%time.Millisecond == 0:
+		return strconv.FormatInt(int64(d/time.Millisecond), 10) + "m"
+	case d%time.Microsecond == 0:
+		return strconv.FormatInt(int64(d/time.Microsecond), 10) + "u"
+	default:
+		return strconv.FormatInt(int64(d), 10) + "n"
+	}
+}
+
+// FormatGRPCTimeoutMillis renders d as a grpc-timeout value in whole
+// milliseconds ("1000m"; sub-millisecond rounds up to "1m"), the form the
+// gRPC-Web Layer sends for an edited or synthetic Timeout. Returns "" for
+// d <= 0. USK-1452.
+func FormatGRPCTimeoutMillis(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	ms := d.Milliseconds()
+	if ms <= 0 {
+		ms = 1
+	}
+	return strconv.FormatInt(ms, 10) + "m"
 }
 
 // GRPCDataMessage carries one length-prefixed gRPC message (LPM),
