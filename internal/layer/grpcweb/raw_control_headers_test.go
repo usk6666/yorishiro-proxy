@@ -23,6 +23,10 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 		wantTimeout string
 		wantParsed  time.Duration
 		wantAccept  string
+		// Presence of each header on the wire, so an empty observed
+		// value is told apart from an absent header.
+		wantTimeoutPresent bool
+		wantAcceptPresent  bool
 	}{
 		{
 			name:    "request_verbatim_not_renormalized",
@@ -36,6 +40,9 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 			wantTimeout: "1S",
 			wantParsed:  time.Second,
 			wantAccept:  "gzip, identity",
+
+			wantTimeoutPresent: true,
+			wantAcceptPresent:  true,
 		},
 		{
 			name:    "request_unparseable_timeout_kept",
@@ -46,6 +53,8 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 			},
 			body:        frame,
 			wantTimeout: "soon",
+
+			wantTimeoutPresent: true,
 		},
 		{
 			name:    "request_duplicates_first_wins_like_parse",
@@ -61,6 +70,9 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 			wantTimeout: "5S",
 			wantParsed:  5 * time.Second,
 			wantAccept:  "deflate",
+
+			wantTimeoutPresent: true,
+			wantAcceptPresent:  true,
 		},
 		{
 			name:    "request_absent_empty",
@@ -78,6 +90,21 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 			},
 			body:       validResponseBody(),
 			wantAccept: "identity, gzip",
+
+			wantAcceptPresent: true,
+		},
+		{
+			name:    "request_empty_values_present",
+			request: true,
+			headers: []envelope.KeyValue{
+				{Name: "Content-Type", Value: "application/grpc-web+proto"},
+				{Name: "Grpc-Timeout", Value: ""},
+				{Name: "Grpc-Accept-Encoding", Value: ""},
+			},
+			body: frame,
+
+			wantTimeoutPresent: true,
+			wantAcceptPresent:  true,
 		},
 	}
 	for _, tt := range tests {
@@ -101,6 +128,12 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 			}
 			if sm.RawAcceptEncoding != tt.wantAccept {
 				t.Errorf("RawAcceptEncoding = %q, want %q", sm.RawAcceptEncoding, tt.wantAccept)
+			}
+			if sm.RawTimeoutPresent != tt.wantTimeoutPresent {
+				t.Errorf("RawTimeoutPresent = %v, want %v", sm.RawTimeoutPresent, tt.wantTimeoutPresent)
+			}
+			if sm.RawAcceptEncodingPresent != tt.wantAcceptPresent {
+				t.Errorf("RawAcceptEncodingPresent = %v, want %v", sm.RawAcceptEncodingPresent, tt.wantAcceptPresent)
 			}
 		})
 	}

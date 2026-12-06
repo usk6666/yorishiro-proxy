@@ -92,6 +92,74 @@ def hook(msg):
 	}
 }
 
+// TestGRPCStart_RawControlHeaderPresenceAcrossRebuild: a header observed
+// with an empty value (RawTimeout == "" but present) keeps its presence
+// across a rebuild that leaves the parsed field alone, and loses it once
+// the plugin edits that field — the same rule as the Raw* strings.
+func TestGRPCStart_RawControlHeaderPresenceAcrossRebuild(t *testing.T) {
+	cases := []struct {
+		name               string
+		src                string
+		wantTimeoutPresent bool
+		wantAcceptPresent  bool
+	}{
+		{
+			name: "metadata_edit_keeps_presence",
+			src: `
+def hook(msg):
+    msg["metadata"].append("x-added", "1")
+`,
+			wantTimeoutPresent: true,
+			wantAcceptPresent:  true,
+		},
+		{
+			name: "timeout_edit_clears_timeout_presence",
+			src: `
+def hook(msg):
+    msg["timeout"] = 2000000000
+`,
+			wantAcceptPresent: true,
+		},
+		{
+			name: "accept_encoding_edit_clears_accept_presence",
+			src: `
+def hook(msg):
+    msg["accept_encoding"] = ["identity"]
+`,
+			wantTimeoutPresent: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &envelope.GRPCStartMessage{
+				Service:                  "greeter.Greeter",
+				Method:                   "SayHello",
+				ContentType:              "application/grpc",
+				RawTimeoutPresent:        true,
+				RawAcceptEncodingPresent: true,
+			}
+			d, err := runHook(t, &envelope.Envelope{Message: m}, tc.src)
+			if err != nil {
+				t.Fatalf("hook: %v", err)
+			}
+			got, _, _, err := dictToMessage(d)
+			if err != nil {
+				t.Fatalf("dictToMessage: %v", err)
+			}
+			gm, ok := got.(*envelope.GRPCStartMessage)
+			if !ok {
+				t.Fatalf("rebuilt message type = %T, want *envelope.GRPCStartMessage", got)
+			}
+			if gm.RawTimeoutPresent != tc.wantTimeoutPresent {
+				t.Errorf("RawTimeoutPresent = %v, want %v", gm.RawTimeoutPresent, tc.wantTimeoutPresent)
+			}
+			if gm.RawAcceptEncodingPresent != tc.wantAcceptPresent {
+				t.Errorf("RawAcceptEncodingPresent = %v, want %v", gm.RawAcceptEncodingPresent, tc.wantAcceptPresent)
+			}
+		})
+	}
+}
+
 // TestGRPCStart_RawControlHeadersAreNotPluginKeys keeps the overlay off
 // the documented hook surface.
 func TestGRPCStart_RawControlHeadersAreNotPluginKeys(t *testing.T) {

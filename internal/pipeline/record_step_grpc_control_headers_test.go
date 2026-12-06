@@ -119,3 +119,34 @@ func TestRecordStep_GRPCStartControlHeaders(t *testing.T) {
 		})
 	}
 }
+
+// TestRecordStep_GRPCStartControlHeaders_EmptyObservedValue: a header the
+// Layer observed with an empty value ("grpc-timeout:") is recorded as an
+// empty-string metadata entry, not dropped — the Layer forwards it as
+// observed, so the recording must not look as if it were absent.
+func TestRecordStep_GRPCStartControlHeaders_EmptyObservedValue(t *testing.T) {
+	for _, proto := range []envelope.Protocol{envelope.ProtocolGRPC, envelope.ProtocolGRPCWeb} {
+		t.Run(string(proto), func(t *testing.T) {
+			w := &mockWriter{}
+			step := NewRecordStep(w, nil)
+			step.Process(context.Background(), &envelope.Envelope{
+				StreamID: "rpc-1", FlowID: "rpc-1-start", Direction: envelope.Send,
+				Protocol: proto, Raw: []byte("head"),
+				Message: &envelope.GRPCStartMessage{
+					Service: "s.S", Method: "M",
+					RawTimeoutPresent: true, RawAcceptEncodingPresent: true,
+				},
+			})
+			if len(w.flows) != 1 {
+				t.Fatalf("expected 1 flow, got %d", len(w.flows))
+			}
+			md := w.flows[0].Metadata
+			for _, key := range []string{"grpc_timeout", "grpc_accept_encoding"} {
+				got, has := md[key]
+				if !has || got != "" {
+					t.Errorf("metadata[%s] = %q (present=%v), want an empty-string entry", key, got, has)
+				}
+			}
+		})
+	}
+}

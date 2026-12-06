@@ -35,6 +35,9 @@ func TestGRPCStartMessage_CloneMessage_DeepCopy(t *testing.T) {
 		// USK-1452 wire-verbatim control-header overlay.
 		RawTimeout:        "5000m",
 		RawAcceptEncoding: "gzip, deflate,identity",
+		// Presence flags (an empty observed value is still a value).
+		RawTimeoutPresent:        true,
+		RawAcceptEncodingPresent: true,
 	}
 
 	cloned := orig.CloneMessage().(*GRPCStartMessage)
@@ -80,6 +83,9 @@ func TestGRPCStartMessage_CloneMessage_DeepCopy(t *testing.T) {
 	}
 	if cloned.RawAcceptEncoding != orig.RawAcceptEncoding {
 		t.Errorf("RawAcceptEncoding: got %q, want %q", cloned.RawAcceptEncoding, orig.RawAcceptEncoding)
+	}
+	if cloned.RawTimeoutPresent != orig.RawTimeoutPresent || cloned.RawAcceptEncodingPresent != orig.RawAcceptEncodingPresent {
+		t.Errorf("Raw*Present: got (%v, %v), want (%v, %v)", cloned.RawTimeoutPresent, cloned.RawAcceptEncodingPresent, orig.RawTimeoutPresent, orig.RawAcceptEncodingPresent)
 	}
 	if len(cloned.Metadata) != len(orig.Metadata) {
 		t.Fatalf("Metadata length: got %d, want %d", len(cloned.Metadata), len(orig.Metadata))
