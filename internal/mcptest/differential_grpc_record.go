@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"golang.org/x/net/http2/hpack"
 )
@@ -81,7 +82,8 @@ func wireLevelName(l string) string {
 // with no raw bytes is the end marker of a final empty END_STREAM DATA
 // frame, which must be present exactly when source has one. The LPMs and
 // the grpc-lpm-frame rows' raw bytes must both equal the LPMs of source's
-// DATA strictly, and the End row's grpc_status the source grpc-status.
+// DATA strictly, and the End row's grpc_status the source grpc-status as
+// parsed (grpcStatusProjection).
 //
 // One decoder per direction is right because each leg uses a fresh
 // connection on both sides of the proxy, so the recorded call is the
@@ -174,8 +176,8 @@ func rebuildGRPCEnd(dir string, ends []differentialRawChunk, hdec *hpack.Decoder
 		return nil, out
 	}
 	end := ends[0]
-	if want := grpcStatusField(source); want.ok {
-		addIf(end.Metadata["grpc_status"] != want.value, "GRPCEnd grpc_status = %q, want %q (the grpc-status sent)", end.Metadata["grpc_status"], want.value)
+	if want, ok := grpcStatusProjection(source); ok {
+		addIf(end.Metadata["grpc_status"] != want, "GRPCEnd grpc_status = %q, want %q (the grpc-status sent)", end.Metadata["grpc_status"], want)
 	}
 	if len(end.Raw) == 0 {
 		// Trailers-only: the End is synthesized from the head block.
@@ -188,6 +190,25 @@ func rebuildGRPCEnd(dir string, ends []differentialRawChunk, hdec *hpack.Decoder
 		return nil, out
 	}
 	return toH2Fields(fields), out
+}
+
+// grpcStatusProjection is the grpc_status metadata the recording should
+// carry for source's grpc-status: the L7 projection of the parsed status
+// code, a uint32 in decimal. ok is false when there is no grpc-status or
+// its value is not a decimal uint32 (e.g. "thirteen"): the L7 field has
+// no form for it, so only the raw trailer block — compared byte for byte
+// on (iii) — carries it. A parseable non-canonical value ("07") projects
+// to its canonical form ("7").
+func grpcStatusProjection(source H2Message) (string, bool) {
+	st := grpcStatusField(source)
+	if !st.ok {
+		return "", false
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(st.value), 10, 32)
+	if err != nil {
+		return "", false
+	}
+	return strconv.FormatUint(n, 10), true
 }
 
 // rebuildGRPCDataRows parses dir's GRPCData rows in sequence order: each
