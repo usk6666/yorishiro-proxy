@@ -23,24 +23,48 @@ const h2MaxFrame = 16384
 // writeH2Message writes m on stream id: the header block (split into
 // CONTINUATION frames past h2MaxFrame), one DATA frame per m.Data entry,
 // the trailer block, and END_STREAM on the last frame or a final
-// RST_STREAM, as m.End says.
+// RST_STREAM, as m.End says. It is writeH2Unit for every unit in order.
 func writeH2Message(fr *http2.Framer, enc *hpack.Encoder, hb *bytes.Buffer, id uint32, m H2Message) error {
-	endStream := m.End.Kind == H2EndStream
-	if err := writeH2Block(fr, enc, hb, id, m.Headers, endStream && len(m.Data) == 0 && len(m.Trailers) == 0); err != nil {
-		return fmt.Errorf("headers: %w", err)
-	}
-	for i, d := range m.Data {
-		last := i == len(m.Data)-1
-		if err := fr.WriteData(id, endStream && last && len(m.Trailers) == 0, d); err != nil {
-			return fmt.Errorf("data frame %d: %w", i, err)
+	for i := range h2UnitCount(m) {
+		if err := writeH2Unit(fr, enc, hb, id, m, i); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// h2UnitCount is how many units writeH2Unit splits m into: the header
+// block, each DATA frame, and the trailer block when m has one.
+func h2UnitCount(m H2Message) int {
+	n := 1 + len(m.Data)
 	if len(m.Trailers) > 0 {
+		n++
+	}
+	return n
+}
+
+// writeH2Unit writes unit i of m on stream id (see h2UnitCount): unit 0
+// is the header block, units 1..len(m.Data) the DATA frames, the last
+// one the trailer block when m has one. END_STREAM goes on the last
+// unit, or a RST_STREAM follows it, as m.End says.
+func writeH2Unit(fr *http2.Framer, enc *hpack.Encoder, hb *bytes.Buffer, id uint32, m H2Message, i int) error {
+	last := i == h2UnitCount(m)-1
+	endStream := last && m.End.Kind == H2EndStream
+	switch {
+	case i == 0:
+		if err := writeH2Block(fr, enc, hb, id, m.Headers, endStream); err != nil {
+			return fmt.Errorf("headers: %w", err)
+		}
+	case i <= len(m.Data):
+		if err := fr.WriteData(id, endStream, m.Data[i-1]); err != nil {
+			return fmt.Errorf("data frame %d: %w", i-1, err)
+		}
+	default:
 		if err := writeH2Block(fr, enc, hb, id, m.Trailers, endStream); err != nil {
 			return fmt.Errorf("trailers: %w", err)
 		}
 	}
-	if m.End.Kind == H2EndReset {
+	if last && m.End.Kind == H2EndReset {
 		if err := fr.WriteRSTStream(id, http2.ErrCode(m.End.Code)); err != nil {
 			return fmt.Errorf("rst_stream: %w", err)
 		}

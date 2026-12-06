@@ -36,7 +36,17 @@ type differentialH2Upstream struct {
 	// respond, when set (setRespond, guarded by mu), picks the response
 	// for each decoded request instead of response.
 	respond func(req H2Message) H2Message
+
+	// script, when set (setScript, guarded by mu), drives each
+	// connection instead of the read-all-then-answer loop.
+	script h2ConnScript
 }
+
+// h2ConnScript runs one upstream connection after the preface and
+// SETTINGS: it reads and writes frames on fr (one HPACK encoder enc / hb
+// and stream decoder dec per connection) and returns the request stream
+// it decoded once that stream ended.
+type h2ConnScript func(fr *http2.Framer, enc *hpack.Encoder, hb *bytes.Buffer, dec *h2StreamDecoder) (H2Message, error)
 
 // startDifferentialH2Upstream listens on loopback; t.Cleanup closes the
 // listener and every connection and joins every goroutine.
@@ -102,6 +112,13 @@ func (u *differentialH2Upstream) serve(c net.Conn) {
 	var hb bytes.Buffer
 	enc := hpack.NewEncoder(&hb)
 	dec := newH2StreamDecoder()
+	u.mu.Lock()
+	script := u.script
+	u.mu.Unlock()
+	if script != nil {
+		u.serveScripted(fr, enc, &hb, dec, script)
+		return
+	}
 	for {
 		f, err := fr.ReadFrame()
 		if err != nil {
@@ -120,21 +137,48 @@ func (u *differentialH2Upstream) serve(c net.Conn) {
 		if !done || id == 0 {
 			continue
 		}
-		req, resp := dec.message(id), u.response
-		u.mu.Lock()
-		u.hits = append(u.hits, req)
-		if u.respond != nil {
-			resp = u.respond(req)
-		}
-		u.mu.Unlock()
-		select {
-		case u.notify <- struct{}{}:
-		default:
-		}
+		resp := u.recordHit(dec.message(id))
 		if err := writeH2Message(fr, enc, &hb, id, resp); err != nil {
 			return
 		}
 	}
+}
+
+// serveScripted runs script on the connection, records the request it
+// returns, then keeps the connection open (answering control frames)
+// until a read error, as serve does.
+func (u *differentialH2Upstream) serveScripted(fr *http2.Framer, enc *hpack.Encoder, hb *bytes.Buffer, dec *h2StreamDecoder, script h2ConnScript) {
+	req, err := script(fr, enc, hb, dec)
+	if err != nil {
+		return
+	}
+	u.recordHit(req)
+	for {
+		f, err := fr.ReadFrame()
+		if err != nil {
+			return
+		}
+		if _, ok := answerH2Control(fr, f); !ok {
+			return
+		}
+	}
+}
+
+// recordHit appends req to the hits, wakes waitHit, and returns the
+// response to answer it with.
+func (u *differentialH2Upstream) recordHit(req H2Message) H2Message {
+	u.mu.Lock()
+	u.hits = append(u.hits, req)
+	resp := u.response
+	if u.respond != nil {
+		resp = u.respond(req)
+	}
+	u.mu.Unlock()
+	select {
+	case u.notify <- struct{}{}:
+	default:
+	}
+	return resp
 }
 
 // answerH2Control handles connection-level frames: it ACKs SETTINGS and
@@ -186,6 +230,13 @@ func (u *differentialH2Upstream) waitHit(n int, timeout time.Duration) (H2Messag
 func (u *differentialH2Upstream) setRespond(respond func(req H2Message) H2Message) {
 	u.mu.Lock()
 	u.respond = respond
+	u.mu.Unlock()
+}
+
+// setScript makes the upstream run script on every connection.
+func (u *differentialH2Upstream) setScript(script h2ConnScript) {
+	u.mu.Lock()
+	u.script = script
 	u.mu.Unlock()
 }
 

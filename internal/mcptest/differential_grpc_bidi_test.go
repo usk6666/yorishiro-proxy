@@ -29,9 +29,9 @@ func bidiTestResponse(data ...[]byte) H2Message {
 	}
 }
 
-// TestValidateDifferentialGRPCBidiSpec_Interleaved: the request is header
-// + 3 LPM frames + an empty END_STREAM frame (5 units), the response is
-// header + 3 LPM frames + trailers (5 units).
+// TestValidateDifferentialGRPCBidiSpec: the request is header + 3 LPM
+// frames + an empty END_STREAM frame (5 units), the response is header +
+// 3 LPM frames + trailers (5 units).
 func TestValidateDifferentialGRPCBidiSpec(t *testing.T) {
 	req := bidiTestRequest(bidiTestLPM("a"), bidiTestLPM("b"), bidiTestLPM("c"), []byte{})
 	resp := bidiTestResponse(bidiTestLPM("x"), bidiTestLPM("y"), bidiTestLPM("z"))
