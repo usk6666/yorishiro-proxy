@@ -1595,10 +1595,12 @@ func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*enve
 			// the same (last) occurrence, so the recording can show it.
 			msg.AcceptEncoding = splitCommaTrim(kv.Value)
 			msg.RawAcceptEncoding = kv.Value
+			msg.RawAcceptEncodingPresent = true
 			continue
 		case "grpc-timeout":
 			msg.Timeout = parseGRPCTimeout(kv.Value)
 			msg.RawTimeout = kv.Value
+			msg.RawTimeoutPresent = true
 			continue
 		}
 		if strings.HasPrefix(kv.Name, ":") {

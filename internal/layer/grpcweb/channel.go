@@ -370,9 +370,9 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 	// the Start next to the parsed fields, from the same (first)
 	// occurrence, so the recording can show the wire value.
 	encoding := strings.TrimSpace(headerGet(msg.Headers, "grpc-encoding"))
-	rawAcceptEnc := headerGet(msg.Headers, "grpc-accept-encoding")
+	rawAcceptEnc, hasAcceptEnc := headerLookup(msg.Headers, "grpc-accept-encoding")
 	acceptEnc := splitCSV(rawAcceptEnc)
-	rawTimeout := headerGet(msg.Headers, "grpc-timeout")
+	rawTimeout, hasTimeout := headerLookup(msg.Headers, "grpc-timeout")
 	timeout := parseGRPCTimeout(rawTimeout)
 
 	// Service/Method derivation. On the request side (Direction=Send for
@@ -410,6 +410,9 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 
 		RawTimeout:        rawTimeout,
 		RawAcceptEncoding: rawAcceptEnc,
+
+		RawTimeoutPresent:        hasTimeout,
+		RawAcceptEncodingPresent: hasAcceptEnc,
 	}
 	applyRequestOverlay(start, msg, dir)
 	carryTruncatedBody(start, msg)
@@ -1362,12 +1365,19 @@ func headerHas(kvs []envelope.KeyValue, name string) bool {
 // headerGet returns the first matching value for name (case-insensitive),
 // or "" if absent.
 func headerGet(kvs []envelope.KeyValue, name string) string {
+	v, _ := headerLookup(kvs, name)
+	return v
+}
+
+// headerLookup is headerGet that also reports whether name was present,
+// so an empty value is told apart from an absent header (USK-1452).
+func headerLookup(kvs []envelope.KeyValue, name string) (string, bool) {
 	for _, kv := range kvs {
 		if strings.EqualFold(kv.Name, name) {
-			return kv.Value
+			return kv.Value, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // splitCSV splits a comma-separated value, trimming surrounding whitespace

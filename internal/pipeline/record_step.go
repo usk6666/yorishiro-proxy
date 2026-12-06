@@ -1769,10 +1769,10 @@ func projectGRPCStart(proto envelope.Protocol, m *envelope.GRPCStartMessage, fl 
 	if m.Encoding != "" {
 		fl.Metadata["grpc_encoding"] = m.Encoding
 	}
-	if v := grpcStartTimeoutValue(proto, m); v != "" {
+	if v, ok := grpcStartTimeoutValue(proto, m); ok {
 		fl.Metadata["grpc_timeout"] = v
 	}
-	if v := grpcStartAcceptEncodingValue(m); v != "" {
+	if v, ok := grpcStartAcceptEncodingValue(m); ok {
 		fl.Metadata["grpc_accept_encoding"] = v
 	}
 	// USK-1219: the gRPC-Web response-side Start carries the upstream HTTP
@@ -1828,25 +1828,29 @@ func projectGRPCStart(proto envelope.Protocol, m *envelope.GRPCStartMessage, fl 
 // clears RawTimeout, or a synthetic producer set only Timeout — it renders
 // Timeout the way that protocol's Layer sends it on the wire: whole
 // milliseconds for gRPC-Web, the largest exact unit for native gRPC.
-// Empty when neither is set (the key is then omitted).
-func grpcStartTimeoutValue(proto envelope.Protocol, m *envelope.GRPCStartMessage) string {
-	if m.RawTimeout != "" {
-		return m.RawTimeout
+// ok is false when neither is set (the key is then omitted); a header
+// observed with an empty value (RawTimeoutPresent) is recorded as "".
+func grpcStartTimeoutValue(proto envelope.Protocol, m *envelope.GRPCStartMessage) (string, bool) {
+	if m.RawTimeout != "" || m.RawTimeoutPresent {
+		return m.RawTimeout, true
 	}
+	v := envelope.FormatGRPCTimeoutLargestUnit(m.Timeout)
 	if proto == envelope.ProtocolGRPCWeb {
-		return envelope.FormatGRPCTimeoutMillis(m.Timeout)
+		v = envelope.FormatGRPCTimeoutMillis(m.Timeout)
 	}
-	return envelope.FormatGRPCTimeoutLargestUnit(m.Timeout)
+	return v, v != ""
 }
 
 // grpcStartAcceptEncodingValue is the grpc_accept_encoding value recorded
 // for a Start: the wire value verbatim (RawAcceptEncoding), else the
 // parsed list joined with "," — how both Layers emit an edited list.
-func grpcStartAcceptEncodingValue(m *envelope.GRPCStartMessage) string {
-	if m.RawAcceptEncoding != "" {
-		return m.RawAcceptEncoding
+// ok follows the same rules as grpcStartTimeoutValue.
+func grpcStartAcceptEncodingValue(m *envelope.GRPCStartMessage) (string, bool) {
+	if m.RawAcceptEncoding != "" || m.RawAcceptEncodingPresent {
+		return m.RawAcceptEncoding, true
 	}
-	return strings.Join(m.AcceptEncoding, ",")
+	v := strings.Join(m.AcceptEncoding, ",")
+	return v, v != ""
 }
 
 // grpcAnomalyMetadataKey returns the stable Metadata key under which a

@@ -178,6 +178,15 @@ type GRPCStartMessage struct {
 	// grpc_accept_encoding Flow metadata key. USK-1452.
 	RawAcceptEncoding string
 
+	// RawTimeoutPresent / RawAcceptEncodingPresent report that the Layer
+	// observed the header at all, so a header sent with an empty value
+	// ("grpc-timeout:") — which the Layer forwards as observed — is told
+	// apart from an absent one and recorded as an empty-string metadata
+	// entry. Same overlay rules as the Raw* strings: set together with
+	// them by the Layers, cleared together with them on edit. USK-1452.
+	RawTimeoutPresent        bool
+	RawAcceptEncodingPresent bool
+
 	// Anomalies records parser-detected deviations observed while
 	// constructing this Start envelope from the underlying HTTP body.
 	// Wire-format failures (malformed base64, malformed LPM framing,
@@ -211,6 +220,9 @@ func (m *GRPCStartMessage) CloneMessage() Message {
 		RawTimeout:        m.RawTimeout,
 		RawAcceptEncoding: m.RawAcceptEncoding,
 		Anomalies:         cloneAnomalies(m.Anomalies),
+
+		RawTimeoutPresent:        m.RawTimeoutPresent,
+		RawAcceptEncodingPresent: m.RawAcceptEncodingPresent,
 	}
 }
 

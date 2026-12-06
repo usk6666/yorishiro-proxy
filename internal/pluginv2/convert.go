@@ -471,9 +471,11 @@ func buildGRPCStartDict(d *MessageDict, m *envelope.GRPCStartMessage) {
 		// the edited value instead of recording a stale wire string.
 		if out.Timeout == m.Timeout {
 			out.RawTimeout = m.RawTimeout
+			out.RawTimeoutPresent = m.RawTimeoutPresent
 		}
 		if slices.Equal(out.AcceptEncoding, m.AcceptEncoding) {
 			out.RawAcceptEncoding = m.RawAcceptEncoding
+			out.RawAcceptEncodingPresent = m.RawAcceptEncodingPresent
 		}
 		return out, nil
 	}

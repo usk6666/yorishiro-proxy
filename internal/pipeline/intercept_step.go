@@ -358,6 +358,7 @@ func (s *InterceptStep) forwardModified(ctx context.Context, env *envelope.Envel
 		forward = env
 	}
 	restoreLayerOpaque(env, forward)
+	dropGRPCStartWireOverlay(env, forward)
 	if r := s.recheckReleaseScope(ctx, env, forward, action.Type); r.Action != Continue {
 		discardForward(env, forward)
 		return r
@@ -432,6 +433,28 @@ func restoreLayerOpaque(held, forward *envelope.Envelope) {
 		return
 	}
 	forward.Opaque = held.Opaque
+}
+
+// dropGRPCStartWireOverlay clears the wire-verbatim grpc-timeout /
+// grpc-accept-encoding overlay on a modify_and_forward gRPC / gRPC-Web
+// Start. The modified envelope is built from an Envelope.Clone snapshot,
+// which drops the Layer's Opaque (its observed header layout), so the
+// Layer Sends these headers synthesized from Timeout / AcceptEncoding
+// ("1000m" goes out as "1S"). CloneMessage copied the overlay, though, and
+// RecordStep would record the held wire value for a variant that went out
+// differently; clearing it makes RecordStep render the parsed fields the
+// way the Layer sends them (USK-1452). A forward that is the held envelope
+// itself, or that carries an Opaque, keeps the layout and the overlay.
+func dropGRPCStartWireOverlay(held, forward *envelope.Envelope) {
+	if forward == held || forward.Opaque != nil {
+		return
+	}
+	m, ok := forward.Message.(*envelope.GRPCStartMessage)
+	if !ok {
+		return
+	}
+	m.RawTimeout, m.RawTimeoutPresent = "", false
+	m.RawAcceptEncoding, m.RawAcceptEncodingPresent = "", false
 }
 
 // adoptForward hands the held envelope's disk-backed buffer ownership to

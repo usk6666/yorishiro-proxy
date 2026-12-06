@@ -375,9 +375,15 @@ type GRPCStartMessage struct {
     // back to a rendering of the parsed field in the form that protocol's
     // Layer sends (gRPC-Web: whole milliseconds; native: largest exact unit;
     // accept-encoding joined with ",") when the overlay is empty; the key is
-    // omitted when neither is set.
-    RawTimeout        string
-    RawAcceptEncoding string
+    // omitted when neither is set. The *Present flags tell a header sent
+    // with an empty value (recorded as "") from an absent one. Intercept
+    // modify_and_forward clears the overlay: the clone has lost the Layer's
+    // header layout, so these headers go out synthesized from the parsed
+    // fields, and the recording renders those.
+    RawTimeout               string
+    RawAcceptEncoding        string
+    RawTimeoutPresent        bool
+    RawAcceptEncodingPresent bool
 }
 
 // GRPCDataMessage carries one length-prefixed gRPC message (LPM), reassembled
