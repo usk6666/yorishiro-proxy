@@ -42,6 +42,12 @@ type opaqueGRPCWeb struct {
 	// HTTP headers, empty body); nil otherwise. withEndStatusInHeaders
 	// compares the End being sent against it (USK-1219 review F-R1-1).
 	trailersOnlyEnd *envelope.GRPCEndMessage
+	// wireBody is the observed base64 body of an application/grpc-web-text*
+	// message whose frames parsed, verbatim; nil for binary bodies. The
+	// opposite-side Send writes it byte for byte when the frames it would
+	// send decode to exactly the observed frames (USK-1450, see
+	// textWireBody).
+	wireBody []byte
 }
 
 // channel is the layer.Channel returned by Wrap. It maintains a small
@@ -86,6 +92,11 @@ type channel struct {
 	// parse). When non-nil, sendEndLocked forwards it verbatim instead of
 	// re-assembling a body from LPM frames (USK-1203).
 	sendPassthrough []byte
+
+	// sendOpaque is the Opaque of the Start being assembled, when it
+	// carries one. sendEndLocked falls back to it for the observed -text
+	// body when the End's Envelope has none (USK-1450).
+	sendOpaque *opaqueGRPCWeb
 
 	// reqContentType is the content-type value of the last Send-direction
 	// (request) HTTPMessage this Channel read, verbatim. sendEndLocked
@@ -445,6 +456,10 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 
 	// Pre-compute per-frame raw byte slices.
 	frameRawBytes, trailerRawBytes := perFrameRaw(bodyBytes, isBase64, parsed)
+
+	// Keep the observed -text body so an unedited message is forwarded
+	// byte for byte, whatever base64 shape the peer used (USK-1450).
+	opaque.wireBody = observedTextBaseline(bodyBytes, isBase64)
 
 	// Always emit one Start envelope first.
 	c.mu.Lock()
@@ -952,6 +967,7 @@ func (c *channel) sendStartLocked(env *envelope.Envelope, m *envelope.GRPCStartM
 	c.sendStreamID = env.StreamID
 	c.sendDataBuf.Reset()
 	c.sendPassthrough = nil
+	c.sendOpaque, _ = env.Opaque.(*opaqueGRPCWeb)
 	if hasMalformedBodyAnomaly(m.Anomalies) && len(env.Raw) > 0 {
 		c.sendPassthrough = append([]byte(nil), env.Raw...)
 	}
@@ -1028,12 +1044,14 @@ func (c *channel) sendEndLocked(ctx context.Context, env *envelope.Envelope, m *
 	srcEnv := c.sendCtxEnv
 	streamID := c.sendStreamID
 	passthrough := c.sendPassthrough
+	startOpaque := c.sendOpaque
 	dir := env.Direction
 	dataBytes := append([]byte(nil), c.sendDataBuf.Bytes()...)
 	// Reset assembly state immediately to allow pipelined RPCs.
 	c.sendStart = nil
 	c.sendCtxEnv = nil
 	c.sendPassthrough = nil
+	c.sendOpaque = nil
 	c.sendDataBuf.Reset()
 	c.mu.Unlock()
 
@@ -1068,7 +1086,7 @@ func (c *channel) sendEndLocked(ctx context.Context, env *envelope.Envelope, m *
 			body = append(body, dataBytes...)
 		}
 	case isBase64:
-		body = EncodeBase64Body(dataBytes)
+		body = textWireBody(dataBytes, observedTextBody(env, startOpaque))
 	default:
 		body = dataBytes
 	}
@@ -1149,6 +1167,47 @@ func (c *channel) startForLoneEndLocked(env *envelope.Envelope) {
 	c.sendStreamID = env.StreamID
 	c.sendDataBuf.Reset()
 	c.sendPassthrough = nil
+	c.sendOpaque = nil
+}
+
+// observedTextBaseline is the opaqueGRPCWeb.wireBody value for a parsed
+// body: the body itself for a non-empty -text body, nil otherwise.
+func observedTextBaseline(body []byte, isBase64 bool) []byte {
+	if !isBase64 || len(body) == 0 {
+		return nil
+	}
+	return body
+}
+
+// observedTextBody returns the observed -text body to compare an outgoing
+// body against: the End Envelope's Opaque first, then the Start's (an
+// intercept modify_and_forward re-sends a Clone()d Envelope, which drops
+// the Opaque). nil when neither carries one (resend / fuzz, synthesized
+// responses). A baseline from another message is harmless: textWireBody
+// uses it only when it decodes to exactly the frames being sent.
+func observedTextBody(endEnv *envelope.Envelope, startOpaque *opaqueGRPCWeb) []byte {
+	if o, ok := endEnv.Opaque.(*opaqueGRPCWeb); ok && o.wireBody != nil {
+		return o.wireBody
+	}
+	if startOpaque != nil {
+		return startOpaque.wireBody
+	}
+	return nil
+}
+
+// textWireBody returns the -text body for the binary frames: the observed
+// body verbatim when it decodes to exactly frames (no edit, or an edit
+// that lands on the same bytes — unpadded, CR/LF-wrapped and non-zero pad
+// bit shapes all survive), else frames re-encoded once as standard padded
+// base64 with no line breaks (USK-1450). Untouched parts of an edited body
+// are not kept: base64 quanta straddle frame boundaries.
+func textWireBody(frames, observed []byte) []byte {
+	if observed != nil {
+		if dec, err := decodeBase64(observed); err == nil && bytes.Equal(dec, frames) {
+			return observed
+		}
+	}
+	return EncodeBase64Body(frames)
 }
 
 // emptyResponseBody returns []byte{} for a nil response body (USK-1219
