@@ -464,6 +464,32 @@ func TestCompareDifferentialGRPCWeb_MutationsAreReported(t *testing.T) {
 	}
 }
 
+func TestCompareGRPCWebOverlayStreamRows(t *testing.T) {
+	b64 := func(dir string, seq int) differentialRawChunk {
+		return differentialRawChunk{Sequence: seq, Direction: dir, WireLevel: grpcWebWireLevelBase64}
+	}
+	if ms := compareGRPCWebOverlayStreamRows("c/client", []differentialRawChunk{b64("send", 0), b64("receive", 0)}); len(ms) != 0 {
+		t.Errorf("overlay-only stream reported mismatches: %+v", ms)
+	}
+	variant := b64("send", 0)
+	variant.Variant = "modified"
+	for name, row := range map[string]differentialRawChunk{
+		"semantic row": {Direction: "send", Metadata: map[string]string{"grpc_event": "data"}},
+		"h2-frame row": {Direction: "receive", WireLevel: grpcWireLevelH2Frame},
+		"variant row":  variant,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ms := compareGRPCWebOverlayStreamRows("c/client", []differentialRawChunk{b64("receive", 0), row})
+			if len(ms) != 1 || ms[0].Invariant != "(iii)" || !strings.Contains(ms[0].Detail, "want grpcweb-base64 overlay rows only") {
+				t.Errorf("got %+v, want one (iii) mismatch for the %s", ms, name)
+			}
+		})
+	}
+	if n := countGRPCWebBase64Rows([]differentialRawChunk{b64("send", 0), {Direction: "send"}, b64("receive", 0)}); n != 2 {
+		t.Errorf("countGRPCWebBase64Rows = %d, want 2", n)
+	}
+}
+
 func TestValidateDifferentialGRPCWebSpec(t *testing.T) {
 	t.Run("SkipRecording needs the prefix", func(t *testing.T) {
 		if err := skipNotYetImplemented("SkipRecording", "USK-1"); err == nil {

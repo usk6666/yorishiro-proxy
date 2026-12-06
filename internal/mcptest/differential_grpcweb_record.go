@@ -329,6 +329,30 @@ func compareGRPCWebBase64Overlay(rows []differentialRawChunk, want grpcWebRecord
 	return out
 }
 
+// compareGRPCWebOverlayStreamRows checks the rows of the stray stream id
+// the HTTP/1.x -text overlay rows are recorded on (USK-1218): it must hold
+// grpcweb-base64 overlay rows only, none of them a variant. It is pure.
+func compareGRPCWebOverlayStreamRows(id string, rows []differentialRawChunk) []DifferentialMismatch {
+	var out []DifferentialMismatch
+	for _, r := range rows {
+		if r.WireLevel != grpcWebWireLevelBase64 || r.Variant != "" {
+			out = append(out, DifferentialMismatch{Invariant: "(iii)", Detail: fmt.Sprintf("overlay stream %s holds a %s row (%s, sequence %d, variant %q); want grpcweb-base64 overlay rows only", id, wireLevelName(r.WireLevel), r.Direction, r.Sequence, r.Variant)})
+		}
+	}
+	return out
+}
+
+// countGRPCWebBase64Rows counts the grpcweb-base64 overlay rows in rows.
+func countGRPCWebBase64Rows(rows []differentialRawChunk) int {
+	n := 0
+	for _, r := range rows {
+		if r.WireLevel == grpcWebWireLevelBase64 {
+			n++
+		}
+	}
+	return n
+}
+
 func rawOf(rows []differentialRawChunk) [][]byte {
 	out := make([][]byte, len(rows))
 	for i, r := range rows {

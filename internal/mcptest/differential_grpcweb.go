@@ -196,8 +196,9 @@ func (h *Harness) AssertDifferentialGRPCWebH1(t *testing.T, proxyAddr string, sp
 	// Over HTTP/1.x the -text overlay rows land on a second stream keyed
 	// by the Layer's StreamID (connection id + "/client") instead of the
 	// call's stream, which never completes. Only that stray stream is
-	// tolerated by the wait, only for -text, and the iii_base64_overlay
-	// subtest asserts its absence once the gap is fixed.
+	// tolerated by the wait, only for -text; iii_base64_overlay checks the
+	// overlay rows on it, and iii_base64_overlay_placement asserts its
+	// absence once the gap is fixed.
 	overlaySkip := ""
 	if want.Request.Text || want.Response.Text {
 		overlaySkip = "not yet implemented: USK-1218"
@@ -265,10 +266,11 @@ func (h *Harness) AssertDifferentialGRPCWebH2(t *testing.T, proxyAddr string, sp
 
 // runGRPCWebRecordingChecks runs invariant (iii) as subtests: the
 // recording rebuild (skipped with skip when set); for -text, the overlay
-// row and the absence of any other new flow (skipped with overlaySkip when
-// set, else with skip); and the two recording checks whose product gaps
-// are tracked elsewhere. seen is the flow ids recorded before the proxy
-// leg.
+// row's content, read from whichever flow holds it (skip covers the frame
+// rebuild only, not this), and its placement — in the call's own flow,
+// with no other new flow (skipped with overlaySkip when set); and the two
+// recording checks whose product gaps are tracked elsewhere. seen is the
+// flow ids recorded before the proxy leg.
 func (h *Harness) runGRPCWebRecordingChecks(t *testing.T, flowID string, seen map[string]bool, skip, overlaySkip string, want grpcWebRecordingWant, reqFrames, respFrames *[]GRPCLPM) {
 	t.Helper()
 	t.Run("iii_recording", func(t *testing.T) {
@@ -281,19 +283,42 @@ func (h *Harness) runGRPCWebRecordingChecks(t *testing.T, flowID string, seen ma
 	})
 	if want.Request.Text || want.Response.Text {
 		t.Run("iii_base64_overlay", func(t *testing.T) {
+			// Over HTTP/1.x the overlay rows land on the stray
+			// "<conn>/client" stream (USK-1218): their content is checked
+			// there, and that stream must hold nothing but them. Once the
+			// gap is fixed there is no such stream and the call's own flow
+			// is read instead.
+			id := flowID
 			if overlaySkip != "" {
-				t.Skip(overlaySkip)
-			}
-			if skip != "" {
-				t.Skip(skip)
-			}
-			var ms []DifferentialMismatch
-			for _, f := range h.differentialListFlows(t) {
-				if !seen[f.ID] && f.ID != flowID {
-					ms = append(ms, DifferentialMismatch{Invariant: "(iii)", Detail: fmt.Sprintf("the proxy leg recorded a second flow %s (state %s) besides the call's flow %s", f.ID, f.State, flowID)})
+				if phantom := h.newGRPCWebH1OverlayStreams(t, seen, flowID); len(phantom) == 1 {
+					id = phantom[0].ID
 				}
 			}
-			ms = append(ms, compareGRPCWebBase64Overlay(h.fetchDifferentialGRPCWebRecording(t, flowID).Rows, want)...)
+			if id == flowID {
+				reportDifferentialMismatches(t, compareGRPCWebBase64Overlay(h.fetchDifferentialGRPCWebRecording(t, flowID).Rows, want))
+				return
+			}
+			rows := h.fetchDifferentialRecordingAnyProtocol(t, id).Chunks
+			ms := compareGRPCWebOverlayStreamRows(id, rows)
+			reportDifferentialMismatches(t, append(ms, compareGRPCWebBase64Overlay(rows, want)...))
+		})
+		t.Run("iii_base64_overlay_placement", func(t *testing.T) {
+			var extra []differentialFlowRow
+			for _, f := range h.differentialListFlows(t) {
+				if !seen[f.ID] && f.ID != flowID {
+					extra = append(extra, f)
+				}
+			}
+			if overlaySkip != "" {
+				if len(extra) == 0 && countGRPCWebBase64Rows(h.fetchDifferentialGRPCWebRecording(t, flowID).Rows) > 0 {
+					t.Fatalf("mcptest: the overlay rows are in the call's flow %s and no stray stream was recorded: %q looks fixed, remove the skip", flowID, overlaySkip)
+				}
+				t.Skip(overlaySkip)
+			}
+			var ms []DifferentialMismatch
+			for _, f := range extra {
+				ms = append(ms, DifferentialMismatch{Invariant: "(iii)", Detail: fmt.Sprintf("the proxy leg recorded a second flow %s (state %s) besides the call's flow %s", f.ID, f.State, flowID)})
+			}
 			reportDifferentialMismatches(t, ms)
 		})
 	}
@@ -332,6 +357,33 @@ func (h *Harness) fetchDifferentialGRPCWebRecording(t *testing.T, id string) dif
 	}
 }
 
+// fetchDifferentialRecordingAnyProtocol is fetchDifferentialRawRecording
+// under the protocol the flow is recorded with.
+func (h *Harness) fetchDifferentialRecordingAnyProtocol(t *testing.T, id string) differentialRawRecording {
+	t.Helper()
+	res := h.MustOK(t, "query", map[string]any{"resource": "flow", "id": id})
+	var flow struct {
+		Protocol string `json:"protocol"`
+	}
+	if err := json.Unmarshal([]byte(res.Text), &flow); err != nil {
+		t.Fatalf("mcptest: decode query(flow): %v (text=%q)", err, res.Text)
+	}
+	return h.fetchDifferentialRawRecording(t, id, flow.Protocol)
+}
+
+// newGRPCWebH1OverlayStreams lists the new flows (not in seen, not the
+// call's flowID) whose id ends in grpcWebH1OverlayStreamSuffix.
+func (h *Harness) newGRPCWebH1OverlayStreams(t *testing.T, seen map[string]bool, flowID string) []differentialFlowRow {
+	t.Helper()
+	var out []differentialFlowRow
+	for _, f := range h.differentialListFlows(t) {
+		if !seen[f.ID] && f.ID != flowID && strings.HasSuffix(f.ID, grpcWebH1OverlayStreamSuffix) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // grpcWebH1OverlayStreamSuffix ends the id of the stray stream the
 // HTTP/1.x -text overlay rows are recorded on: the Layer's StreamID,
 // connection id + "/client".
@@ -341,8 +393,8 @@ const grpcWebH1OverlayStreamSuffix = "/client"
 // "complete") for the HTTP/1.1 proxy leg. When toleratePhantom is set
 // (-text only), a new flow whose id ends in grpcWebH1OverlayStreamSuffix
 // is left out of the "exactly one new flow" count; anything else still
-// fails it. The iii_base64_overlay subtest reports that flow when it is
-// not skipped.
+// fails it. The iii_base64_overlay subtest checks that flow's rows, and
+// iii_base64_overlay_placement reports it when it is not skipped.
 func (h *Harness) waitDifferentialGRPCWebH1Flow(t *testing.T, seen map[string]bool, toleratePhantom bool) string {
 	t.Helper()
 	if !toleratePhantom {
