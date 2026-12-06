@@ -35,7 +35,9 @@
 // frame's bytes, or a dropped / added frame, re-encodes the whole body once
 // as standard padded base64 with no line breaks; envelopes without the
 // Opaque (resend, fuzz, synthesized responses) always get that standard
-// form. See RFC-001 §3.2.3.
+// form. A non-canonical base64 shape written into a Data/End Raw by a plugin
+// is not kept: sendDataLocked decodes it to binary frames first (deferred;
+// see the re-open trigger in RFC-001 §3.2.3). See RFC-001 §3.2.3.
 //
 // # Send-side flush convention (D6)
 //
