@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
@@ -85,6 +86,16 @@ func TestDecodeBody_PerMessagePaddedBase64(t *testing.T) {
 				[]byte(base64.StdEncoding.EncodeToString(f1)), []byte("\r\n"),
 				[]byte(base64.StdEncoding.EncodeToString(f2)), []byte("\r\n"),
 				[]byte(base64.StdEncoding.EncodeToString(tr))),
+			want:      all,
+			wantData:  2,
+			wantTrail: true,
+		},
+		{
+			// Whole-body decoding skips CR/LF between two '=' too.
+			name: "crlf_inside_a_padding_run",
+			body: concatBytes(
+				[]byte(strings.Replace(base64.StdEncoding.EncodeToString(all[:len(f1)+3]), "==", "=\r\n=", 1)),
+				[]byte(base64.StdEncoding.EncodeToString(all[len(f1)+3:]))),
 			want:      all,
 			wantData:  2,
 			wantTrail: true,

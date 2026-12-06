@@ -39,6 +39,14 @@
 // is not kept: sendDataLocked decodes it to binary frames first (deferred;
 // see the re-open trigger in RFC-001 §3.2.3). See RFC-001 §3.2.3.
 //
+// A -text body may also be a concatenation of separately padded base64
+// pieces — a peer that encodes each message on its own (USK-1451). '=' in
+// the middle of the body ends one piece; the pieces are decoded in order
+// into one binary stream (they need not follow frame boundaries), so each
+// message and the trailers are emitted as usual and the unedited body is
+// still forwarded verbatim. Only the standard alphabet and CR/LF are
+// accepted; anything else stays a malformed-base64 passthrough.
+//
 // # Send-side flush convention (D6)
 //
 // On the Send-side request path the caller must push a

@@ -1,6 +1,7 @@
 package grpcweb
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -174,21 +175,89 @@ func readAllFrames(data []byte, maxMessageSize uint32) (*ParseResult, error) {
 	return result, nil
 }
 
-// decodeBase64 decodes base64-encoded gRPC-Web data. It handles both
-// standard and padded base64.
+// decodeBase64 decodes an application/grpc-web-text body. Every caller
+// (DecodeBody, the observed-body baseline, per-frame Raw, plugin Raw)
+// shares this one acceptance set.
+//
+// Accepted: the standard alphabet (RFC 4648 §4) with CR/LF ignored, padded
+// or unpadded at the end, and — because a peer may encode each message on
+// its own and concatenate the results (USK-1451) — '=' padding in the
+// middle of the body, where it ends one base64 piece and the next piece
+// starts. The pieces need not follow LPM frame boundaries; the decoded
+// pieces are joined into one binary stream.
+//
+// Rejected (an error, which callers surface as ErrMalformedBase64): any
+// other byte, '=' inside a 4-character quantum, a piece consisting of
+// padding alone, and an unpadded tail of one character.
 func decodeBase64(data []byte) ([]byte, error) {
-	// gRPC-Web text format uses standard base64 encoding (RFC 4648).
+	// Fast path: one standard string, padded or not.
 	decoded, err := base64.StdEncoding.DecodeString(string(data))
-	if err != nil {
-		// Try without padding for robustness — some implementations
-		// omit trailing '=' padding.
-		decoded, err2 := base64.RawStdEncoding.DecodeString(string(data))
-		if err2 != nil {
-			return nil, err // Return the original error.
-		}
+	if err == nil {
 		return decoded, nil
 	}
+	if decoded, err2 := base64.RawStdEncoding.DecodeString(string(data)); err2 == nil {
+		return decoded, nil
+	}
+	if bytes.IndexByte(data, '=') < 0 {
+		return nil, err // No mid-body padding: report the original error.
+	}
+	decoded, err2 := decodePaddedPieces(data)
+	if err2 != nil {
+		return nil, err // Return the original error.
+	}
 	return decoded, nil
+}
+
+// decodePaddedPieces decodes data as a concatenation of base64 pieces,
+// each ending after a run of '='. Each padded piece is decoded with
+// StdEncoding (so its length, CR/LF aside, must be a multiple of 4); an
+// unpadded final piece is decoded with RawStdEncoding (2 or 3 trailing
+// characters allowed, 1 rejected). CR/LF are skipped by both encodings.
+// Linear time, one output allocation.
+func decodePaddedPieces(data []byte) ([]byte, error) {
+	out := make([]byte, base64.RawStdEncoding.DecodedLen(len(data)))
+	n := 0
+	for start := 0; start < len(data); {
+		i := bytes.IndexByte(data[start:], '=')
+		if i < 0 {
+			m, err := base64.RawStdEncoding.Decode(out[n:], data[start:])
+			if err != nil {
+				return nil, err
+			}
+			n += m
+			break
+		}
+		end := paddingRunEnd(data, start+i)
+		m, err := base64.StdEncoding.Decode(out[n:], data[start:end])
+		if err != nil {
+			return nil, err
+		}
+		n += m
+		start = end
+	}
+	return out[:n], nil
+}
+
+// paddingRunEnd returns the index just past the run of '=' starting at i.
+// CR/LF between two '=' belong to the run (whole-body decoding skips them
+// too); CR/LF after the last '=' do not.
+func paddingRunEnd(data []byte, i int) int {
+	end := i
+	for end < len(data) {
+		if data[end] == '=' {
+			end++
+			continue
+		}
+		j := end
+		for j < len(data) && (data[j] == '\r' || data[j] == '\n') {
+			j++
+		}
+		if j == end || j == len(data) || data[j] != '=' {
+			return end
+		}
+		end = j
+	}
+	return end
 }
 
 // EncodeFrame encodes a gRPC-Web frame into bytes.
