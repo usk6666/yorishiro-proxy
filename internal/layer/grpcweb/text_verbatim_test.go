@@ -245,8 +245,8 @@ func TestRelay_TextBodyDroppedFrameReencodes(t *testing.T) {
 }
 
 // Test plan 6: a concatenation of separately padded pieces (USK-1451
-// shape) still takes the malformed-body passthrough, verbatim.
-func TestRelay_TextPerMessagePaddedBodyPassthrough(t *testing.T) {
+// shape) is decoded into its messages and still forwarded verbatim.
+func TestRelay_TextPerMessagePaddedBodyDecodedVerbatim(t *testing.T) {
 	var body []byte
 	for _, f := range [][]byte{EncodeFrame(false, false, []byte("\x0a\x04hell")), EncodeFrame(false, false, []byte("\x0a\x04abcd"))} {
 		body = append(body, base64.StdEncoding.EncodeToString(f)...)
@@ -254,6 +254,22 @@ func TestRelay_TextPerMessagePaddedBodyPassthrough(t *testing.T) {
 	if bytes.IndexByte(bytes.TrimRight(body, "="), '=') < 0 {
 		t.Fatalf("body %q has no padding inside it", body)
 	}
-	out := relay(t, textVerbatimRequest(body), RoleServer, RoleClient, nil)
+	var emitted []*envelope.Envelope
+	out := relay(t, textVerbatimRequest(body), RoleServer, RoleClient, func(envs []*envelope.Envelope) []*envelope.Envelope {
+		emitted = envs
+		return envs
+	})
 	assertTextBodyVerbatim(t, out, body)
+	if sm := startOf(t, emitted); len(sm.Anomalies) != 0 {
+		t.Errorf("Start.Anomalies = %v, want none (the body is valid per-piece base64)", sm.Anomalies)
+	}
+	var data int
+	for _, env := range emitted {
+		if _, ok := env.Message.(*envelope.GRPCDataMessage); ok {
+			data++
+		}
+	}
+	if data != 2 {
+		t.Errorf("emitted %d Data envelopes, want 2", data)
+	}
 }

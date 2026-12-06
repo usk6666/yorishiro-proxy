@@ -246,25 +246,22 @@ func TestE2E_DifferentialGRPCWeb_H2_Text_SplitInsideQuanta(t *testing.T) {
 }
 
 // T5: each frame base64-encoded on its own with padding, concatenated.
-// The proxy forwards the body verbatim (malformed-base64 passthrough), so
-// the wire legs hold; the recording of it is a known gap.
+// The proxy decodes the body piece by piece (USK-1451): the wire legs
+// stay verbatim and every message and the trailers are recorded.
 func TestE2E_DifferentialGRPCWeb_PerMessagePaddedText(t *testing.T) {
-	const skip = "not yet implemented: USK-1451"
 	t.Run("h1", func(t *testing.T) {
 		res := runDiffGRPCWebH1(t, mcptest.DifferentialGRPCWebH1Spec{
-			Request:       diffGRPCWebH1Request(true, diffGRPCWebPerMessageBody(t, diffGRPCWebRequestFrames())),
-			Response:      diffGRPCWebH1Response(true, diffGRPCWebPerMessageBody(t, diffGRPCWebResponseFrames())),
-			SkipRecording: skip,
+			Request:  diffGRPCWebH1Request(true, diffGRPCWebPerMessageBody(t, diffGRPCWebRequestFrames())),
+			Response: diffGRPCWebH1Response(true, diffGRPCWebPerMessageBody(t, diffGRPCWebResponseFrames())),
 		})
-		assertDiffGRPCWebH1Populated(t, res, 0, 0)
+		assertDiffGRPCWebH1Populated(t, res, 2, 3)
 	})
 	t.Run("h2", func(t *testing.T) {
 		res := runDiffGRPCWebH2(t, mcptest.DifferentialGRPCWebH2Spec{
-			Request:       diffGRPCWebH2Request(true, diffGRPCWebPerMessageBody(t, diffGRPCWebRequestFrames())),
-			Response:      diffGRPCWebH2Response(true, diffGRPCWebPerMessageBody(t, diffGRPCWebResponseFrames())),
-			SkipRecording: skip,
+			Request:  diffGRPCWebH2Request(true, diffGRPCWebPerMessageBody(t, diffGRPCWebRequestFrames())),
+			Response: diffGRPCWebH2Response(true, diffGRPCWebPerMessageBody(t, diffGRPCWebResponseFrames())),
 		})
-		assertDiffGRPCWebH2Populated(t, res, 0, 0)
+		assertDiffGRPCWebH2Populated(t, res, 2, 3)
 	})
 }
 
