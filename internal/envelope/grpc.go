@@ -268,7 +268,10 @@ type GRPCEndMessage struct {
 
 	// StatusDetails carries the raw protobuf bytes of the
 	// grpc-status-details-bin trailer, if present. Decoding is schema-
-	// dependent; left as bytes.
+	// dependent; left as bytes. The native gRPC Layer decodes the header
+	// from standard or URL-alphabet base64, padded or not; a value none
+	// of those decodes leaves StatusDetails nil, and the observed value is
+	// still relayed on the wire (USK-1447).
 	StatusDetails []byte
 
 	// Trailers holds the remaining trailer metadata after removing

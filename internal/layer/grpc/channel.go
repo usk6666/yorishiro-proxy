@@ -1095,11 +1095,24 @@ func (c *grpcChannel) buildDataEnvelopeLocked(ev *envelope.Envelope, dir *direct
 	return out, nil
 }
 
-// absorbTrailers consumes one H2TrailersEvent. Always Direction=Receive
-// per RFC 9113 §8.1; produces one GRPCEndMessage envelope.
+// absorbTrailers consumes one H2TrailersEvent and produces one
+// GRPCEndMessage envelope. The direction is the stream side's: response
+// trailers are Receive, and a client's request trailers are Send (the h2
+// assembler gives trailers the direction of the initial HEADERS).
+//
+// The End carries the observed block on its Opaque (observedTrailers), so
+// the opposite-side sendEnd relays it verbatim — or with only the edited
+// fields rewritten — rather than rebuilding it from the parsed End, which
+// would normalize grpc-status / grpc-message / grpc-status-details-bin,
+// reorder and merge entries, and fabricate a grpc-status the peer never
+// sent (USK-1447).
 func (c *grpcChannel) absorbTrailers(ev *envelope.Envelope, evt *http2.H2TrailersEvent) error {
 	c.mu.Lock()
 	endMsg := buildEndMessage(evt.Trailers)
+	opaque := &opaqueGRPC{trailers: &observedTrailers{
+		kvs:      slices.Clone(evt.Trailers),
+		baseline: snapshotEnd(endMsg),
+	}}
 	endEnv := &envelope.Envelope{
 		StreamID:  ev.StreamID,
 		FlowID:    uuid.New().String(),
@@ -1109,6 +1122,7 @@ func (c *grpcChannel) absorbTrailers(ev *envelope.Envelope, evt *http2.H2Trailer
 		Raw:       cloneBytes(ev.Raw),
 		Message:   endMsg,
 		Context:   ev.Context,
+		Opaque:    opaque,
 	}
 	c.nextSeq++
 	c.queued = append(c.queued, pendingEnvelope{env: endEnv})
@@ -1453,11 +1467,23 @@ func (c *grpcChannel) sendData(ctx context.Context, env *envelope.Envelope, m *e
 // frame without :status, which RFC 9113 §8.3.2 makes malformed (USK-1202).
 // The content-type mirrors the request's when one was observed.
 //
-// Two relayed shapes take precedence (USK-1251): when sendStart deferred
-// the response HEADERS because the upstream's frame carried END_STREAM,
-// sendEndStreamResponse writes it back as that one frame; and an
-// AnomalyGRPCMissingStatus placeholder End otherwise goes through
-// sendPlaceholderEnd, which never fabricates a grpc-status.
+// Relayed shapes take precedence, in this order:
+//
+//   - (USK-1251) when sendStart deferred the response HEADERS because the
+//     upstream's frame carried END_STREAM, sendEndStreamResponse writes it
+//     back as that one frame.
+//   - (USK-1447) an End absorbed from a trailer block (observedTrailers on
+//     its Opaque), in either direction, is written as that block:
+//     verbatim when untouched, edited fields rewritten in place otherwise
+//     (observedTrailers.trailerKVsFor). A Receive End whose response
+//     HEADERS never went out (a Step dropped the Start) still takes the
+//     Trailers-Only rebuild below: a bare trailer block there would be
+//     malformed.
+//   - (USK-1251) an AnomalyGRPCMissingStatus placeholder End goes through
+//     sendPlaceholderEnd, which never fabricates a grpc-status.
+//
+// Everything else (a synthetic or Clone()d End) is rebuilt from the End
+// by buildEndTrailerKVs.
 //
 // Caller (Send) holds c.sendMu. The direction's endSent latch is set before
 // the inner Send so a failed write is not retried with more frames.
@@ -1467,9 +1493,14 @@ func (c *grpcChannel) sendEnd(ctx context.Context, env *envelope.Envelope, m *en
 			c.pendingResp = nil
 			return c.sendEndStreamResponse(ctx, env, m, p)
 		}
-		if hasPlaceholderStatus(m) {
-			return c.sendPlaceholderEnd(ctx, env, m)
+	}
+	if o := opaqueFromEnv(env); o != nil && o.trailers != nil {
+		if sent, err := c.sendObservedTrailers(ctx, env, m, o.trailers); sent {
+			return err
 		}
+	}
+	if env.Direction == envelope.Receive && hasPlaceholderStatus(m) {
+		return c.sendPlaceholderEnd(ctx, env, m)
 	}
 	statusKVs := buildEndTrailerKVs(m)
 
@@ -1516,6 +1547,33 @@ func (c *grpcChannel) sendEnd(ctx context.Context, env *envelope.Envelope, m *en
 		Context:   env.Context,
 	}
 	return c.inner.Send(ctx, innerEnv)
+}
+
+// sendObservedTrailers writes an End absorbed from a trailer block as that
+// block (observedTrailers.trailerKVsFor) in one TRAILERS frame (USK-1447).
+// sent is false, and nothing is written, for a Receive End whose response
+// HEADERS never went out: the caller's Trailers-Only rebuild handles it.
+// Caller holds c.sendMu; the direction's endSent latch is set before the
+// inner Send.
+func (c *grpcChannel) sendObservedTrailers(ctx context.Context, env *envelope.Envelope, m *envelope.GRPCEndMessage, o *observedTrailers) (sent bool, err error) {
+	c.mu.Lock()
+	dir := c.dirStateLocked(env.Direction)
+	if env.Direction == envelope.Receive && !dir.startEmitted {
+		c.mu.Unlock()
+		return false, nil
+	}
+	dir.endSent = true
+	c.mu.Unlock()
+
+	return true, c.inner.Send(ctx, &envelope.Envelope{
+		StreamID:  env.StreamID,
+		FlowID:    env.FlowID,
+		Sequence:  env.Sequence,
+		Direction: env.Direction,
+		Protocol:  envelope.ProtocolHTTP,
+		Message:   &http2.H2TrailersEvent{Trailers: o.trailerKVsFor(m)},
+		Context:   env.Context,
+	})
 }
 
 // buildStartMessage parses an H2HeadersEvent's Headers into a
@@ -1591,7 +1649,7 @@ func buildEndMessage(kvs []envelope.KeyValue) *envelope.GRPCEndMessage {
 			msg.Message = percentDecode(kv.Value)
 			continue
 		case "grpc-status-details-bin":
-			msg.StatusDetails = decodeBase64URL(kv.Value)
+			msg.StatusDetails = decodeBinHeader(kv.Value)
 			continue
 		}
 		if strings.HasPrefix(kv.Name, ":") {
@@ -1777,30 +1835,40 @@ func unhex(c byte) (byte, bool) {
 	return 0, false
 }
 
-// decodeBase64URL decodes a base64-URL-no-padding value (gRPC HTTP/2
-// binary header convention). Returns nil on decode failure (malformed
-// peer; surface anomalies via Layer-level handling).
-func decodeBase64URL(v string) []byte {
+// binHeaderEncodings are the base64 forms decodeBinHeader accepts, tried
+// in order. gRPC's PROTOCOL-HTTP2 specifies standard base64 for "-bin"
+// headers, with padding optional on receipt (grpc-go writes RawStd); the
+// URL alphabet is accepted too because some peers send it.
+var binHeaderEncodings = []*base64.Encoding{
+	base64.StdEncoding,
+	base64.RawStdEncoding,
+	base64.RawURLEncoding,
+	base64.URLEncoding,
+}
+
+// decodeBinHeader decodes a "-bin" header value (grpc-status-details-bin)
+// in any of binHeaderEncodings. Returns nil when no form decodes it
+// (malformed peer); the observed value still reaches the wire through the
+// relayed trailer block (USK-1447).
+func decodeBinHeader(v string) []byte {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return nil
 	}
-	out, err := base64.RawURLEncoding.DecodeString(v)
-	if err != nil {
-		// Some peers include padding even though the spec calls for none;
-		// fall back to padded URL encoding before giving up.
-		if alt, e2 := base64.URLEncoding.DecodeString(v); e2 == nil {
-			return alt
+	for _, enc := range binHeaderEncodings {
+		if out, err := enc.DecodeString(v); err == nil {
+			return out
 		}
-		return nil
 	}
-	return out
+	return nil
 }
 
-// encodeBase64URL encodes bytes for grpc-status-details-bin (no padding
-// per RFC 7541-bin convention).
-func encodeBase64URL(b []byte) string {
-	return base64.RawURLEncoding.EncodeToString(b)
+// encodeBinHeader encodes bytes for grpc-status-details-bin as unpadded
+// standard base64, the form grpc-go writes (encodeBinHeader in its
+// internal/transport/http_util.go). Used only where the Layer writes a
+// value of its own: an edited or synthetic End.
+func encodeBinHeader(b []byte) string {
+	return base64.RawStdEncoding.EncodeToString(b)
 }
 
 // splitCommaTrim splits s on "," and trims surrounding whitespace from
@@ -1895,7 +1963,7 @@ func buildEndTrailerKVs(m *envelope.GRPCEndMessage) []envelope.KeyValue {
 	if len(m.StatusDetails) > 0 {
 		out = append(out, envelope.KeyValue{
 			Name:  "grpc-status-details-bin",
-			Value: encodeBase64URL(m.StatusDetails),
+			Value: encodeBinHeader(m.StatusDetails),
 		})
 	}
 	out = append(out, m.Trailers...)
