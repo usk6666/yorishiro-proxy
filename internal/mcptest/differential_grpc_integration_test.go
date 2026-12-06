@@ -249,9 +249,9 @@ func TestE2E_DifferentialGRPC_TrailersOnly(t *testing.T) {
 }
 
 // The trailer shapes below differ from grpc-go's canonical one. The gRPC
-// Layer rebuilds the trailer block from the parsed End instead of
-// relaying it, so the client via the proxy gets a different block; the
-// oracle reports that on (ii) and allows none of it.
+// Layer must relay an untouched trailer block verbatim rather than rebuild
+// it from the parsed End; the oracle reports any difference on (ii) and
+// allows none of it.
 
 func diffGRPCTrailerCase(t *testing.T, trailers []mcptest.H2Field) {
 	t.Helper()
@@ -263,12 +263,10 @@ func diffGRPCTrailerCase(t *testing.T, trailers []mcptest.H2Field) {
 }
 
 func TestE2E_DifferentialGRPC_NonNumericStatus(t *testing.T) {
-	t.Skip("not yet implemented: USK-1447")
 	diffGRPCTrailerCase(t, []mcptest.H2Field{{Name: "grpc-status", Value: "thirteen"}})
 }
 
 func TestE2E_DifferentialGRPC_StdBase64StatusDetails(t *testing.T) {
-	t.Skip("not yet implemented: USK-1447")
 	// grpc-go writes unpadded base64; "+/8=" is padded and uses + and /,
 	// so a proxy that re-encodes the decoded bytes changes it.
 	diffGRPCTrailerCase(t, []mcptest.H2Field{
@@ -278,7 +276,6 @@ func TestE2E_DifferentialGRPC_StdBase64StatusDetails(t *testing.T) {
 }
 
 func TestE2E_DifferentialGRPC_NonCanonicalMessageEncoding(t *testing.T) {
-	t.Skip("not yet implemented: USK-1447")
 	// Lower-case hex and an encoded printable byte (%41 = "A").
 	diffGRPCTrailerCase(t, []mcptest.H2Field{
 		{Name: "grpc-status", Value: "2"},
@@ -287,7 +284,6 @@ func TestE2E_DifferentialGRPC_NonCanonicalMessageEncoding(t *testing.T) {
 }
 
 func TestE2E_DifferentialGRPC_TrailerOrderAndDuplicates(t *testing.T) {
-	t.Skip("not yet implemented: USK-1447")
 	diffGRPCTrailerCase(t, []mcptest.H2Field{
 		{Name: "x-trailer", Value: "first"},
 		{Name: "grpc-message", Value: "late status"},
