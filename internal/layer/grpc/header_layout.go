@@ -30,6 +30,55 @@ type opaqueGRPC struct {
 	// edit from an untouched End and writes the response back as ONE
 	// HEADERS frame with END_STREAM (sendEnd).
 	endStreamEnd *envelope.GRPCEndMessage
+
+	// trailers is non-nil on the End absorbTrailers emits for a trailer
+	// block (HEADERS → DATA → trailers, either direction). It lets the
+	// opposite-side sendEnd relay the observed block verbatim, or project
+	// an End edit onto it in place, instead of rebuilding it from the
+	// parsed End (USK-1447). A distinct field from endStreamEnd: that one
+	// rides on the Start's Opaque and selects the single-HEADERS shape.
+	trailers *observedTrailers
+}
+
+// observedTrailers is a trailer block as the Layer received it, plus the
+// End it parsed from it.
+type observedTrailers struct {
+	// kvs is the block's regular fields (the inbound H2TrailersEvent's
+	// Trailers: pseudo-headers already dropped) in wire order, with
+	// observed names, raw values and duplicates.
+	kvs []envelope.KeyValue
+	// baseline snapshots the End the Layer emitted for kvs, so an edit is
+	// detected against it (snapshotEnd).
+	baseline *envelope.GRPCEndMessage
+}
+
+// trailerKVsFor returns the outbound trailer list for m, an End that
+// carries this observed block:
+//
+//   - untouched End: kvs exactly — names, values, order and duplicates —
+//     and no grpc-status is fabricated when none was observed. Values the
+//     Layer could not parse (grpc-status "abc", undecodable
+//     grpc-status-details-bin) reach the peer as observed.
+//   - Status / Message / StatusDetails edited: withEndStatusInHeaders
+//     rewrites only that field's entries in place (every duplicate), drops
+//     them when the field was cleared, and appends a lowercase entry for a
+//     value the wire never carried. Because edits are detected against
+//     the parsed baseline, an edit that lands on the parsed value is no
+//     edit: set_status 0 on an observed "abc" (parsed 0) relays "abc", as
+//     on the trailers-only path.
+//   - Trailers edited: no Step produces this today. The edit cannot be
+//     anchored in kvs, so the block is rebuilt from m (buildEndTrailerKVs)
+//     — the shape the trailers-only path falls back to — minus the leading
+//     grpc-status when none was observed and Status was not edited.
+func (o *observedTrailers) trailerKVsFor(m *envelope.GRPCEndMessage) []envelope.KeyValue {
+	if endTrailersEdited(m, o.baseline) {
+		out := buildEndTrailerKVs(m)
+		if m.Status == o.baseline.Status && !hasGRPCStatus(o.kvs) {
+			out = out[1:] // buildEndTrailerKVs emits grpc-status first
+		}
+		return out
+	}
+	return withEndStatusInHeaders(slices.Clone(o.kvs), m, o.baseline)
 }
 
 // opaqueFromEnv returns env's opaqueGRPC, or nil when env is nil or
@@ -233,7 +282,7 @@ func controlSynthName(kind controlKind) string {
 }
 
 // snapshotEnd copies the fields of m an edit can change, for the
-// endStreamEnd baseline.
+// endStreamEnd and observedTrailers baselines.
 func snapshotEnd(m *envelope.GRPCEndMessage) *envelope.GRPCEndMessage {
 	return &envelope.GRPCEndMessage{
 		Status:        m.Status,
@@ -255,9 +304,10 @@ func endTrailersEdited(m, baseline *envelope.GRPCEndMessage) bool {
 
 // withEndStatusInHeaders projects an End edit onto the header list of a
 // response sent as one END_STREAM HEADERS frame (trailers-only, or a bare
-// response without grpc-status). That End was derived from the frame's own
-// grpc-status / grpc-message / grpc-status-details-bin entries and no
-// trailer frame is written for it, so an End edit (Transform set_status /
+// response without grpc-status), or onto an observed trailer block
+// (observedTrailers.trailerKVsFor, USK-1447). That End was derived from
+// the list's own grpc-status / grpc-message / grpc-status-details-bin
+// entries, so an End edit (Transform set_status /
 // set_status_message, intercept, plugin) must land in those entries or it
 // is silently a no-op on the wire.
 //
@@ -281,7 +331,7 @@ func withEndStatusInHeaders(headers []envelope.KeyValue, m, baseline *envelope.G
 	if !bytes.Equal(m.StatusDetails, baseline.StatusDetails) {
 		v := ""
 		if len(m.StatusDetails) > 0 {
-			v = encodeBase64URL(m.StatusDetails)
+			v = encodeBinHeader(m.StatusDetails)
 		}
 		headers = setHeaderValues(headers, "grpc-status-details-bin", v)
 	}
