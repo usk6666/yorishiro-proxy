@@ -159,6 +159,22 @@ type GRPCStartMessage struct {
 	// AcceptEncoding is the parsed grpc-accept-encoding list.
 	AcceptEncoding []string
 
+	// RawTimeout is the grpc-timeout header value exactly as observed on
+	// the wire (e.g. "1000m", or an unparseable "soon" for which Timeout
+	// stays zero). It is a read-only L7 overlay filled by the gRPC and
+	// gRPC-Web Layers from the same occurrence they parse into Timeout, so
+	// the two always agree; empty when the header was absent (or for
+	// synthetic producers). RecordStep records it as the grpc_timeout
+	// Flow metadata key. A plugin that changes Timeout clears it, and the
+	// recording then renders Timeout instead. USK-1452.
+	RawTimeout string
+
+	// RawAcceptEncoding is the grpc-accept-encoding header value exactly
+	// as observed on the wire (e.g. "gzip, identity"), the source of
+	// AcceptEncoding. Same overlay rules as RawTimeout; recorded as the
+	// grpc_accept_encoding Flow metadata key. USK-1452.
+	RawAcceptEncoding string
+
 	// Anomalies records parser-detected deviations observed while
 	// constructing this Start envelope from the underlying HTTP body.
 	// Wire-format failures (malformed base64, malformed LPM framing,

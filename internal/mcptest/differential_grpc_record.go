@@ -135,6 +135,12 @@ func rebuildGRPCRecorded(dir string, rows []differentialRawChunk, source H2Messa
 		if err == nil {
 			m.Headers = toH2Fields(fields)
 		}
+		// USK-1452: grpc-timeout / grpc-accept-encoding are stripped
+		// from the Start metadata, so the row must carry the wire values
+		// verbatim as grpc_timeout / grpc_accept_encoding. The native
+		// Layer parses the last occurrence, so that is the one recorded.
+		out = append(out, compareGRPCControlHeaderKeys("recorded "+dir+" GRPCStart", starts[0].Metadata,
+			h2FieldLastValue(source.Headers, "grpc-timeout"), h2FieldLastValue(source.Headers, "grpc-accept-encoding"))...)
 	}
 	m.Trailers, out = rebuildGRPCEnd(dir, ends, hdec, source, out)
 
@@ -156,6 +162,18 @@ func rebuildGRPCRecorded(dir string, rows []differentialRawChunk, source H2Messa
 	}
 	out = append(out, compareGRPCLPMData("(iii)", "recorded "+dir+" grpc-lpm-frame rows (got) vs LPMs sent (want)", [][]byte{lpmRaw}, source.Data)...)
 	return m, lpms, out
+}
+
+// h2FieldLastValue is the value of the last field named name in fs, or
+// "" when there is none.
+func h2FieldLastValue(fs []H2Field, name string) string {
+	v := ""
+	for _, f := range fs {
+		if f.Name == name {
+			v = f.Value
+		}
+	}
+	return v
 }
 
 // rebuildGRPCEnd decodes the trailer block of dir's GRPCEnd row with hdec

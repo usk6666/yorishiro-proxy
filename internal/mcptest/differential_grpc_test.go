@@ -27,7 +27,7 @@ func diffGRPCTestRequest() H2Message {
 		Headers: []H2Field{
 			{":method", "POST"}, {":path", "/pkg.Svc/Method"},
 			{":authority", "127.0.0.1:18443"}, {":scheme", "https"},
-			{"content-type", "application/grpc"}, {"te", "trailers"}, {"x-up", "a"},
+			{"content-type", "application/grpc"}, {"te", "trailers"}, {"grpc-timeout", "1000m"}, {"x-up", "a"},
 		},
 		Data: [][]byte{body[:cut], body[cut:], {}},
 		End:  H2StreamEnd{Kind: H2EndStream},
@@ -112,7 +112,14 @@ func diffGRPCTestRows(t *testing.T, req, resp H2Message) []differentialRawChunk 
 			}
 			return append([]byte{}, hb.Bytes()...)
 		}
-		semantic(d.dir, block(d.m.Headers), nil, map[string]string{"grpc_event": "start"})
+		startMD := map[string]string{"grpc_event": "start"}
+		if v := h2FieldLastValue(d.m.Headers, "grpc-timeout"); v != "" {
+			startMD["grpc_timeout"] = v
+		}
+		if v := h2FieldLastValue(d.m.Headers, "grpc-accept-encoding"); v != "" {
+			startMD["grpc_accept_encoding"] = v
+		}
+		semantic(d.dir, block(d.m.Headers), nil, startMD)
 		for i, f := range d.m.Data {
 			rows = append(rows, differentialRawChunk{
 				ID: d.dir + "-h2-" + strconv.Itoa(i), Sequence: i, Direction: d.dir, WireLevel: "h2-frame",
@@ -320,6 +327,14 @@ func TestCompareDifferentialGRPC_MutationsAreReported(t *testing.T) {
 			tr := o.Result.ClientViaProxy.Trailers
 			o.Result.ClientViaProxy.Trailers = []H2Field{tr[2], tr[0], tr[1]}
 		}, "(ii)", "trailers differ at field 0"},
+		{"(iii) GRPCStart grpc_timeout re-rendered", func(t *testing.T, o *differentialGRPCObservation) {
+			o.Recorded.Rows = diffGRPCTestRowsMutate(o.Recorded.Rows, isGRPCRow("send", "start", 0),
+				func(r *differentialRawChunk) bool { r.Metadata["grpc_timeout"] = "1S"; return true })
+		}, "(iii)", `grpc_timeout = "1S" (present true), want "1000m"`},
+		{"(iii) GRPCStart grpc_timeout dropped", func(t *testing.T, o *differentialGRPCObservation) {
+			o.Recorded.Rows = diffGRPCTestRowsMutate(o.Recorded.Rows, isGRPCRow("send", "start", 0),
+				func(r *differentialRawChunk) bool { delete(r.Metadata, "grpc_timeout"); return true })
+		}, "(iii)", `grpc_timeout = "" (present false), want "1000m"`},
 		{"(iii) GRPCData row dropped", func(t *testing.T, o *differentialGRPCObservation) {
 			seq := firstGRPCDataSeq(o.Recorded.Rows, "receive")
 			o.Recorded.Rows = diffGRPCTestRowsMutate(o.Recorded.Rows, func(r differentialRawChunk) bool {

@@ -32,6 +32,9 @@ func TestGRPCStartMessage_CloneMessage_DeepCopy(t *testing.T) {
 		ContentType:    "application/grpc+proto",
 		Encoding:       "gzip",
 		AcceptEncoding: []string{"gzip", "deflate", "identity"},
+		// USK-1452 wire-verbatim control-header overlay.
+		RawTimeout:        "5000m",
+		RawAcceptEncoding: "gzip, deflate,identity",
 	}
 
 	cloned := orig.CloneMessage().(*GRPCStartMessage)
@@ -71,6 +74,12 @@ func TestGRPCStartMessage_CloneMessage_DeepCopy(t *testing.T) {
 	}
 	if cloned.Encoding != orig.Encoding {
 		t.Errorf("Encoding: got %q, want %q", cloned.Encoding, orig.Encoding)
+	}
+	if cloned.RawTimeout != orig.RawTimeout {
+		t.Errorf("RawTimeout: got %q, want %q", cloned.RawTimeout, orig.RawTimeout)
+	}
+	if cloned.RawAcceptEncoding != orig.RawAcceptEncoding {
+		t.Errorf("RawAcceptEncoding: got %q, want %q", cloned.RawAcceptEncoding, orig.RawAcceptEncoding)
 	}
 	if len(cloned.Metadata) != len(orig.Metadata) {
 		t.Fatalf("Metadata length: got %d, want %d", len(cloned.Metadata), len(orig.Metadata))
