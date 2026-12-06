@@ -550,3 +550,58 @@ func TestValidateDifferentialGRPCWebSpec(t *testing.T) {
 		})
 	}
 }
+
+// TestDecodeGRPCWebBody_Shapes (USK-1450): the oracle decodes every
+// base64 shape a gRPC-Web peer may send — canonical, unpadded,
+// CRLF-wrapped, non-zero pad bits, and separately padded pieces — and
+// still rejects bodies that are not base64.
+func TestDecodeGRPCWebBody_Shapes(t *testing.T) {
+	// 22 bytes: not a multiple of 3, so the canonical form ends in "==".
+	frames := bytes.Join([][]byte{diffGRPCWebUnitFrame(0, "\x0a\x04hell"), diffGRPCWebUnitFrame(0, "\x0a\x04abcd")}, nil)
+	canonical := base64.StdEncoding.EncodeToString(frames)
+	trimmed := strings.TrimRight(canonical, "=")
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	last := strings.IndexByte(alphabet, trimmed[len(trimmed)-1])
+	nonzero := trimmed[:len(trimmed)-1] + string(alphabet[last|1]) + canonical[len(trimmed):]
+	var perMessage string
+	for _, f := range diffGRPCWebUnitRequestFrames() {
+		perMessage += base64.StdEncoding.EncodeToString(f)
+	}
+	perMessageBin := bytes.Join(diffGRPCWebUnitRequestFrames(), nil)
+
+	ok := []struct {
+		name, body string
+		want       []byte
+	}{
+		{"canonical", canonical, frames},
+		{"unpadded", base64.RawStdEncoding.EncodeToString(frames), frames},
+		{"crlf_wrapped", canonical[:8] + "\r\n" + canonical[8:16] + "\n" + canonical[16:], frames},
+		{"nonzero_pad_bits", nonzero, frames},
+		{"per-message padded", perMessage, perMessageBin},
+		{"empty", "", []byte{}},
+	}
+	for _, tt := range ok {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := decodeGRPCWebBody([]byte(tt.body), true)
+			if err != nil {
+				t.Fatalf("decodeGRPCWebBody(%q) error: %v", tt.body, err)
+			}
+			if !bytes.Equal(got, tt.want) {
+				t.Errorf("decodeGRPCWebBody(%q) = %x, want %x", tt.body, got, tt.want)
+			}
+		})
+	}
+	bad := []struct{ name, body string }{
+		{"invalid character", canonical[:4] + "!!!!" + canonical[8:]},
+		{"one dangling character", canonical[:len(trimmed)-len(trimmed)%4] + "A"},
+		{"padding in the wrong place", "A=AA"},
+		{"text after padding inside a quantum", "AA=A"},
+	}
+	for _, tt := range bad {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := decodeGRPCWebBody([]byte(tt.body), true); err == nil {
+				t.Errorf("decodeGRPCWebBody(%q) = %x, want an error", tt.body, got)
+			}
+		})
+	}
+}
