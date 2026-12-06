@@ -153,7 +153,10 @@
 // ':' — defensive against H2-aggregator inputs), content-type,
 // grpc-encoding, grpc-accept-encoding, grpc-timeout. The stripped values
 // populate ContentType, Encoding, AcceptEncoding, Timeout respectively.
-// Order and casing of remaining Metadata entries are preserved.
+// Order and casing of remaining Metadata entries are preserved. The raw
+// grpc-timeout / grpc-accept-encoding values of the parsed (first)
+// occurrence are also kept on RawTimeout / RawAcceptEncoding, so the
+// recording shows them verbatim (USK-1452).
 //
 // The stripped entries' observed names, raw values and positions are
 // recorded on the per-RPC Opaque, and the opposite-side Send restores them

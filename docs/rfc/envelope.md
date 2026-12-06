@@ -363,6 +363,21 @@ type GRPCStartMessage struct {
     ContentType    string        // application/grpc[+proto|+json|...]
     Encoding       string        // grpc-encoding (identity, gzip, deflate, ...)
     AcceptEncoding []string      // grpc-accept-encoding
+
+    // Wire-verbatim values of grpc-timeout / grpc-accept-encoding (USK-1452).
+    // Read-only L7 overlay, filled by both Layers from the occurrence they
+    // parse (native gRPC: last; gRPC-Web: first), so it always agrees with
+    // Timeout / AcceptEncoding — and keeps a value Timeout cannot hold
+    // ("soon"). Not a plugin dict key; a plugin that edits Timeout /
+    // AcceptEncoding clears the matching field. RecordStep records them on
+    // the request and response Start flow as Flow.Metadata
+    // "grpc_timeout" / "grpc_accept_encoding" (not Flow.Headers), falling
+    // back to a rendering of the parsed field in the form that protocol's
+    // Layer sends (gRPC-Web: whole milliseconds; native: largest exact unit;
+    // accept-encoding joined with ",") when the overlay is empty; the key is
+    // omitted when neither is set.
+    RawTimeout        string
+    RawAcceptEncoding string
 }
 
 // GRPCDataMessage carries one length-prefixed gRPC message (LPM), reassembled

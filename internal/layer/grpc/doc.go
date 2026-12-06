@@ -115,7 +115,9 @@
 //     starting with ':'), content-type, grpc-encoding,
 //     grpc-accept-encoding, and grpc-timeout — those values surface on
 //     dedicated GRPCStartMessage fields. Order and case of remaining
-//     metadata are preserved.
+//     metadata are preserved. The raw grpc-timeout / grpc-accept-encoding
+//     values of the parsed (last) occurrence are also kept on RawTimeout /
+//     RawAcceptEncoding, so the recording shows them verbatim (USK-1452).
 //   - GRPCEndMessage.Trailers excludes grpc-status, grpc-message, and
 //     grpc-status-details-bin. Order and case are preserved.
 //   - The stripped control entries' observed names, raw values and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -462,6 +463,17 @@ func buildGRPCStartDict(d *MessageDict, m *envelope.GRPCStartMessage) {
 			out.AcceptEncoding = ss
 		} else {
 			return nil, err
+		}
+		// USK-1452: the wire-verbatim RawTimeout / RawAcceptEncoding
+		// overlay is not a dict key either (same hook-surface rule). It is
+		// carried while the parsed field it mirrors is unchanged, and
+		// dropped once the plugin edits that field, so RecordStep renders
+		// the edited value instead of recording a stale wire string.
+		if out.Timeout == m.Timeout {
+			out.RawTimeout = m.RawTimeout
+		}
+		if slices.Equal(out.AcceptEncoding, m.AcceptEncoding) {
+			out.RawAcceptEncoding = m.RawAcceptEncoding
 		}
 		return out, nil
 	}

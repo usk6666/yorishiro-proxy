@@ -366,9 +366,14 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 	c.maybeFireEncodedFormRecord(env, dir, bodyBytes, isBase64)
 
 	// Extract gRPC-specific metadata fields.
+	// USK-1452: the raw grpc-timeout / grpc-accept-encoding values ride on
+	// the Start next to the parsed fields, from the same (first)
+	// occurrence, so the recording can show the wire value.
 	encoding := strings.TrimSpace(headerGet(msg.Headers, "grpc-encoding"))
-	acceptEnc := splitCSV(headerGet(msg.Headers, "grpc-accept-encoding"))
-	timeout := parseGRPCTimeout(headerGet(msg.Headers, "grpc-timeout"))
+	rawAcceptEnc := headerGet(msg.Headers, "grpc-accept-encoding")
+	acceptEnc := splitCSV(rawAcceptEnc)
+	rawTimeout := headerGet(msg.Headers, "grpc-timeout")
+	timeout := parseGRPCTimeout(rawTimeout)
 
 	// Service/Method derivation. On the request side (Direction=Send for
 	// RoleServer Next, Direction=Send for assembled outbound) the path is
@@ -402,6 +407,9 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 		ContentType:    contentType,
 		Encoding:       encoding,
 		AcceptEncoding: acceptEnc,
+
+		RawTimeout:        rawTimeout,
+		RawAcceptEncoding: rawAcceptEnc,
 	}
 	applyRequestOverlay(start, msg, dir)
 	carryTruncatedBody(start, msg)
@@ -1842,13 +1850,9 @@ func reconcileBodyFraming(headers []envelope.KeyValue, bodyLen int) []envelope.K
 
 // formatGRPCTimeout returns a grpc-timeout-formatted string. The simplest
 // safe choice is milliseconds with the 'm' unit for any positive duration.
+// The shared envelope formatter is also what RecordStep renders an edited
+// gRPC-Web Timeout with, so the recording matches what this Layer sends
+// (USK-1452).
 func formatGRPCTimeout(d time.Duration) string {
-	if d <= 0 {
-		return ""
-	}
-	ms := d.Milliseconds()
-	if ms <= 0 {
-		ms = 1
-	}
-	return strconv.FormatInt(ms, 10) + "m"
+	return envelope.FormatGRPCTimeoutMillis(d)
 }
