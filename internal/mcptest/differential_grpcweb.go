@@ -441,23 +441,37 @@ func isGRPCWebContentType(ct string) (grpcWeb, text bool) {
 }
 
 // decodeGRPCWebBody returns the binary frame stream of a wire body. A
-// -text body is decoded one 4-character base64 quantum at a time
-// (padding included, pad bits must be zero), so both one canonical
-// base64 string and a concatenation of separately padded base64 pieces
-// decode; other shapes (unpadded, line breaks) are rejected.
+// -text body is decoded leniently, the way gRPC-Web peers accept it
+// (USK-1450): CR / LF are dropped, then the text is decoded one
+// 4-character base64 quantum at a time (padding included, non-zero pad
+// bits accepted), so one base64 string and a concatenation of separately
+// padded base64 pieces both decode. A final 2- or 3-character quantum
+// without padding is accepted too. Anything else — characters outside
+// the alphabet, misplaced padding, one dangling character — is rejected.
 func decodeGRPCWebBody(body []byte, text bool) ([]byte, error) {
 	if !text {
 		return body, nil
 	}
-	if len(body)%4 != 0 {
-		return nil, fmt.Errorf("base64 body length %d is not a multiple of 4", len(body))
+	clean := make([]byte, 0, len(body))
+	for _, b := range body {
+		if b != '\r' && b != '\n' {
+			clean = append(clean, b)
+		}
 	}
-	out := make([]byte, 0, len(body)/4*3)
+	out := make([]byte, 0, len(clean)/4*3+2)
 	var q [3]byte
-	for off := 0; off < len(body); off += 4 {
-		n, err := base64.StdEncoding.Strict().Decode(q[:], body[off:off+4])
+	for off := 0; off < len(clean); off += 4 {
+		quantum := clean[off:min(off+4, len(clean))]
+		enc := base64.StdEncoding
+		if len(quantum) < 4 {
+			if len(quantum) == 1 {
+				return nil, fmt.Errorf("base64 body ends in one dangling character %q", quantum)
+			}
+			enc = base64.RawStdEncoding
+		}
+		n, err := enc.Decode(q[:], quantum)
 		if err != nil {
-			return nil, fmt.Errorf("base64 quantum at offset %d (%q): %w", off, body[off:off+4], err)
+			return nil, fmt.Errorf("base64 quantum at offset %d (%q, CR/LF dropped): %w", off, quantum, err)
 		}
 		out = append(out, q[:n]...)
 	}

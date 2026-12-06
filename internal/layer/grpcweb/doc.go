@@ -28,6 +28,17 @@
 // For base64 wire, Envelope.Raw is kept in its base64-encoded form (issue
 // USK-641 spec: "base64 の場合は base64 encoded のまま、binary はそのまま").
 //
+// The observed -text body itself rides the shared Opaque (USK-1450): the
+// opposite-side Send writes it byte for byte — unpadded, CR/LF-wrapped or
+// with non-zero pad bits, Content-Length unchanged — whenever the frames it
+// would send decode to exactly the observed frames. Any edit that changes a
+// frame's bytes, or a dropped / added frame, re-encodes the whole body once
+// as standard padded base64 with no line breaks; envelopes without the
+// Opaque (resend, fuzz, synthesized responses) always get that standard
+// form. A non-canonical base64 shape written into a Data/End Raw by a plugin
+// is not kept: sendDataLocked decodes it to binary frames first (deferred;
+// see the re-open trigger in RFC-001 §3.2.3). See RFC-001 §3.2.3.
+//
 // # Send-side flush convention (D6)
 //
 // On the Send-side request path the caller must push a
