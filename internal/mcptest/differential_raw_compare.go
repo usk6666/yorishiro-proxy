@@ -63,6 +63,14 @@ type differentialRawChunk struct {
 	// the export carried no row with this chunk's ID.
 	Raw    []byte
 	HasRaw bool
+	// Method / URL / StatusCode / Headers are the row's structured head
+	// fields (Flow.Method / URL / StatusCode / Headers), empty when the
+	// row has none. The gRPC-Web oracle reads them from the Start rows;
+	// the other oracles ignore them.
+	Method     string
+	URL        string
+	StatusCode int
+	Headers    map[string][]string
 }
 
 // compareDifferentialRaw returns every violated invariant of a raw TCP
@@ -170,13 +178,17 @@ func concatDifferentialRawChunks(chunks []differentialRawChunk) []byte {
 
 // differentialRawRow is one query(messages) row as returned on the wire.
 type differentialRawRow struct {
-	ID           string            `json:"id"`
-	Sequence     int               `json:"sequence"`
-	Direction    string            `json:"direction"`
-	WireLevel    string            `json:"wire_level"`
-	Body         string            `json:"body"`
-	BodyEncoding string            `json:"body_encoding"`
-	Metadata     map[string]string `json:"metadata"`
+	ID           string              `json:"id"`
+	Sequence     int                 `json:"sequence"`
+	Direction    string              `json:"direction"`
+	WireLevel    string              `json:"wire_level"`
+	Body         string              `json:"body"`
+	BodyEncoding string              `json:"body_encoding"`
+	Metadata     map[string]string   `json:"metadata"`
+	Method       string              `json:"method"`
+	URL          string              `json:"url"`
+	StatusCode   int                 `json:"status_code"`
+	Headers      map[string][]string `json:"headers"`
 }
 
 // differentialRawPage is one query(messages) page.
@@ -201,13 +213,17 @@ func collectDifferentialRawRows(fetch func(offset int) (differentialRawPage, err
 				return nil, fmt.Errorf("%s row sequence %d: %w", r.Direction, r.Sequence, err)
 			}
 			out = append(out, differentialRawChunk{
-				ID:        r.ID,
-				Sequence:  r.Sequence,
-				Direction: r.Direction,
-				WireLevel: r.WireLevel,
-				Variant:   r.Metadata["variant"],
-				Metadata:  r.Metadata,
-				Body:      body,
+				ID:         r.ID,
+				Sequence:   r.Sequence,
+				Direction:  r.Direction,
+				WireLevel:  r.WireLevel,
+				Variant:    r.Metadata["variant"],
+				Metadata:   r.Metadata,
+				Body:       body,
+				Method:     r.Method,
+				URL:        r.URL,
+				StatusCode: r.StatusCode,
+				Headers:    r.Headers,
 			})
 		}
 		switch {
