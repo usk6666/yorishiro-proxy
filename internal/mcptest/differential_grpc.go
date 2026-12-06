@@ -38,7 +38,8 @@ import (
 // by frame with no allowance.
 //
 // Out of scope: interleaved bidirectional streaming (the upstream answers
-// once the request stream ended), resets, buffered body mode.
+// once the request stream ended; see AssertDifferentialGRPCBidi), resets,
+// buffered body mode.
 
 // DifferentialGRPCSpec describes one gRPC call for AssertDifferentialGRPC.
 type DifferentialGRPCSpec struct {
