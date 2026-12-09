@@ -3,6 +3,7 @@ package mcptest
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,9 @@ const h2ConnDeadline = 15 * time.Second
 type differentialH2Upstream struct {
 	ln       net.Listener
 	response H2Message
+	// roots trusts the upstream's self-signed leaf; the direct leg
+	// verifies the upstream against it.
+	roots *x509.CertPool
 
 	mu     sync.Mutex
 	hits   []H2Message
@@ -64,7 +68,14 @@ func startDifferentialH2Upstream(t *testing.T, response H2Message) *differential
 	if err != nil {
 		t.Fatalf("mcptest: differential h2 upstream listen: %v", err)
 	}
-	u := &differentialH2Upstream{ln: ln, response: response, notify: make(chan struct{}, 1)}
+	leafCert, err := x509.ParseCertificate(leaf.Certificate[0])
+	if err != nil {
+		_ = ln.Close()
+		t.Fatalf("mcptest: differential h2 upstream cert parse: %v", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leafCert)
+	u := &differentialH2Upstream{ln: ln, response: response, roots: roots, notify: make(chan struct{}, 1)}
 	t.Cleanup(u.close)
 	u.wg.Add(1)
 	go u.acceptLoop()

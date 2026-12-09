@@ -1,6 +1,7 @@
 package mcptest
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"testing"
@@ -18,6 +19,20 @@ func (h *Harness) differentialFlowIDs(t *testing.T) map[string]bool {
 		ids[f.ID] = true
 	}
 	return ids
+}
+
+// differentialProxyCAPool returns a pool holding the proxy's CA
+// certificate (query resource=ca_cert), so an oracle client can verify the
+// MITM leaf the proxy presents instead of skipping verification.
+func (h *Harness) differentialProxyCAPool(t *testing.T) *x509.CertPool {
+	t.Helper()
+	res := h.MustOK(t, "query", map[string]any{"resource": "ca_cert"})
+	pemStr, _ := res.Decoded["pem"].(string)
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(pemStr)) {
+		t.Fatalf("mcptest: query(ca_cert) returned no usable PEM (text=%q)", res.Text)
+	}
+	return pool
 }
 
 type differentialFlowRow struct {

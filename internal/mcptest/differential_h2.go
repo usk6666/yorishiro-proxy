@@ -1,6 +1,7 @@
 package mcptest
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -98,13 +99,13 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 	// The legs run one after another, so the upstream's n-th hit belongs
 	// to leg n: 1 direct, 2 proxy.
 	var err error
-	if res.ClientViaDirect, err = differentialH2Leg("", up.addr(), res.Request); err != nil {
+	if res.ClientViaDirect, err = differentialH2Leg(up.roots, "", up.addr(), res.Request); err != nil {
 		t.Fatalf("mcptest: direct leg: %v", err)
 	}
 	res.UpstreamViaDirect = differentialH2WaitHit(t, up, 1)
 
 	seen := h.differentialFlowIDs(t)
-	if res.ClientViaProxy, err = differentialH2Leg(proxyAddr, up.addr(), res.Request); err != nil {
+	if res.ClientViaProxy, err = differentialH2Leg(h.differentialProxyCAPool(t), proxyAddr, up.addr(), res.Request); err != nil {
 		t.Fatalf("mcptest: proxy leg: %v", err)
 	}
 	res.UpstreamViaProxy = differentialH2WaitHit(t, up, 2)
@@ -146,10 +147,10 @@ func (h *Harness) DifferentialH2Legs(t *testing.T, proxyAddr string, spec Differ
 		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
 	}
 	var err error
-	if direct, err = differentialH2Leg("", up.addr(), req); err != nil {
+	if direct, err = differentialH2Leg(up.roots, "", up.addr(), req); err != nil {
 		t.Fatalf("mcptest: direct leg: %v", err)
 	}
-	if viaProxy, err = differentialH2Leg(proxyAddr, up.addr(), req); err != nil {
+	if viaProxy, err = differentialH2Leg(h.differentialProxyCAPool(t), proxyAddr, up.addr(), req); err != nil {
 		t.Fatalf("mcptest: proxy leg: %v", err)
 	}
 	return direct, viaProxy
@@ -164,8 +165,8 @@ func wantH2FlowState(resp H2Message) string {
 	return "complete"
 }
 
-func differentialH2Leg(proxyAddr, target string, req H2Message) (H2Message, error) {
-	conn, err := differentialH2Dial(proxyAddr, target)
+func differentialH2Leg(roots *x509.CertPool, proxyAddr, target string, req H2Message) (H2Message, error) {
+	conn, err := differentialH2Dial(roots, proxyAddr, target)
 	if err != nil {
 		return H2Message{}, err
 	}

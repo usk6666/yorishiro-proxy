@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -211,8 +212,11 @@ func decodeH2Block(block []byte) ([]H2Field, error) {
 
 // differentialH2Dial opens a TLS connection with ALPN h2 to target:
 // directly when proxyAddr is empty, otherwise through a CONNECT tunnel on
-// proxyAddr (the proxy then terminates TLS with its MITM leaf).
-func differentialH2Dial(proxyAddr, target string) (net.Conn, error) {
+// proxyAddr (the proxy then terminates TLS with its MITM leaf). The
+// server certificate is verified against roots: the upstream's
+// self-signed leaf for the direct leg (differentialH2Upstream.roots), the
+// proxy's CA for the proxy leg (Harness.differentialProxyCAPool).
+func differentialH2Dial(roots *x509.CertPool, proxyAddr, target string) (net.Conn, error) {
 	dialAddr := target
 	if proxyAddr != "" {
 		dialAddr = proxyAddr
@@ -230,9 +234,10 @@ func differentialH2Dial(proxyAddr, target string) (net.Conn, error) {
 	}
 	host, _, _ := net.SplitHostPort(target)
 	conn := tls.Client(raw, &tls.Config{
-		ServerName:         host,
-		NextProtos:         []string{"h2"},
-		InsecureSkipVerify: true, //nolint:gosec // test client: self-signed upstream / proxy MITM leaf
+		ServerName: host,
+		RootCAs:    roots,
+		NextProtos: []string{"h2"},
+		MinVersion: tls.VersionTLS12,
 	})
 	if err := conn.Handshake(); err != nil {
 		_ = raw.Close()

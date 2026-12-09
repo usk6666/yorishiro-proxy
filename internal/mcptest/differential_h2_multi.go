@@ -2,6 +2,7 @@ package mcptest
 
 import (
 	"bytes"
+	"crypto/x509"
 	"fmt"
 	"testing"
 
@@ -72,7 +73,7 @@ func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec
 
 	// The legs run one after another: hits 1..n are the direct leg's
 	// streams, n+1..2n the proxy leg's.
-	direct := openH2MultiClient(t, "", up.addr())
+	direct := openH2MultiClient(t, up.roots, "", up.addr())
 	for i := range res.Streams {
 		r := &res.Streams[i]
 		var err error
@@ -83,7 +84,7 @@ func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec
 	}
 	_ = direct.conn.Close()
 
-	via := openH2MultiClient(t, proxyAddr, up.addr())
+	via := openH2MultiClient(t, h.differentialProxyCAPool(t), proxyAddr, up.addr())
 	sendDec, recvDec := hpack.NewDecoder(4096, nil), hpack.NewDecoder(4096, nil)
 	brokenAt := 0
 	for i := range res.Streams {
@@ -174,9 +175,9 @@ func h2HeadNeedsTable(dir string, raw []byte, msgs []differentialMessage) bool {
 
 // openH2MultiClient dials (see differentialH2Dial) and opens an h2Client;
 // t.Cleanup closes the connection.
-func openH2MultiClient(t *testing.T, proxyAddr, target string) *h2Client {
+func openH2MultiClient(t *testing.T, roots *x509.CertPool, proxyAddr, target string) *h2Client {
 	t.Helper()
-	conn, err := differentialH2Dial(proxyAddr, target)
+	conn, err := differentialH2Dial(roots, proxyAddr, target)
 	if err != nil {
 		t.Fatalf("mcptest: %v", err)
 	}
