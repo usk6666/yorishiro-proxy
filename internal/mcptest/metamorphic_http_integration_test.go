@@ -26,7 +26,7 @@ const (
 	// recorded raw_request. The skip is unconditional so a regression
 	// cannot hide behind it once the gap is closed: the fix deletes the
 	// t.Skip line and the assertion after it takes effect.
-	metamorphicNoResendRaw = "not yet implemented: the send row of a stream created by resend_http or fuzz_http " +
+	metamorphicNoResendRaw = "not yet implemented: USK-1454: the send row of a stream created by resend_http or fuzz_http " +
 		"(internal/mcp/resend_http.go, internal/mcp/fuzz_http.go) records no wire bytes, so query(resource: flow) " +
 		"returns an empty raw_request: RecordStep records the synthetic request envelope before the HTTP/1.x Layer " +
 		"encodes it, and the encoded bytes are never written back to the recorded send row"
