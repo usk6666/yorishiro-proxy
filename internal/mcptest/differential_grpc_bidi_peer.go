@@ -2,6 +2,7 @@ package mcptest
 
 import (
 	"bytes"
+	"crypto/x509"
 	"fmt"
 	"testing"
 	"time"
@@ -133,9 +134,9 @@ func (c *h2Client) playScript(s grpcBidiScript, stepTimeout time.Duration) (H2Me
 // proxyAddr is set, and returns what the client decoded and the
 // upstream's n-th hit. The connection stays open until the upstream saw
 // the whole request, so the call ends on END_STREAM, not on a close.
-func (s grpcBidiScript) leg(t *testing.T, name, proxyAddr string, up *differentialH2Upstream, n int) (client, upstream H2Message) {
+func (s grpcBidiScript) leg(t *testing.T, name string, roots *x509.CertPool, proxyAddr string, up *differentialH2Upstream, n int) (client, upstream H2Message) {
 	t.Helper()
-	conn, err := differentialH2Dial(proxyAddr, up.addr())
+	conn, err := differentialH2Dial(roots, proxyAddr, up.addr())
 	if err != nil {
 		t.Fatalf("mcptest: %s: %v", name, err)
 	}

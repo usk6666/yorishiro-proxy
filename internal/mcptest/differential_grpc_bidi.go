@@ -74,9 +74,9 @@ func (h *Harness) AssertDifferentialGRPCBidi(t *testing.T, proxyAddr string, spe
 
 	// The legs run one after another, so the upstream's n-th hit belongs
 	// to leg n: 1 direct, 2 proxy.
-	res.ClientViaDirect, res.UpstreamViaDirect = s.leg(t, "direct leg", "", up, 1)
+	res.ClientViaDirect, res.UpstreamViaDirect = s.leg(t, "direct leg", up.roots, "", up, 1)
 	seen := h.differentialFlowIDs(t)
-	res.ClientViaProxy, res.UpstreamViaProxy = s.leg(t, "proxy leg", proxyAddr, up, 2)
+	res.ClientViaProxy, res.UpstreamViaProxy = s.leg(t, "proxy leg", h.differentialProxyCAPool(t), proxyAddr, up, 2)
 	res.FlowID = h.waitDifferentialFlowState(t, seen, "complete")
 
 	rb, ms := compareDifferentialGRPC(differentialGRPCObservation{

@@ -148,13 +148,13 @@ func (h *Harness) AssertDifferentialGRPC(t *testing.T, proxyAddr string, spec Di
 	// The legs run one after another, so the upstream's n-th hit belongs
 	// to leg n: 1 direct, 2 proxy.
 	var err error
-	if res.ClientViaDirect, err = differentialH2Leg("", up.addr(), res.Request); err != nil {
+	if res.ClientViaDirect, err = differentialH2Leg(up.roots, "", up.addr(), res.Request); err != nil {
 		t.Fatalf("mcptest: direct leg: %v", err)
 	}
 	res.UpstreamViaDirect = differentialH2WaitHit(t, up, 1)
 
 	seen := h.differentialFlowIDs(t)
-	if res.ClientViaProxy, err = differentialH2Leg(proxyAddr, up.addr(), res.Request); err != nil {
+	if res.ClientViaProxy, err = differentialH2Leg(h.differentialProxyCAPool(t), proxyAddr, up.addr(), res.Request); err != nil {
 		t.Fatalf("mcptest: proxy leg: %v", err)
 	}
 	res.UpstreamViaProxy = differentialH2WaitHit(t, up, 2)
