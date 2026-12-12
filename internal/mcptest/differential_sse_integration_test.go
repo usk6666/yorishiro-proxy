@@ -116,11 +116,29 @@ func diffSSECorpus() []diffSSECase {
 		},
 		{
 			name: "LF CR blank line", body: "data: a\n\rdata: b\n\n",
-			skip: "not yet implemented: USK-1442",
 		},
 		{
 			name: "CRLF CR blank line", body: "data: a\r\n\rdata: b\n\n",
-			skip: "not yet implemented: USK-1442",
+		},
+		{
+			name: "LF CR blank line every byte its own write", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+			body: "data: a\n\rdata: b\n\n",
+		},
+		{
+			// Chunks cut between "\n" and the CR blank line, then
+			// between the CR and the next line.
+			name: "LF CR blank line split around the CR", maxWrite: 8, chunkSizes: []int{8, 1},
+			body: "data: a\n\rdata: b\n\n",
+		},
+		{
+			name: "CRLF CR blank line every byte its own write", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+			body: "data: a\r\n\rdata: b\n\n",
+		},
+		{
+			// Chunks cut inside the CRLF, between the CRLF and the CR
+			// blank line, then between the CR and the next line.
+			name: "CRLF CR blank line split around the CR", maxWrite: 9, chunkSizes: []int{8, 1, 1},
+			body: "data: a\r\n\rdata: b\n\n",
 		},
 		{
 			// WHATWG ignores a retry value that is not ASCII digits, per
