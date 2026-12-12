@@ -9,9 +9,9 @@ import (
 
 // TestChannel_StartRawControlHeaders (USK-1452): the Start carries the
 // grpc-timeout / grpc-accept-encoding values exactly as observed on the
-// wire, taken from the same occurrence the Layer parses (the first one,
-// headerGet), so the recording can show them even when the value does not
-// parse. refillFromHTTPMessage serves both HTTP/1.x and HTTP/2, so one
+// wire, taken from the same occurrence the Layer parses (the last one,
+// like the native gRPC Layer — USK-1463), so the recording can show them
+// even when the value does not parse. refillFromHTTPMessage serves both HTTP/1.x and HTTP/2, so one
 // HTTPMessage-driven test covers both transports.
 func TestChannel_StartRawControlHeaders(t *testing.T) {
 	frame := EncodeFrame(false, false, []byte("ping"))
@@ -57,7 +57,9 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 			wantTimeoutPresent: true,
 		},
 		{
-			name:    "request_duplicates_first_wins_like_parse",
+			// USK-1463: duplicated grpc-* control headers resolve to the
+			// LAST occurrence, as on the native gRPC path (was first).
+			name:    "request_duplicates_last_wins_like_parse",
 			request: true,
 			headers: []envelope.KeyValue{
 				{Name: "grpc-timeout", Value: "5S"},
@@ -67,9 +69,9 @@ func TestChannel_StartRawControlHeaders(t *testing.T) {
 				{Name: "grpc-accept-encoding", Value: "gzip,identity"},
 			},
 			body:        frame,
-			wantTimeout: "5S",
-			wantParsed:  5 * time.Second,
-			wantAccept:  "deflate",
+			wantTimeout: "7S",
+			wantParsed:  7 * time.Second,
+			wantAccept:  "gzip,identity",
 
 			wantTimeoutPresent: true,
 			wantAcceptPresent:  true,

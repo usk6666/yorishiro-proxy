@@ -3016,6 +3016,17 @@ func TestExtractAnomaliesFromFlows(t *testing.T) {
 			},
 		},
 		{
+			// USK-1463: duplicated gRPC control header on a Start.
+			name: "gRPC duplicate control header anomaly",
+			flows: []*flow.Flow{
+				{Direction: "send", Metadata: map[string]string{
+					"grpc_anomaly_duplicate_control_header": `grpc-timeout=["5S","7S"]`,
+				}},
+			},
+			wantTypes:  []string{"GRPCDuplicateControlHeader"},
+			wantDetail: map[string]string{"GRPCDuplicateControlHeader": `grpc-timeout=["5S","7S"]`},
+		},
+		{
 			name: "unknown anomaly key surfaces verbatim",
 			flows: []*flow.Flow{
 				{Direction: "send", Metadata: map[string]string{

@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,114 @@ const (
 // grpc-status for it. The native twin of the gRPC-Web
 // AnomalyMissingGRPCWebTrailer.
 const AnomalyGRPCMissingStatus AnomalyType = "GRPCMissingStatus"
+
+// AnomalyGRPCDuplicateControlHeader marks a GRPCStartMessage whose header
+// block carried one of the control headers the gRPC / gRPC-Web Layers
+// parse into Start fields (content-type, grpc-encoding,
+// grpc-accept-encoding, grpc-timeout) more than once. Both Layers pick
+// the same occurrence (content-type: first; the grpc-* headers: last) and
+// forward every entry verbatim; the anomaly keeps the values the parsed
+// fields do not show. Detail is built by GRPCDuplicateControlHeaders.
+const AnomalyGRPCDuplicateControlHeader AnomalyType = "GRPCDuplicateControlHeader"
+
+// GRPCDuplicateControlHeaders reports whether headers carry any gRPC
+// control header (content-type, grpc-encoding, grpc-accept-encoding,
+// grpc-timeout; names compared case-insensitively) more than once, and if
+// so returns the single AnomalyGRPCDuplicateControlHeader to attach to the
+// Start. Duplicates are flagged even when their values are equal. Other
+// headers, including duplicated ordinary metadata, are ignored.
+//
+// Detail lists each duplicated header by lowercased name in first-seen
+// wire order, with every observed value quoted by strconv.Quote (values
+// are attacker-controlled), separated by "; ":
+//
+//	grpc-timeout=["5S","7S"]; grpc-encoding=["identity","gzip"]
+//
+// The Detail is capped at grpcDuplicateDetailMax bytes: entries that would
+// cross the cap are dropped whole (a value is never cut mid-quote) and the
+// Detail ends with " ...(truncated)".
+//
+// Both the gRPC and gRPC-Web Layers call it on the same header list, so
+// the same wire yields a byte-identical Detail on either path.
+func GRPCDuplicateControlHeaders(headers []KeyValue) (Anomaly, bool) {
+	var (
+		order  []string
+		values map[string][]string
+	)
+	for _, kv := range headers {
+		name := strings.ToLower(kv.Name)
+		switch name {
+		case "content-type", "grpc-encoding", "grpc-accept-encoding", "grpc-timeout":
+		default:
+			continue
+		}
+		if values == nil {
+			values = make(map[string][]string, 4)
+		}
+		if _, seen := values[name]; !seen {
+			order = append(order, name)
+		}
+		values[name] = append(values[name], kv.Value)
+	}
+	var b strings.Builder
+	for _, name := range order {
+		vs := values[name]
+		if len(vs) < 2 {
+			continue
+		}
+		if !appendDuplicateDetailEntry(&b, name, vs) {
+			b.WriteString(grpcDuplicateDetailTruncated)
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return Anomaly{}, false
+	}
+	return Anomaly{Type: AnomalyGRPCDuplicateControlHeader, Detail: b.String()}, true
+}
+
+// appendDuplicateDetailEntry writes one `name=["v1","v2",...]` entry (with
+// its "; " separator) to b. A piece that would push b past
+// grpcDuplicateDetailMax is dropped whole and the function reports false,
+// so the caller stops and marks the Detail truncated.
+func appendDuplicateDetailEntry(b *strings.Builder, name string, vs []string) bool {
+	put := func(s string) bool {
+		if b.Len()+len(s) > grpcDuplicateDetailMax {
+			return false
+		}
+		b.WriteString(s)
+		return true
+	}
+	sep := ""
+	if b.Len() > 0 {
+		sep = "; "
+	}
+	if !put(sep + name + "=[") {
+		return false
+	}
+	for i, v := range vs {
+		q := strconv.Quote(v)
+		if i > 0 {
+			q = "," + q
+		}
+		if !put(q) {
+			return false
+		}
+	}
+	return put("]")
+}
+
+// grpcDuplicateDetailMax bounds the AnomalyGRPCDuplicateControlHeader
+// Detail (before the truncation marker). The values are attacker-supplied
+// and strconv.Quote can quadruple non-printable bytes, so an h2 header list
+// at the hpack cap could otherwise yield a multi-megabyte Detail on one
+// Start. The full values stay on the wire bytes (Envelope.Raw).
+const grpcDuplicateDetailMax = 4096
+
+// grpcDuplicateDetailTruncated is appended to a Detail cut at
+// grpcDuplicateDetailMax, so the recording is visibly — not silently —
+// incomplete.
+const grpcDuplicateDetailTruncated = " ...(truncated)"
 
 // GRPCStartMessage carries the gRPC metadata (HEADERS frame) that opens
 // one direction of a gRPC RPC. See RFC-001 section 3.2.3.
@@ -149,24 +258,31 @@ type GRPCStartMessage struct {
 	// USK-1251).
 	Metadata []KeyValue
 
-	// Timeout is the parsed grpc-timeout value. Zero when unset.
+	// Timeout is the parsed grpc-timeout value. Zero when unset. When the
+	// header was duplicated, both Layers parse the LAST occurrence and
+	// flag the duplicate with AnomalyGRPCDuplicateControlHeader (USK-1463).
 	Timeout time.Duration
 
 	// ContentType is the application/grpc[+proto|+json|...] content-type.
+	// When duplicated, both Layers keep the FIRST occurrence — the value
+	// the connector dispatch routed on (USK-1463).
 	ContentType string
 
 	// Encoding is the parsed grpc-encoding value (identity, gzip, deflate,
-	// ...).
+	// ...). When duplicated, the LAST occurrence, which also selects the
+	// decompression codec (USK-1463).
 	Encoding string
 
-	// AcceptEncoding is the parsed grpc-accept-encoding list.
+	// AcceptEncoding is the parsed grpc-accept-encoding list, from the
+	// LAST occurrence when duplicated (not merged across entries; the
+	// anomaly Detail keeps every value — USK-1463).
 	AcceptEncoding []string
 
 	// RawTimeout is the grpc-timeout header value exactly as observed on
 	// the wire (e.g. "1000m", or an unparseable "soon" for which Timeout
 	// stays zero). It is a read-only L7 overlay filled by the gRPC and
-	// gRPC-Web Layers from the same occurrence they parse into Timeout, so
-	// the two always agree; empty when the header was absent (or for
+	// gRPC-Web Layers from the same occurrence they parse into Timeout (the
+	// last one, USK-1463), so the two always agree; empty when the header was absent (or for
 	// synthetic producers). RecordStep records it as the grpc_timeout
 	// Flow metadata key. A plugin that changes Timeout clears it, and the
 	// recording then renders Timeout instead. USK-1452.
@@ -174,7 +290,8 @@ type GRPCStartMessage struct {
 
 	// RawAcceptEncoding is the grpc-accept-encoding header value exactly
 	// as observed on the wire (e.g. "gzip, identity"), the source of
-	// AcceptEncoding. Same overlay rules as RawTimeout; recorded as the
+	// AcceptEncoding (the last occurrence, never a joined value). Same
+	// overlay rules as RawTimeout; recorded as the
 	// grpc_accept_encoding Flow metadata key. USK-1452.
 	RawAcceptEncoding string
 
@@ -192,6 +309,9 @@ type GRPCStartMessage struct {
 	// Wire-format failures (malformed base64, malformed LPM framing,
 	// malformed trailer text) populate this slice so an analyst sees the
 	// bad bytes (preserved on Envelope.Raw) alongside a structured tag.
+	// Both the gRPC and gRPC-Web Layers also add at most one
+	// AnomalyGRPCDuplicateControlHeader for a duplicated control header
+	// (USK-1463).
 	// Stream-terminating problems (oversize LPM cap, gzip-bomb cap)
 	// surface as *layer.StreamError instead and never reach this slice.
 	Anomalies []Anomaly

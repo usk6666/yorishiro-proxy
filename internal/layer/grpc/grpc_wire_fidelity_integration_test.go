@@ -516,3 +516,35 @@ func TestGRPCFidelity_DroppedEndAfterHeldStartResetsClient(t *testing.T) {
 		t.Errorf("client frames = %v, want exactly one RST_STREAM (the held HEADERS is discarded)", frames)
 	}
 }
+
+// TestGRPCFidelity_DuplicateGRPCTimeout (USK-1463): a request carrying
+// grpc-timeout twice reaches the origin with both entries verbatim, and is
+// recorded with the LAST value (as the gRPC-Web path records it) plus one
+// grpc_anomaly_duplicate_control_header entry whose Detail matches the
+// gRPC-Web path byte for byte.
+func TestGRPCFidelity_DuplicateGRPCTimeout(t *testing.T) {
+	proxyAddr, store, origin := startFidelityHarness(t)
+
+	want := []hpack.HeaderField{
+		hf("content-type", "application/grpc"),
+		hf("grpc-timeout", "5S"),
+		hf("grpc-timeout", "7S"),
+		hf("te", "trailers"),
+	}
+	rawGRPCCall(t, proxyAddr, origin.addr(), "/fid.Svc/Echo", want)
+	if got := regularFields(origin.waitRequest(t, 5*time.Second)); !slices.Equal(got, want) {
+		t.Errorf("origin request headers:\n got  %v\n want %v", got, want)
+	}
+
+	st := firstGRPCStream(t, store, 5*time.Second)
+	starts := waitForGRPCFlows(t, store, st.ID, "start", "send", 1, 5*time.Second)
+	md := starts[0].Metadata
+	if got := md["grpc_timeout"]; got != "7S" {
+		t.Errorf("recorded grpc_timeout = %q, want 7S (last occurrence)", got)
+	}
+	const wantDetail = `grpc-timeout=["5S","7S"]`
+	if got, ok := md["grpc_anomaly_duplicate_control_header"]; !ok || got != wantDetail {
+		t.Errorf("recorded grpc_anomaly_duplicate_control_header = %q (present=%v), want %q; metadata=%v",
+			got, ok, wantDetail, md)
+	}
+}
