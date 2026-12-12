@@ -115,7 +115,9 @@
 //     starting with ':'), content-type, grpc-encoding,
 //     grpc-accept-encoding, and grpc-timeout — those values surface on
 //     dedicated GRPCStartMessage fields. Order and case of remaining
-//     metadata are preserved.
+//     metadata are preserved. The raw grpc-timeout / grpc-accept-encoding
+//     values of the parsed (last) occurrence are also kept on RawTimeout /
+//     RawAcceptEncoding, so the recording shows them verbatim (USK-1452).
 //   - GRPCEndMessage.Trailers excludes grpc-status, grpc-message, and
 //     grpc-status-details-bin. Order and case are preserved.
 //   - The stripped control entries' observed names, raw values and
@@ -141,6 +143,22 @@
 //     grpc-timeout, "te: trailers" on requests, then Metadata.
 //   - A Receive Start's :status is GRPCStartMessage.HTTPStatus, the
 //     upstream's observed status (USK-1251); 200 when it is zero.
+//   - An End absorbed from a trailer block (HEADERS → DATA → trailers, in
+//     either direction — a client's request trailers are a Send End)
+//     carries the observed block on its Opaque (USK-1447). Untouched, it
+//     is relayed verbatim: names, values, order and duplicates, values the
+//     Layer could not parse (non-numeric grpc-status, undecodable
+//     grpc-status-details-bin, non-canonical grpc-message escapes), and no
+//     grpc-status fabricated when none was observed. A Status / Message /
+//     StatusDetails edit (detected against a snapshot of the emitted End)
+//     rewrites only that field's entries in place, like the trailers-only
+//     path. An End Trailers edit (no Step produces one today) rebuilds the
+//     block from the End. An End without the Opaque (Clone()d, synthetic)
+//     is rebuilt: grpc-status first, then grpc-message, then
+//     grpc-status-details-bin, then Trailers.
+//   - grpc-status-details-bin is decoded into StatusDetails from standard
+//     or URL-alphabet base64, padded or not; values the Layer writes
+//     itself use unpadded standard base64, as grpc-go does.
 //   - GRPCDataMessage envelopes prefer Envelope.Raw verbatim when
 //     non-empty (5-byte LPM prefix + payload). Otherwise the wrapper
 //     re-encodes Payload using Compressed + the negotiated grpc-encoding

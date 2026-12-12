@@ -249,8 +249,14 @@ type opaqueHTTP1 struct {
 	forwardOriginForm bool
 	forwardTarget     bool
 	forwardRewrite    bool
-	origStatus        int
-	origStatusReason  string
+	// USK-1430: replayReframed is set on a replay request
+	// (BuildReplaySendEnvelope) whose recorded raw body is incomplete:
+	// origBody is the recorded decoded body, so an unchanged body is sent
+	// with Content-Length (Transfer-Encoding dropped) instead of the
+	// recorded framing.
+	replayReframed   bool
+	origStatus       int
+	origStatusReason string
 }
 
 // snapshotRequestLine records the request-line fields msg was built from.
@@ -378,6 +384,16 @@ func syntheticRequestTarget(msg *envelope.HTTPMessage) string {
 		requestURI = "/"
 	}
 	return requestURI
+}
+
+// syntheticRequestProto is the HTTP-version a synthetic send of msg
+// writes: HTTP/1.0 when msg.HTTPVersion is http/1.0, HTTP/1.1 otherwise
+// (USK-1430: a resend of an HTTP/1.0 recording keeps its version).
+func syntheticRequestProto(msg *envelope.HTTPMessage) string {
+	if msg.HTTPVersion == envelope.HTTPVersion10 {
+		return "HTTP/1.0"
+	}
+	return "HTTP/1.1"
 }
 
 // SyntheticAbsoluteFormAuthority returns the URI authority (verbatim,
@@ -1841,6 +1857,9 @@ func opaqueRequestHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, 
 	d := classifyOpaqueSend(rawReq.Headers, rawReq.RawBody, rawReq.RawBodyBuffer != nil, rawReq.RawBodyTruncated,
 		!kvEqual(msg.Headers, opaque.origKV), isBodyChanged(msg, opaque))
 	d.lineChanged = lineChanged
+	if opaque.replayReframed && !d.bodyChanged {
+		d.rewriteTEToCL, d.useRawBody = true, false
+	}
 	if d.canZeroCopy(rawReq.WireHead) && !opaque.forwardRewrite {
 		d.zeroCopy = true
 		return rawReq.WireHead, d
@@ -2027,7 +2046,7 @@ func (c *channel) sendRequestSynthetic(msg *envelope.HTTPMessage) error {
 	var buf bytes.Buffer
 
 	requestURI := syntheticRequestTarget(msg)
-	if err := serializeRequestLine(&buf, msg.Method, requestURI, "HTTP/1.1"); err != nil {
+	if err := serializeRequestLine(&buf, msg.Method, requestURI, syntheticRequestProto(msg)); err != nil {
 		return fmt.Errorf("http1: send synthetic request line: %w", err)
 	}
 

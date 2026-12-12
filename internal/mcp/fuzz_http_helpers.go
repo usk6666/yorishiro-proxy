@@ -48,6 +48,7 @@ import (
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 	"github.com/usk6666/yorishiro-proxy/internal/flow"
+	"github.com/usk6666/yorishiro-proxy/internal/layer/http1"
 	"github.com/usk6666/yorishiro-proxy/internal/macro"
 	"github.com/usk6666/yorishiro-proxy/internal/pipeline"
 	"github.com/usk6666/yorishiro-proxy/internal/session"
@@ -236,7 +237,11 @@ func (s *Server) buildFuzzHTTPPlan(ctx context.Context, input *fuzzHTTPInput) (*
 	// USK-1274: likewise the absolute-form request-target authority is
 	// judged here only when no position and no §var§ rewrites the path.
 	hostHeaders := fuzzHTTPPlanHostHeaders(baseMsg.Headers, input.Positions, meta.HostInjected)
-	if err := s.checkResendHTTPScopeHostHeaders(baseMsg, addr, input.OverrideHost, hostHeaders, !fuzzHTTPPlanPathVaries(baseMsg, input.Positions)); err != nil {
+	absAuthority := ""
+	if !fuzzHTTPPlanPathVaries(baseMsg, input.Positions) {
+		absAuthority = http1.SyntheticAbsoluteFormAuthority(baseMsg)
+	}
+	if err := s.checkResendHTTPScopeHostHeaders(baseMsg, addr, input.OverrideHost, hostHeaders, absAuthority); err != nil {
 		return nil, err
 	}
 
@@ -1344,7 +1349,7 @@ func (s *Server) checkFuzzHTTPVariantScope(plan *fuzzHTTPPlan, variantMsg *envel
 	}
 	// USK-1274: the variant's path is written verbatim as the
 	// request-target; in absolute form its authority is a name leg.
-	return checkAbsoluteFormPathLeg(s.connector.targetScope, connScheme, variantMsg, variantMsg.Path, plan.dialAddr)
+	return checkAbsoluteFormPathLeg(s.connector.targetScope, connScheme, http1.SyntheticAbsoluteFormAuthority(variantMsg), variantMsg.Path, plan.dialAddr)
 }
 
 // runFuzzHTTPSingleExchange runs one variant's send/receive cycle and

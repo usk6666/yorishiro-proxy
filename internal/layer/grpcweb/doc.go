@@ -28,6 +28,25 @@
 // For base64 wire, Envelope.Raw is kept in its base64-encoded form (issue
 // USK-641 spec: "base64 の場合は base64 encoded のまま、binary はそのまま").
 //
+// The observed -text body itself rides the shared Opaque (USK-1450): the
+// opposite-side Send writes it byte for byte — unpadded, CR/LF-wrapped or
+// with non-zero pad bits, Content-Length unchanged — whenever the frames it
+// would send decode to exactly the observed frames. Any edit that changes a
+// frame's bytes, or a dropped / added frame, re-encodes the whole body once
+// as standard padded base64 with no line breaks; envelopes without the
+// Opaque (resend, fuzz, synthesized responses) always get that standard
+// form. A non-canonical base64 shape written into a Data/End Raw by a plugin
+// is not kept: sendDataLocked decodes it to binary frames first (deferred;
+// see the re-open trigger in RFC-001 §3.2.3). See RFC-001 §3.2.3.
+//
+// A -text body may also be a concatenation of separately padded base64
+// pieces — a peer that encodes each message on its own (USK-1451). '=' in
+// the middle of the body ends one piece; the pieces are decoded in order
+// into one binary stream (they need not follow frame boundaries), so each
+// message and the trailers are emitted as usual and the unedited body is
+// still forwarded verbatim. Only the standard alphabet and CR/LF are
+// accepted; anything else stays a malformed-base64 passthrough.
+//
 // # Send-side flush convention (D6)
 //
 // On the Send-side request path the caller must push a
@@ -134,7 +153,10 @@
 // ':' — defensive against H2-aggregator inputs), content-type,
 // grpc-encoding, grpc-accept-encoding, grpc-timeout. The stripped values
 // populate ContentType, Encoding, AcceptEncoding, Timeout respectively.
-// Order and casing of remaining Metadata entries are preserved.
+// Order and casing of remaining Metadata entries are preserved. The raw
+// grpc-timeout / grpc-accept-encoding values of the parsed (first)
+// occurrence are also kept on RawTimeout / RawAcceptEncoding, so the
+// recording shows them verbatim (USK-1452).
 //
 // The stripped entries' observed names, raw values and positions are
 // recorded on the per-RPC Opaque, and the opposite-side Send restores them

@@ -127,37 +127,22 @@ func TestScopeStore_EmptyIDRejected(t *testing.T) {
 }
 
 func TestScopeStore_OuterCap(t *testing.T) {
-	// Construct a store whose cap we can hit cheaply by overriding the
-	// underlying map directly in the test harness. Using the production
-	// cap would require allocating 100k entries.
+	// Filling the store through getOrCreate would allocate scopeStoreCap
+	// entries via the full insert path. Inject them straight into the map
+	// instead, so the cap-enforcement branch is exercised for any cap value.
 	s, buf := newTestScopeStore(t, "stream")
 
-	// Pre-populate to one below the cap so the next insert succeeds…
-	const localCap = scopeStoreCap
-	if localCap < 4 {
-		t.Skip("scopeStoreCap too small for this test")
+	s.mu.Lock()
+	for i := 0; i < scopeStoreCap; i++ {
+		s.scopes[scopeKey{connID: "conn-fill", id: idForCap(i)}] = newScopedState()
 	}
+	s.mu.Unlock()
 
-	// Use a cheaper proxy: drive the cap by fabricating entries directly
-	// via getOrCreate up to a small synthetic limit defined inline.
-	// Skipped if the production cap is enormous (the production run
-	// exercises this path through the Warn log path).
-	if scopeStoreCap > 1024 {
-		// Production cap is too high to fill in a unit test. Drop in a
-		// direct test of the cap-enforcement branch by injecting
-		// synthetic entries.
-		s.mu.Lock()
-		for i := 0; i < scopeStoreCap; i++ {
-			s.scopes[scopeKey{connID: "conn-fill", id: idForCap(i)}] = newScopedState()
-		}
-		s.mu.Unlock()
-		if v := s.getOrCreate("conn-fill", "overflow"); v != nil {
-			t.Fatalf("expected nil at cap, got %v", v)
-		}
-		if !strings.Contains(buf.String(), "scope store full") {
-			t.Fatalf("expected cap Warn log, got %q", buf.String())
-		}
-		return
+	if v := s.getOrCreate("conn-fill", "overflow"); v != nil {
+		t.Fatalf("expected nil at cap, got %v", v)
+	}
+	if !strings.Contains(buf.String(), "scope store full") {
+		t.Fatalf("expected cap Warn log, got %q", buf.String())
 	}
 }
 

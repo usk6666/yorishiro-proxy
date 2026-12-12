@@ -59,6 +59,11 @@ type ToolResult struct {
 	// when the tool did not return structured content. Tests should
 	// check both Text and Decoded depending on which the tool returns.
 	Decoded map[string]any
+
+	// Raw is the full CallToolResult as marshalled JSON (content,
+	// structuredContent, isError), for transcript recording. Nil on a
+	// transport error.
+	Raw json.RawMessage
 }
 
 // newClient builds a Streamable HTTP MCP client and runs the
@@ -132,6 +137,9 @@ func (c *Client) CallTool(t *testing.T, name string, args any) ToolResult {
 
 	out := ToolResult{
 		IsError: result.IsError,
+	}
+	if raw, jerr := json.Marshal(result); jerr == nil {
+		out.Raw = raw
 	}
 
 	// Concatenate text-content blocks. The gomcp result Content slice
