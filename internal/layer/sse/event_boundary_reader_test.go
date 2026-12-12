@@ -538,3 +538,45 @@ func TestEventBoundaryReader_CRBlankLineAcrossReads(t *testing.T) {
 		})
 	}
 }
+
+// countingReader counts the bytes it has handed to its caller.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// TestEventBoundaryReader_UnterminatedLineStopsAtCap pins that a line with
+// no terminator is cut at the per-event cap instead of being read whole: the
+// reader returns the same over-limit result as an over-limit terminated
+// event, and it stops pulling from the wire once the cap is passed rather
+// than buffering the whole unterminated line in memory.
+func TestEventBoundaryReader_UnterminatedLineStopsAtCap(t *testing.T) {
+	const capBytes = 32
+	wire := "data: " + strings.Repeat("a", 256*1024) // no line terminator at all
+	src := &countingReader{r: strings.NewReader(wire)}
+	r := NewEventBoundaryReader(src, capBytes)
+
+	got, err := r.Next()
+	if !errors.Is(err, ErrEventTooLarge) {
+		t.Fatalf("Next err = %v, want ErrEventTooLarge", err)
+	}
+	if string(got) != wire[:capBytes] {
+		t.Fatalf("partial = %q, want the first %d wire bytes %q", got, capBytes, wire[:capBytes])
+	}
+	// Only the bufio buffer's worth of bytes past the cap may have been
+	// pulled from the wire; reading the whole line means the cap did not
+	// bound memory.
+	if limit := capBytes + 1 + defaultBoundaryBufSize; src.n > limit {
+		t.Fatalf("reader consumed %d wire bytes for a cap of %d, want at most %d", src.n, capBytes, limit)
+	}
+	got2, err := r.Next()
+	if !errors.Is(err, io.EOF) || got2 != nil {
+		t.Fatalf("post-overflow Next = (%q, %v), want (nil, io.EOF)", got2, err)
+	}
+}
