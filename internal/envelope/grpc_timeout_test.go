@@ -20,8 +20,10 @@ var grpcTimeoutUnitDurations = map[byte]time.Duration{
 
 // checkGRPCTimeoutSpec asserts that s is a spec-valid grpc-timeout value
 // (1-8 ASCII digits followed by one unit) whose whole-unit part is not
-// below d. (The millisecond form of FormatGRPCTimeoutMillis truncates a
-// sub-ms remainder by design, so only whole units are compared.)
+// below d. Outside the millisecond unit the value must also cover d
+// itself, so a coarsening that truncates instead of rounding up fails.
+// (The millisecond form of FormatGRPCTimeoutMillis truncates a sub-ms
+// remainder by design, so for 'm' only whole units are compared.)
 func checkGRPCTimeoutSpec(t *testing.T, name string, d time.Duration, s string) {
 	t.Helper()
 	if len(s) < 2 {
@@ -41,6 +43,9 @@ func checkGRPCTimeoutSpec(t *testing.T, name string, d time.Duration, s string) 
 	}
 	if v < int64(d/ud) {
 		t.Errorf("%s(%d ns) = %q shortens the deadline", name, int64(d), s)
+	}
+	if unit != 'm' && v <= int64(math.MaxInt64/ud) && time.Duration(v)*ud < d {
+		t.Errorf("%s(%d ns) = %q is below the duration (not rounded up)", name, int64(d), s)
 	}
 }
 
