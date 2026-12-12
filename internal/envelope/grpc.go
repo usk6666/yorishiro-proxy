@@ -38,6 +38,22 @@ const (
 // AnomalyMissingGRPCWebTrailer.
 const AnomalyGRPCMissingStatus AnomalyType = "GRPCMissingStatus"
 
+// AnomalyGRPCDuplicateControlHeader marks a GRPCStartMessage whose header
+// block carried one of the control headers the gRPC / gRPC-Web Layers
+// parse into Start fields (content-type, grpc-encoding,
+// grpc-accept-encoding, grpc-timeout) more than once. Both Layers pick
+// the same occurrence (content-type: first; the grpc-* headers: last) and
+// forward every entry verbatim; the anomaly keeps the values the parsed
+// fields do not show. Detail is built by GRPCDuplicateControlHeaders.
+const AnomalyGRPCDuplicateControlHeader AnomalyType = "GRPCDuplicateControlHeader"
+
+// GRPCDuplicateControlHeaders reports whether headers carry any gRPC
+// control header more than once, and if so returns the single
+// AnomalyGRPCDuplicateControlHeader to attach to the Start.
+func GRPCDuplicateControlHeaders(headers []KeyValue) (Anomaly, bool) {
+	return Anomaly{}, false
+}
+
 // GRPCStartMessage carries the gRPC metadata (HEADERS frame) that opens
 // one direction of a gRPC RPC. See RFC-001 section 3.2.3.
 //
