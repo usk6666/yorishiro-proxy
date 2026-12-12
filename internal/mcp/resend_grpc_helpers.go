@@ -784,7 +784,9 @@ func (s *Server) populateResendGRPCMessages(input *resendGRPCInput, plan *resend
 		// forwarded verbatim, so it may name a codec the gRPC Layer
 		// cannot compress with. Reject that here, before the Start
 		// HEADERS go upstream, instead of failing inside the Layer.
-		if m.Compressed && plan.encoding != "identity" && plan.encoding != "gzip" {
+		// The Layer lowercases and trims the value before picking a
+		// codec, so compare the same way; the value sent stays verbatim.
+		if codec := strings.ToLower(strings.TrimSpace(plan.encoding)); m.Compressed && codec != "identity" && codec != "gzip" {
 			return fmt.Errorf("messages[%d]: compressed=true is not supported with grpc-encoding %q (only identity or gzip); pass encoding to override the recorded value, or set compressed=false", i, plan.encoding)
 		}
 		entry := resendGRPCDataPlan{
