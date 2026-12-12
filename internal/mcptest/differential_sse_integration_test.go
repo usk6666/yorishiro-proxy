@@ -34,10 +34,8 @@ type diffSSECase struct {
 	skip string
 }
 
-// diffSSECorpus is the event-stream corpus. Deliberately left out, as a
-// known recording gap not yet filed against this oracle: a leading
-// UTF-8 BOM. A lone stray blank line
-// between events is also left out: the boundary reader folds it into the
+// diffSSECorpus is the event-stream corpus. A lone stray blank line
+// between events is left out: the boundary reader folds it into the
 // next event's raw bytes, which the chunked check (event blocks only)
 // would count against that event; stray blank lines come in pairs here.
 func diffSSECorpus() []diffSSECase {
@@ -160,6 +158,24 @@ func diffSSECorpus() []diffSSECase {
 			// still recorded (an ignored id is still a directive).
 			name: "id containing NUL", maxWrite: 5, chunkSizes: []int{9, 2},
 			body: "id: a\x00b\ndata: x\n\nid: 1\nid: z\x00\ndata: y\n\nid: \x00\n\ndata: tail\n\n",
+		},
+		{
+			// WHATWG skips one UTF-8 BOM at the start of the stream; the
+			// recorded raw bytes keep it (USK-1457).
+			name: "leading BOM", maxWrite: 4, chunkSizes: []int{5, 4},
+			body: "\xef\xbb\xbfdata: a\n\ndata: b\nid: 2\n\n",
+		},
+		{
+			name: "leading BOM split inside the BOM", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1},
+			body: "\xef\xbb\xbfdata: a\nid: 1\n\ndata: b\n\n",
+		},
+		{
+			name: "BOM at a later event is not skipped", maxWrite: 5, chunkSizes: []int{9, 2},
+			body: "data: a\n\n\xef\xbb\xbfdata: b\nid: 2\n\n",
+		},
+		{
+			name: "double BOM at the start skips one", maxWrite: 2, chunkSizes: []int{2, 2},
+			body: "\xef\xbb\xbf\xef\xbb\xbfdata: a\nid: 1\n\ndata: b\n\n",
 		},
 	}
 }

@@ -97,6 +97,16 @@ func NewSSEParser(r io.Reader, maxEventSize int) *SSEParser {
 	}
 }
 
+// ParseEventBlock parses the first SSE event in raw, one block cut from
+// a stream by EventBoundaryReader. streamStart reports whether raw starts
+// the stream: only then is a leading UTF-8 BOM skipped (WHATWG HTML
+// §9.2.6). It returns (nil, io.EOF) when raw holds no event (comment-only
+// or unknown-field-only blocks).
+func ParseEventBlock(raw []byte, streamStart bool) (*SSEEvent, error) {
+	p := NewSSEParser(bytes.NewReader(raw), len(raw)+1)
+	return p.Next()
+}
+
 // splitSSELine is a bufio.SplitFunc that recognises CR / LF / CRLF as
 // equivalent line terminators per WHATWG HTML §9.2.2 (Server-sent events —
 // Parsing an event stream):
