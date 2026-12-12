@@ -51,9 +51,9 @@ import (
 // resendGRPCInput is the typed input for the resend_grpc tool.
 //
 // flow_id is optional. When set, the original RPC's send-direction GRPCStart
-// Flow supplies the Service / Method / Metadata / Encoding fields the user
-// omits; the receive-direction GRPCStart Flow supplies the negotiated
-// upstream encoding hint for accept_encoding defaulting. When flow_id is
+// Flow supplies the Service / Method / Metadata / Encoding / AcceptEncoding
+// fields the user omits (the two encodings from its Flow.Metadata
+// grpc_encoding / grpc_accept_encoding, USK-1462). When flow_id is
 // empty, target_addr + service + method are required up-front and no
 // encoding state is inherited.
 //

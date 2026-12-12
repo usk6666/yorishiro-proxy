@@ -296,10 +296,9 @@ type resendGRPCDataPlan struct {
 
 // buildResendGRPCPlan resolves the input into a fully-specified plan.
 // When flow_id is set, the original RPC's send-direction GRPCStart Flow
-// supplies Service / Method / Metadata / Encoding when not user-overridden;
-// the receive-direction GRPCStart Flow supplies the negotiated upstream
-// AcceptEncoding default. When flow_id is empty, every Start field comes
-// from the user.
+// supplies Service / Method / Metadata / Encoding / AcceptEncoding when not
+// user-overridden (the two encodings from its Flow.Metadata, USK-1462).
+// When flow_id is empty, every Start field comes from the user.
 //
 // USK-1056: the recovered authority / scheme are client-declared values and
 // must not decide the socket on their own. applyResendGRPCDialGroundTruth
@@ -539,7 +538,7 @@ func applyResendGRPCUserStartFields(input *resendGRPCInput, plan *resendGRPCPlan
 // did not carry pseudo-headers until USK-920) still resolve to a valid
 // scheme without forcing the operator to pass one in by hand.
 func (s *Server) recoverResendGRPCStartFromFlow(ctx context.Context, flowID string, plan *resendGRPCPlan) (authority, scheme string, meta []envelope.KeyValue, encoding string, accept []string, err error) {
-	stream, sendStart, recvStart, lerr := s.loadResendGRPCFlows(ctx, flowID)
+	stream, sendStart, _, lerr := s.loadResendGRPCFlows(ctx, flowID)
 	if lerr != nil {
 		return "", "", nil, "", nil, lerr
 	}
@@ -578,12 +577,12 @@ func (s *Server) recoverResendGRPCStartFromFlow(ctx context.Context, flowID stri
 		}
 	}
 	meta = flowMapToKeyValues(sendStart.Headers)
-	encoding = firstFlowHeaderValue(sendStart.Headers, "Grpc-Encoding")
-	if recvStart != nil {
-		if v := firstFlowHeaderValue(recvStart.Headers, "Grpc-Accept-Encoding"); v != "" {
-			accept = splitAndTrimComma(v)
-		}
-	}
+	// USK-1462: the Layers strip grpc-encoding / grpc-accept-encoding from
+	// the Start metadata, so Flow.Headers never carries them. RecordStep
+	// (projectGRPCStart, USK-1452) keeps them in Flow.Metadata instead.
+	// Both come from the Send Start: they are the request's own headers.
+	encoding = sendStart.Metadata["grpc_encoding"]
+	accept = splitAndTrimComma(sendStart.Metadata["grpc_accept_encoding"])
 	return authority, scheme, meta, encoding, accept, nil
 }
 
@@ -705,8 +704,10 @@ func pickGRPCStartFlow(flows []*flow.Flow) *flow.Flow {
 }
 
 // splitAndTrimComma splits on commas and trims whitespace from each
-// element, dropping empty strings. Used to round-trip
-// grpc-accept-encoding from the recorded HEADERS multimap.
+// element, dropping empty strings. Used to parse the recorded
+// grpc_accept_encoding value from the Send Start Flow.Metadata (the raw
+// wire header value, or the parsed list joined with ","). Returns nil for
+// an empty input.
 func splitAndTrimComma(s string) []string {
 	parts := strings.Split(s, ",")
 	out := parts[:0]
@@ -778,6 +779,15 @@ func (s *Server) populateResendGRPCMessages(input *resendGRPCInput, plan *resend
 		}
 		if m.Compressed && plan.encoding == "" {
 			return fmt.Errorf("messages[%d]: compressed=true requires encoding to be set (identity or gzip)", i)
+		}
+		// USK-1462: an encoding recovered from the recorded flow is
+		// forwarded verbatim, so it may name a codec the gRPC Layer
+		// cannot compress with. Reject that here, before the Start
+		// HEADERS go upstream, instead of failing inside the Layer.
+		// The Layer lowercases and trims the value before picking a
+		// codec, so compare the same way; the value sent stays verbatim.
+		if codec := strings.ToLower(strings.TrimSpace(plan.encoding)); m.Compressed && codec != "identity" && codec != "gzip" {
+			return fmt.Errorf("messages[%d]: compressed=true is not supported with grpc-encoding %q (only identity or gzip); pass encoding to override the recorded value, or set compressed=false", i, plan.encoding)
 		}
 		entry := resendGRPCDataPlan{
 			payload:      decoded,
