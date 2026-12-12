@@ -34,9 +34,8 @@ type diffSSECase struct {
 	skip string
 }
 
-// diffSSECorpus is the event-stream corpus. Deliberately left out, as
-// known recording gaps not yet filed against this oracle: "\r\r\n" at the
-// very end of the stream (the lone "\n" is not recorded) and a leading
+// diffSSECorpus is the event-stream corpus. Deliberately left out, as a
+// known recording gap not yet filed against this oracle: a leading
 // UTF-8 BOM. A lone stray blank line
 // between events is also left out: the boundary reader folds it into the
 // next event's raw bytes, which the chunked check (event blocks only)
@@ -86,6 +85,16 @@ func diffSSECorpus() []diffSSECase {
 		{
 			name: "CR CR LF mid-stream", maxWrite: 4, chunkSizes: []int{8, 1},
 			body: "data: a\r\r\ndata: b\n\n",
+		},
+		{
+			// The CRLF blank line ends the stream: its "\n" must be
+			// recorded with the event, not dropped after a "\r\r" cut.
+			name: "CR CR LF at end of stream", maxWrite: 4, chunkSizes: []int{8, 1},
+			body: "data: a\r\r\n",
+		},
+		{
+			name: "CR CR LF at end of stream every byte its own write", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+			body: "data: a\r\r\n",
 		},
 		{
 			name: "UTF-8 data", maxWrite: 7, chunkSizes: []int{8},

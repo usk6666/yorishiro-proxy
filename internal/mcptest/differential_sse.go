@@ -44,8 +44,9 @@ import (
 // (finalizeSSEEventLoop): chunk boundaries, extensions and trailers on
 // the client leg are the only allowed difference. Per-event raw
 // boundaries are not compared either: the proxy's boundary reader may
-// cut a byte into the next event ("data: a\r\r\ndata: b\n\n" records
-// "data: a\r\r" and "\ndata: b\n\n"), so only concatenations are.
+// fold a byte into the next event (a lone stray blank line:
+// "data: a\n\n\ndata: b\n\n" records "data: a\n\n" and "\ndata: b\n\n"),
+// so only concatenations are.
 //
 // (iii) assumes no Output SafetyFilter preset is active (the default
 // harness): masking happens at the MCP boundary.

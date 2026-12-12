@@ -473,6 +473,7 @@ func TestEventBoundaryReader_BoundaryForms(t *testing.T) {
 		// "\r\r\n": the blank line is the CRLF, so all of it belongs to
 		// the first event's cut.
 		{"cr then crlf blank line", "data: a\r\r\ndata: b\n\n", []string{"data: a\r\r\n", "data: b\n\n"}},
+		{"cr then crlf blank line at end of stream", "data: a\r\r\n", []string{"data: a\r\r\n"}},
 	}
 	readers := []struct {
 		name string
