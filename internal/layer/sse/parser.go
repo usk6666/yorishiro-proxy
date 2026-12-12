@@ -14,7 +14,8 @@ import (
 )
 
 // SSEEvent represents a single parsed Server-Sent Events event.
-// An SSE event is terminated by a blank line ("\n\n" or "\r\n\r\n").
+// An SSE event is terminated by a blank line; every line, blank lines
+// included, may end in LF, CR or CRLF.
 // See: https://html.spec.whatwg.org/multipage/server-sent-events.html
 type SSEEvent struct {
 	// EventType is the value of the "event:" field, or empty for the default
