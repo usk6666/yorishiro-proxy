@@ -181,7 +181,7 @@ jobs:
     needs: release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30 # room for the publish step's retries
     permissions:
       id-token: write # OIDC token for npm Trusted Publishing + provenance
       contents: read
@@ -226,20 +226,61 @@ jobs:
       # a drive letter; a bare `npm-dist/yorishiro-proxy-linux-x64` is `owner/repo`
       # shaped, so npm resolves it as a GitHub shorthand and fails with
       # `git ls-remote ssh://git@github.com/npm-dist/...` / exit 128 (USK-1050).
+      #
+      # The step is safe to re-run ("Re-run failed jobs"), because a failure part
+      # way through used to leave a release that no re-run could finish: v0.23.0
+      # published linux-x64, then stopped, and a re-run stopped at linux-x64
+      # again because npm refuses to publish over an existing version.
+      # - A package whose version is already on the registry is skipped.
+      # - npm can report that refusal for a version it accepted only moments ago
+      #   (a new version takes minutes to appear to `npm view`); that exact
+      #   message also counts as already published. Any other error still fails.
+      # - A failed publish is retried with a back-off. v0.23.0 failed twice on
+      #   `TLOG_CREATE_ENTRY_ERROR (409)`: npm's provenance upload to the
+      #   Sigstore transparency log timed out, npm resent it, and the log
+      #   answered that the first copy was already stored. Both stored entries
+      #   were this workflow's own signatures, and nothing reached the registry,
+      #   so a fresh attempt (new signature) is the right recovery.
       - name: Publish to npm
         env:
           VERSION: ${{ github.ref_name }}
         run: |
+          set -o pipefail
           NPM_TAG="latest"
           if echo "${VERSION}" | grep -qE '[-](alpha|beta|rc)'; then
             NPM_TAG="next"
           fi
           echo "Publishing with dist-tag: ${NPM_TAG}"
-          for plat in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
-            echo "Publishing @usk6666/yorishiro-proxy-${plat}..."
-            npm publish "./npm-dist/yorishiro-proxy-${plat}" \
-              --access public --provenance --tag "${NPM_TAG}"
+          LOG="$(mktemp)"
+          for dir in yorishiro-proxy-linux-x64 yorishiro-proxy-linux-arm64 \
+            yorishiro-proxy-darwin-x64 yorishiro-proxy-darwin-arm64 \
+            yorishiro-proxy-win32-x64 yorishiro-proxy; do
+            name="$(node -p "require('./npm-dist/${dir}/package.json').name")"
+            ver="$(node -p "require('./npm-dist/${dir}/package.json').version")"
+            if [ "$(npm view "${name}@${ver}" version 2>/dev/null || true)" = "${ver}" ]; then
+              echo "${name}@${ver} is already on the registry; skipping."
+              continue
+            fi
+            done_pub=""
+            for attempt in 1 2 3 4; do
+              echo "Publishing ${name}@${ver} (attempt ${attempt})..."
+              if npm publish "./npm-dist/${dir}" \
+                --access public --provenance --tag "${NPM_TAG}" 2>&1 | tee "${LOG}"; then
+                done_pub=yes
+                break
+              fi
+              if grep -q 'cannot publish over the previously published versions' "${LOG}"; then
+                echo "${name}@${ver} was already published; skipping."
+                done_pub=yes
+                break
+              fi
+              if [ "${attempt}" -lt 4 ]; then
+                echo "::warning::npm publish of ${name}@${ver} failed (attempt ${attempt}); retrying."
+                sleep $((attempt * 30))
+              fi
+            done
+            if [ -z "${done_pub}" ]; then
+              echo "::error::npm publish of ${name}@${ver} failed after 4 attempts."
+              exit 1
+            fi
           done
-          echo "Publishing @usk6666/yorishiro-proxy (parent)..."
-          npm publish "./npm-dist/yorishiro-proxy" \
-            --access public --provenance --tag "${NPM_TAG}"
