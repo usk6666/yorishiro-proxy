@@ -1371,7 +1371,9 @@ func headerLookup(kvs []envelope.KeyValue, name string) (string, bool) {
 // USK-1463: a duplicated grpc-* control header resolves to its LAST
 // occurrence, as on the native gRPC Layer, while content-type stays FIRST;
 // the duplicate itself is kept as one anomaly on the Start. Every entry is
-// still forwarded verbatim (headerLayout).
+// still forwarded verbatim (headerLayout). Encoding is the wire value,
+// untrimmed as on the native Layer; the codec lookup (grpclpm.Decompress,
+// compressPayload) tolerates surrounding whitespace.
 func startFromHeaders(headers []envelope.KeyValue, contentType string) *envelope.GRPCStartMessage {
 	rawEncoding, _ := headerLookupLast(headers, "grpc-encoding")
 	rawAcceptEnc, hasAcceptEnc := headerLookupLast(headers, "grpc-accept-encoding")
@@ -1380,7 +1382,7 @@ func startFromHeaders(headers []envelope.KeyValue, contentType string) *envelope
 		Metadata:       stripStartHeaders(headers),
 		Timeout:        parseGRPCTimeout(rawTimeout),
 		ContentType:    contentType,
-		Encoding:       strings.TrimSpace(rawEncoding),
+		Encoding:       rawEncoding,
 		AcceptEncoding: splitCSV(rawAcceptEnc),
 
 		RawTimeout:        rawTimeout,

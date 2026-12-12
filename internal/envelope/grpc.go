@@ -61,6 +61,10 @@ const AnomalyGRPCDuplicateControlHeader AnomalyType = "GRPCDuplicateControlHeade
 //
 //	grpc-timeout=["5S","7S"]; grpc-encoding=["identity","gzip"]
 //
+// The Detail is capped at grpcDuplicateDetailMax bytes: entries that would
+// cross the cap are dropped whole (a value is never cut mid-quote) and the
+// Detail ends with " ...(truncated)".
+//
 // Both the gRPC and gRPC-Web Layers call it on the same header list, so
 // the same wire yields a byte-identical Detail on either path.
 func GRPCDuplicateControlHeaders(headers []KeyValue) (Anomaly, bool) {
@@ -89,24 +93,59 @@ func GRPCDuplicateControlHeaders(headers []KeyValue) (Anomaly, bool) {
 		if len(vs) < 2 {
 			continue
 		}
-		if b.Len() > 0 {
-			b.WriteString("; ")
+		if !appendDuplicateDetailEntry(&b, name, vs) {
+			b.WriteString(grpcDuplicateDetailTruncated)
+			break
 		}
-		b.WriteString(name)
-		b.WriteString("=[")
-		for i, v := range vs {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteString(strconv.Quote(v))
-		}
-		b.WriteByte(']')
 	}
 	if b.Len() == 0 {
 		return Anomaly{}, false
 	}
 	return Anomaly{Type: AnomalyGRPCDuplicateControlHeader, Detail: b.String()}, true
 }
+
+// appendDuplicateDetailEntry writes one `name=["v1","v2",...]` entry (with
+// its "; " separator) to b. A piece that would push b past
+// grpcDuplicateDetailMax is dropped whole and the function reports false,
+// so the caller stops and marks the Detail truncated.
+func appendDuplicateDetailEntry(b *strings.Builder, name string, vs []string) bool {
+	put := func(s string) bool {
+		if b.Len()+len(s) > grpcDuplicateDetailMax {
+			return false
+		}
+		b.WriteString(s)
+		return true
+	}
+	sep := ""
+	if b.Len() > 0 {
+		sep = "; "
+	}
+	if !put(sep + name + "=[") {
+		return false
+	}
+	for i, v := range vs {
+		q := strconv.Quote(v)
+		if i > 0 {
+			q = "," + q
+		}
+		if !put(q) {
+			return false
+		}
+	}
+	return put("]")
+}
+
+// grpcDuplicateDetailMax bounds the AnomalyGRPCDuplicateControlHeader
+// Detail (before the truncation marker). The values are attacker-supplied
+// and strconv.Quote can quadruple non-printable bytes, so an h2 header list
+// at the hpack cap could otherwise yield a multi-megabyte Detail on one
+// Start. The full values stay on the wire bytes (Envelope.Raw).
+const grpcDuplicateDetailMax = 4096
+
+// grpcDuplicateDetailTruncated is appended to a Detail cut at
+// grpcDuplicateDetailMax, so the recording is visibly — not silently —
+// incomplete.
+const grpcDuplicateDetailTruncated = " ...(truncated)"
 
 // GRPCStartMessage carries the gRPC metadata (HEADERS frame) that opens
 // one direction of a gRPC RPC. See RFC-001 section 3.2.3.

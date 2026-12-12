@@ -367,7 +367,9 @@ type GRPCStartMessage struct {
     // value the dispatchers routed on), grpc-encoding / grpc-accept-encoding
     // / grpc-timeout to their LAST (what grpc-go's server acts on), and the
     // Start carries one GRPCDuplicateControlHeader anomaly listing every
-    // observed value (recorded as "grpc_anomaly_duplicate_control_header").
+    // observed value (recorded as "grpc_anomaly_duplicate_control_header";
+    // the Detail is capped at 4 KiB and then ends in " ...(truncated)").
+    // Encoding is the wire value on both Layers (not whitespace-trimmed).
     Timeout        time.Duration // grpc-timeout parsed (0 = unset)
     ContentType    string        // application/grpc[+proto|+json|...]
     Encoding       string        // grpc-encoding (identity, gzip, deflate, ...)
