@@ -73,7 +73,7 @@ func (c *wsChannel) resyncSendDeflate(ctx context.Context, raw []byte) {
 			frame, _, err = ReadFrameRawLimit(r, int64(r.Len()))
 		}
 		if err == nil {
-			err = advanceSendDeflate(ds, frame, bufPtr, onPtr, inCap, c.opts.decompressCap())
+			err = advanceSendDeflate(ds, frame, bufPtr, onPtr, inCap)
 		}
 		if err != nil {
 			*bufPtr = (*bufPtr)[:0]
@@ -118,10 +118,10 @@ func checkRawFrameFits(b []byte) error {
 // frame) so ds's dictionary takes in the plaintext. Mirrors the
 // receive-side applyDeflate state machine. Control frames are not
 // compressed and do not interrupt a fragmented message. inCap bounds the
-// compressed input (a single frame or the accumulated fragments);
-// inflateCap bounds the returned plaintext (the window advances in full
-// either way).
-func advanceSendDeflate(ds *deflateState, frame *Frame, bufPtr *[]byte, onPtr *bool, inCap, inflateCap int64) error {
+// compressed input (a single frame or the accumulated fragments). Only
+// the window is kept (deflateState.advanceWindow): the plaintext is not
+// retained, so no allocation scales with the decompression cap.
+func advanceSendDeflate(ds *deflateState, frame *Frame, bufPtr *[]byte, onPtr *bool, inCap int64) error {
 	if frame.IsControl() {
 		return nil
 	}
@@ -138,8 +138,7 @@ func advanceSendDeflate(ds *deflateState, frame *Frame, bufPtr *[]byte, onPtr *b
 			*onPtr = true
 			return nil
 		}
-		_, err := ds.inflate(frame.Payload, inCap, inflateCap)
-		return err
+		return ds.advanceWindow(frame.Payload, inCap)
 	case *onPtr:
 		if se := validateFragmentAppend(len(*bufPtr), len(frame.Payload), inCap); se != nil {
 			return errors.New(se.Reason)
@@ -148,7 +147,7 @@ func advanceSendDeflate(ds *deflateState, frame *Frame, bufPtr *[]byte, onPtr *b
 		if !frame.Fin {
 			return nil
 		}
-		_, err := ds.inflate(*bufPtr, inCap, inflateCap)
+		err := ds.advanceWindow(*bufPtr, inCap)
 		*bufPtr = (*bufPtr)[:0]
 		*onPtr = false
 		return err
@@ -189,7 +188,7 @@ func (c *wsChannel) trackSentCompressedFrame(ctx context.Context, ds *deflateSta
 	}
 	wireDir := c.sendDirection()
 	bufPtr, onPtr := c.fragStateForDirection(wireDir)
-	if err := advanceSendDeflate(ds, frame, bufPtr, onPtr, c.opts.frameCap(), c.opts.decompressCap()); err != nil {
+	if err := advanceSendDeflate(ds, frame, bufPtr, onPtr, c.opts.frameCap()); err != nil {
 		c.abandonSendFragState(ctx, wireDir, err)
 	}
 }

@@ -341,6 +341,9 @@ func TestFragmentedDeflate_RawWinsMixedWithMessagePath(t *testing.T) {
 	}{
 		{"raw-wins first fragment", 0},
 		{"raw-wins middle fragment", 1},
+		// The FIN written raw-wins after Message-path fragments:
+		// resyncSendDeflate inflates the accumulator the Message path built.
+		{"raw-wins final fragment", 2},
 	}
 	for _, d := range fragDirs {
 		for _, tc := range cases {
@@ -370,5 +373,111 @@ func TestFragmentedDeflate_RawWinsMixedWithMessagePath(t *testing.T) {
 				wantMessages(t, peerMessages(t, d, out.Bytes(), p), [][]byte{fragBefore, fragM, fragAfter})
 			})
 		}
+	}
+}
+
+// TestFragmentedDeflate_EditedMiddleFragmentForwarded: a non-final
+// fragment's Payload is the compressed bytes, so an edit to it is written
+// as edited. The unchanged FIN is still forwarded as the received frame
+// (its window-before still matches: the send window does not advance
+// within a message), and when the accumulated fragments then fail to
+// inflate the send-side fragment state is reset and the window is left
+// where it was before the message (doc.go, trackSentCompressedFrame).
+func TestFragmentedDeflate_EditedMiddleFragmentForwarded(t *testing.T) {
+	for _, d := range fragDirs {
+		t.Run(d.name, func(t *testing.T) {
+			p := oversizeParams(true)
+			comp := compressFrag(t, true, fragBefore, fragM)
+			wire := joinFrames(
+				[][]byte{wireFrame(d.wireRole, 0xC0|OpcodeText, comp[0])},
+				fragmentedFrames(d.wireRole, OpcodeText, split3(comp[1]), nil),
+			)
+			rd, wr, out := newFragRelay(t, d, wire, p, 0)
+			wc := wr.(*wsChannel)
+			wireDir := wc.sendDirection()
+			ds := wc.deflateForDirection(wireDir)
+
+			relayAll(t, rd, wr, 2) // fragBefore + the first fragment
+			windowBefore := ds.window()
+
+			// Not a valid continuation of the deflate stream: decoded from
+			// the middle of the first fragment's block, these bytes reach a
+			// corrupt code (checked by the window assertion below).
+			edited := make([]byte, 512)
+			for i := range edited {
+				edited[i] = byte(i*167 + 13)
+			}
+			written := out.Len()
+			env, m := mustNextWS(t, rd)
+			m.Payload = edited
+			if err := wr.Send(context.Background(), env); err != nil {
+				t.Fatalf("Send edited middle fragment: %v", err)
+			}
+			mid, err := ReadFrame(bytes.NewReader(out.Bytes()[written:]))
+			if err != nil {
+				t.Fatalf("ReadFrame written middle fragment: %v", err)
+			}
+			if mid.Opcode != OpcodeContinuation || mid.Fin || mid.RSV1 || !bytes.Equal(mid.Payload, edited) {
+				t.Errorf("written middle fragment = {op=%d fin=%v rsv1=%v payload=% x}, want an RSV1-clear continuation carrying the edit",
+					mid.Opcode, mid.Fin, mid.RSV1, mid.Payload)
+			}
+
+			written = out.Len()
+			fin, _ := mustNextWS(t, rd)
+			if err := wr.Send(context.Background(), fin); err != nil {
+				t.Fatalf("Send unchanged FIN: %v", err)
+			}
+			if !bytes.Equal(out.Bytes()[written:], fin.Raw) {
+				t.Errorf("FIN written as % x, want the received frame % x", out.Bytes()[written:], fin.Raw)
+			}
+			select {
+			case <-wr.Closed():
+				t.Fatal("Channel terminated after forwarding the FIN")
+			default:
+			}
+
+			bufPtr, onPtr := wc.fragStateForDirection(wireDir)
+			if len(*bufPtr) != 0 || *onPtr {
+				t.Errorf("send fragment state not reset: %d bytes buffered, on=%v", len(*bufPtr), *onPtr)
+			}
+			if got := ds.window(); !bytes.Equal(got, windowBefore) {
+				t.Errorf("send window moved over a message that does not inflate (%d bytes, want the %d-byte window before it)", len(got), len(windowBefore))
+			}
+		})
+	}
+}
+
+// TestDeflateState_AdvanceWindowMatchesInflate (USK-1272 S-1): the send
+// side's window-only inflate ends with the same LZ77 window as a full
+// inflate, for whole, over-cap and over-window messages, and rejects
+// what inflate rejects without moving the window.
+func TestDeflateState_AdvanceWindowMatchesInflate(t *testing.T) {
+	big, next := oversizeMessages()
+	long := bytes.Repeat([]byte("0123456789abcdef-long-message-"), 3000) // > maxDictSize
+	comp := compressFrag(t, true, fragBefore, big, long, next)
+
+	full := newDeflateState(oversizeParams(true))
+	windowOnly := newDeflateState(oversizeParams(true))
+	for i, c := range comp {
+		if _, err := full.inflate(c, 0, oversizeTestCap); err != nil {
+			t.Fatalf("inflate message %d: %v", i, err)
+		}
+		if err := windowOnly.advanceWindow(c, 0); err != nil {
+			t.Fatalf("advanceWindow message %d: %v", i, err)
+		}
+		if got, want := windowOnly.window(), full.window(); !bytes.Equal(got, want) {
+			t.Fatalf("window after message %d differs: advanceWindow %d bytes, inflate %d bytes", i, len(got), len(want))
+		}
+	}
+
+	before := windowOnly.window()
+	if err := windowOnly.advanceWindow(bytes.Repeat([]byte{0xFF}, 16), 0); err == nil {
+		t.Error("advanceWindow accepted a payload that does not inflate")
+	}
+	if err := windowOnly.advanceWindow(comp[0], int64(len(comp[0])-1)); err == nil {
+		t.Error("advanceWindow accepted a payload over inCap")
+	}
+	if !bytes.Equal(windowOnly.window(), before) {
+		t.Error("advanceWindow moved the window on error")
 	}
 }
