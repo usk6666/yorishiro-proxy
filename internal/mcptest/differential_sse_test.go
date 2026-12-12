@@ -106,9 +106,21 @@ func TestParseDifferentialSSE_ReferenceModel(t *testing.T) {
 			blocks: []string{"id: 7\n\n", "event: ping\n\n", "retry: x\n\n", ": keepalive\n\n", "foo: bar\n\n", "\n", "\n", "data: z\n\n"},
 		},
 		{
-			name:   "id containing NUL is ignored",
-			stream: "id: a\x00b\ndata: x\n\n",
-			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "")},
+			name:   "id containing NUL is ignored, an earlier valid id survives",
+			stream: "id: a\x00b\ndata: x\n\nid: 1\nid: z\x00\ndata: y\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "x", "", ""), diffSSEEv("", "y", "1", "")},
+		},
+		{
+			// The ignored id still counts as a directive: the proxy
+			// records the block, with an empty id.
+			name:   "NUL-only id block emits an empty event",
+			stream: "id: \x00\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "", "", "")},
+		},
+		{
+			name:   "invalid retry is ignored per field, the last valid one is kept",
+			stream: "retry: 5\nretry: -1\ndata: x\n\nretry: x\nretry: 9\ndata: y\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "5"), diffSSEEv("", "y", "", "9")},
 		},
 		{
 			name:   "leading BOM is skipped",

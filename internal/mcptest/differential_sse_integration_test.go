@@ -36,8 +36,8 @@ type diffSSECase struct {
 
 // diffSSECorpus is the event-stream corpus. Deliberately left out, as
 // known recording gaps not yet filed against this oracle: "\r\r\n" at the
-// very end of the stream (the lone "\n" is not recorded), a leading UTF-8
-// BOM, "retry: +5", and an id containing NUL. A lone stray blank line
+// very end of the stream (the lone "\n" is not recorded) and a leading
+// UTF-8 BOM. A lone stray blank line
 // between events is also left out: the boundary reader folds it into the
 // next event's raw bytes, which the chunked check (event blocks only)
 // would count against that event; stray blank lines come in pairs here.
@@ -121,6 +121,20 @@ func diffSSECorpus() []diffSSECase {
 		{
 			name: "CRLF CR blank line", body: "data: a\r\n\rdata: b\n\n",
 			skip: "not yet implemented: USK-1442",
+		},
+		{
+			// WHATWG ignores a retry value that is not ASCII digits, per
+			// field (an earlier valid value survives).
+			name: "retry not all ASCII digits", maxWrite: 7, chunkSizes: []int{11, 3},
+			body: "retry: +5\ndata: plus\n\nretry:+7\ndata: nospace\n\nretry: 5\nretry: -1\ndata: earlier kept\n\nretry: 1e3\ndata: e\n\nretry: 0x10\ndata: hex\n\n",
+			skip: "not yet implemented: USK-1458",
+		},
+		{
+			// WHATWG ignores an id value containing U+0000; the block is
+			// still recorded (an ignored id is still a directive).
+			name: "id containing NUL", maxWrite: 5, chunkSizes: []int{9, 2},
+			body: "id: a\x00b\ndata: x\n\nid: 1\nid: z\x00\ndata: y\n\nid: \x00\n\ndata: tail\n\n",
+			skip: "not yet implemented: USK-1458",
 		},
 	}
 }

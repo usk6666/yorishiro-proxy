@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 )
@@ -333,6 +334,12 @@ func parseSSEField(line string) (string, string) {
 		value = value[1:]
 	}
 	return name, value
+}
+
+// RetryDuration converts an SSEEvent.Retry value to a time.Duration.
+// Not implemented yet (USK-1458 red commit scaffolding).
+func RetryDuration(v string) time.Duration {
+	return 0
 }
 
 // copyBytes returns a copy of b.

@@ -22,8 +22,11 @@ import (
 //     directive-only block so a lastEventId / retry change is visible.
 //   - Values are per block, last field wins. The id is that block's own
 //     id, not the persistent last-event-ID buffer.
-//   - retry is kept only when its last value in the block is all ASCII
-//     digits and greater than zero, as a decimal millisecond string.
+//   - A retry field whose value is not all ASCII digits is ignored, field
+//     by field (the standard's rule). The last remaining value is kept
+//     only when greater than zero, as a decimal millisecond string.
+//   - An ignored id (contains U+0000) or retry field still counts as a
+//     directive: the block is recorded, without that value.
 
 // differentialSSEEvent is the structured value of one emitted block, in
 // the form the recording exposes it: sse_event, the row body (data),
@@ -121,14 +124,19 @@ func (s *differentialSSEBlockState) apply(line []byte) {
 		s.directive = true
 	case "id":
 		// The standard ignores an id value containing U+0000.
+		s.directive = true
 		if bytes.IndexByte([]byte(value), 0) >= 0 {
 			return
 		}
 		s.ev.ID = value
-		s.directive = true
 	case "retry":
-		s.retry = value
+		// The standard ignores a retry value that is not ASCII digits;
+		// an earlier valid value in the block survives.
 		s.directive = true
+		if !differentialSSEDigits(value) {
+			return
+		}
+		s.retry = value
 	}
 }
 
@@ -151,19 +159,27 @@ func (s *differentialSSEBlockState) emit() *differentialSSEEvent {
 // differentialSSERetry returns v as a decimal millisecond string when it
 // is all ASCII digits and greater than zero, else "".
 func differentialSSERetry(v string) string {
-	if v == "" {
+	if !differentialSSEDigits(v) {
 		return ""
-	}
-	for i := 0; i < len(v); i++ {
-		if v[i] < '0' || v[i] > '9' {
-			return ""
-		}
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n <= 0 {
 		return ""
 	}
 	return strconv.FormatInt(n, 10)
+}
+
+// differentialSSEDigits reports whether v is one or more ASCII digits.
+func differentialSSEDigits(v string) bool {
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // differentialSSEEmissions returns the events of blocks in order, and the
