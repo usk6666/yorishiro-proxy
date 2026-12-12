@@ -249,8 +249,15 @@ type eventState struct {
 	hasDirective bool // event/id/retry seen
 	idSeenCount  int  // accepted id: fields (an ignored NUL id is not counted)
 	// anomalies collects per-field deviations (ignored id / retry) in
-	// wire order; buildEvent appends the block-level ones after them.
+	// wire order, at most one per type; buildEvent appends the
+	// block-level ones after them.
 	anomalies []envelope.Anomaly
+	// ignoredIDCount / invalidRetryCount count ignored fields; the
+	// *Idx fields locate their single entry in anomalies.
+	ignoredIDCount    int
+	ignoredIDIdx      int
+	invalidRetryCount int
+	invalidRetryIdx   int
 }
 
 // applyField dispatches one parsed SSE field into the in-flight event
@@ -272,10 +279,14 @@ func (s *eventState) applyField(name, value string) {
 		// nor counts toward SSEDuplicateID (USK-1458).
 		s.hasDirective = true
 		if strings.IndexByte(value, 0) >= 0 {
-			s.anomalies = append(s.anomalies, envelope.Anomaly{
-				Type:   envelope.AnomalySSEIgnoredID,
-				Detail: "id value contains U+0000; field ignored",
-			})
+			s.ignoredIDCount++
+			if s.ignoredIDCount == 1 {
+				s.ignoredIDIdx = len(s.anomalies)
+				s.anomalies = append(s.anomalies, envelope.Anomaly{
+					Type:   envelope.AnomalySSEIgnoredID,
+					Detail: "id value contains U+0000; field ignored",
+				})
+			}
 			return
 		}
 		s.id = value
@@ -285,10 +296,14 @@ func (s *eventState) applyField(name, value string) {
 		// ASCII digits is ignored, field by field (USK-1458).
 		s.hasDirective = true
 		if !isASCIIDigits(value) {
-			s.anomalies = append(s.anomalies, envelope.Anomaly{
-				Type:   envelope.AnomalySSEInvalidRetry,
-				Detail: fmt.Sprintf("retry value %q is not ASCII digits; field ignored", truncateForDetail(value)),
-			})
+			s.invalidRetryCount++
+			if s.invalidRetryCount == 1 {
+				s.invalidRetryIdx = len(s.anomalies)
+				s.anomalies = append(s.anomalies, envelope.Anomaly{
+					Type:   envelope.AnomalySSEInvalidRetry,
+					Detail: fmt.Sprintf("retry value %q is not ASCII digits; field ignored", truncateForDetail(value)),
+				})
+			}
 			return
 		}
 		s.retry = value
@@ -325,6 +340,15 @@ func isASCIIDigits(v string) bool {
 // when the underlying read failed mid-event; buildEvent attaches the
 // truncation anomaly in that case.
 func (s *eventState) build(scanErr error) *SSEEvent {
+	// Ignored fields keep one anomaly per type per block (the first one,
+	// in wire order); repeats only bump a counter folded in here, so a
+	// block of N bad fields costs O(1) anomalies, like SSEDuplicateID.
+	if s.ignoredIDCount > 1 {
+		s.anomalies[s.ignoredIDIdx].Detail += fmt.Sprintf(" (%d id: fields ignored in event)", s.ignoredIDCount)
+	}
+	if s.invalidRetryCount > 1 {
+		s.anomalies[s.invalidRetryIdx].Detail += fmt.Sprintf(" (%d retry: fields ignored in event; first shown)", s.invalidRetryCount)
+	}
 	return buildEvent(s.eventType, s.dataParts, s.id, s.retry,
 		s.rawBuf.Bytes(), s.idSeenCount, s.anomalies, scanErr)
 }
