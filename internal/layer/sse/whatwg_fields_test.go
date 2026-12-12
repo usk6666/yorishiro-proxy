@@ -186,3 +186,45 @@ func TestSSEChannel_WHATWGIgnoredFields(t *testing.T) {
 		t.Errorf("Raw = %q, want wire bytes verbatim", env.Raw)
 	}
 }
+
+// USK-1458 review F-1/S-1: ignored id: / retry: fields are bounded to one
+// anomaly per type per block, mirroring AnomalySSEDuplicateID (one entry
+// with a count). The Detail quotes the first offending retry value and
+// reports how many fields of that kind were ignored. RawBytes stay
+// byte-identical.
+func TestSSEParser_IgnoredFieldAnomaliesBounded(t *testing.T) {
+	const n = 5000
+	var b strings.Builder
+	b.WriteString("retry: first\n")
+	for i := 0; i < n-1; i++ {
+		b.WriteString("retry\nid:\x00\n")
+	}
+	b.WriteString("id: \x00\ndata: x\n\n")
+	input := b.String()
+
+	ev, err := NewSSEParser(strings.NewReader(input), 0).Next()
+	if err != nil {
+		t.Fatalf("Next() error: %v", err)
+	}
+	if string(ev.RawBytes) != input {
+		t.Errorf("RawBytes differ from wire input (len %d vs %d)", len(ev.RawBytes), len(input))
+	}
+	counts := map[envelope.AnomalyType]int{}
+	details := map[envelope.AnomalyType]string{}
+	for _, a := range ev.Anomalies {
+		counts[a.Type]++
+		details[a.Type] = a.Detail
+	}
+	if counts[envelope.AnomalySSEInvalidRetry] != 1 {
+		t.Errorf("AnomalySSEInvalidRetry count = %d, want 1", counts[envelope.AnomalySSEInvalidRetry])
+	}
+	if counts[envelope.AnomalySSEIgnoredID] != 1 {
+		t.Errorf("AnomalySSEIgnoredID count = %d, want 1", counts[envelope.AnomalySSEIgnoredID])
+	}
+	if d := details[envelope.AnomalySSEInvalidRetry]; !strings.Contains(d, `"first"`) || !strings.Contains(d, "5000") {
+		t.Errorf("AnomalySSEInvalidRetry Detail = %q, want first value and count 5000", d)
+	}
+	if d := details[envelope.AnomalySSEIgnoredID]; !strings.Contains(d, "5000") {
+		t.Errorf("AnomalySSEIgnoredID Detail = %q, want count 5000", d)
+	}
+}
