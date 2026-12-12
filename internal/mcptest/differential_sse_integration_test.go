@@ -127,14 +127,12 @@ func diffSSECorpus() []diffSSECase {
 			// field (an earlier valid value survives).
 			name: "retry not all ASCII digits", maxWrite: 7, chunkSizes: []int{11, 3},
 			body: "retry: +5\ndata: plus\n\nretry:+7\ndata: nospace\n\nretry: 5\nretry: -1\ndata: earlier kept\n\nretry: 1e3\ndata: e\n\nretry: 0x10\ndata: hex\n\n",
-			skip: "not yet implemented: USK-1458",
 		},
 		{
 			// WHATWG ignores an id value containing U+0000; the block is
 			// still recorded (an ignored id is still a directive).
 			name: "id containing NUL", maxWrite: 5, chunkSizes: []int{9, 2},
 			body: "id: a\x00b\ndata: x\n\nid: 1\nid: z\x00\ndata: y\n\nid: \x00\n\ndata: tail\n\n",
-			skip: "not yet implemented: USK-1458",
 		},
 	}
 }

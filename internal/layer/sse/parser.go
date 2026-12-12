@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,10 +22,14 @@ type SSEEvent struct {
 	EventType string
 	// Data is the concatenated "data:" field values, joined by newlines.
 	Data string
-	// ID is the value of the last "id:" field, or empty if not set.
+	// ID is the value of the last "id:" field, or empty if not set. Per
+	// WHATWG HTML §9.2.6 an id: value containing U+0000 is ignored (and
+	// flagged as AnomalySSEIgnoredID).
 	ID string
-	// Retry is the value of the "retry:" field as a raw string, or empty
-	// if not set. Validation of the numeric value is left to the caller.
+	// Retry is the value of the last valid "retry:" field as a decimal
+	// string, or empty if not set. Per WHATWG HTML §9.2.6 a value that is
+	// not one or more ASCII digits is ignored (and flagged as
+	// AnomalySSEInvalidRetry). Convert with RetryDuration.
 	Retry string
 	// RawBytes is the original raw bytes of the event as read from the stream,
 	// including the terminating blank line.
@@ -241,7 +247,10 @@ type eventState struct {
 	rawBuf       bytes.Buffer
 	hasData      bool
 	hasDirective bool // event/id/retry seen
-	idSeenCount  int
+	idSeenCount  int  // accepted id: fields (an ignored NUL id is not counted)
+	// anomalies collects per-field deviations (ignored id / retry) in
+	// wire order; buildEvent appends the block-level ones after them.
+	anomalies []envelope.Anomaly
 }
 
 // applyField dispatches one parsed SSE field into the in-flight event
@@ -257,15 +266,59 @@ func (s *eventState) applyField(name, value string) {
 		s.dataParts = append(s.dataParts, value)
 		s.hasData = true
 	case "id":
-		// Per spec: if the field value does not contain U+0000 NULL,
-		// set the last event ID buffer. We ignore NULL check for simplicity.
-		s.id = value
+		// WHATWG HTML §9.2.6: an id value containing U+0000 NULL is
+		// ignored. The field still counts as a directive (the block is
+		// emitted so the anomaly is recorded) but neither sets the ID
+		// nor counts toward SSEDuplicateID (USK-1458).
 		s.hasDirective = true
+		if strings.IndexByte(value, 0) >= 0 {
+			s.anomalies = append(s.anomalies, envelope.Anomaly{
+				Type:   envelope.AnomalySSEIgnoredID,
+				Detail: "id value contains U+0000; field ignored",
+			})
+			return
+		}
+		s.id = value
 		s.idSeenCount++
 	case "retry":
-		s.retry = value
+		// WHATWG HTML §9.2.6: a retry value that is not one or more
+		// ASCII digits is ignored, field by field (USK-1458).
 		s.hasDirective = true
+		if !isASCIIDigits(value) {
+			s.anomalies = append(s.anomalies, envelope.Anomaly{
+				Type:   envelope.AnomalySSEInvalidRetry,
+				Detail: fmt.Sprintf("retry value %q is not ASCII digits; field ignored", truncateForDetail(value)),
+			})
+			return
+		}
+		s.retry = value
 	}
+}
+
+// maxAnomalyValueBytes caps how much of an attacker-controlled field
+// value an anomaly Detail quotes.
+const maxAnomalyValueBytes = 64
+
+// truncateForDetail returns v cut to maxAnomalyValueBytes, with "..."
+// appended when it was cut.
+func truncateForDetail(v string) string {
+	if len(v) <= maxAnomalyValueBytes {
+		return v
+	}
+	return v[:maxAnomalyValueBytes] + "..."
+}
+
+// isASCIIDigits reports whether v is one or more ASCII digits.
+func isASCIIDigits(v string) bool {
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // build hands the accumulated state off to buildEvent. scanErr is non-nil
@@ -273,7 +326,7 @@ func (s *eventState) applyField(name, value string) {
 // truncation anomaly in that case.
 func (s *eventState) build(scanErr error) *SSEEvent {
 	return buildEvent(s.eventType, s.dataParts, s.id, s.retry,
-		s.rawBuf.Bytes(), s.idSeenCount, scanErr)
+		s.rawBuf.Bytes(), s.idSeenCount, s.anomalies, scanErr)
 }
 
 // buildEvent assembles an SSEEvent from accumulated parser state and
@@ -291,9 +344,10 @@ func buildEvent(
 	id, retry string,
 	raw []byte,
 	idSeenCount int,
+	fieldAnomalies []envelope.Anomaly,
 	scanErr error,
 ) *SSEEvent {
-	var anomalies []envelope.Anomaly
+	anomalies := fieldAnomalies
 	if idSeenCount > 1 {
 		anomalies = append(anomalies, envelope.Anomaly{
 			Type:   envelope.AnomalySSEDuplicateID,
@@ -336,10 +390,20 @@ func parseSSEField(line string) (string, string) {
 	return name, value
 }
 
-// RetryDuration converts an SSEEvent.Retry value to a time.Duration.
-// Not implemented yet (USK-1458 red commit scaffolding).
+// RetryDuration converts an SSEEvent.Retry value (decimal milliseconds)
+// to a time.Duration. A value that is not one or more ASCII digits, or
+// that does not fit in a time.Duration, yields 0, which callers treat as
+// "unset". Shared by the Channel and the session relay so both record the
+// same value.
 func RetryDuration(v string) time.Duration {
-	return 0
+	if !isASCIIDigits(v) {
+		return 0
+	}
+	ms, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || ms > int64(math.MaxInt64/time.Millisecond) {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // copyBytes returns a copy of b.

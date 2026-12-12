@@ -21,7 +21,7 @@ import (
 //   - event: only when Event != ""
 //   - id:    only when ID != ""
 //   - retry: only when Retry > 0; serialized as integer milliseconds
-//     (inverse of parseRetry).
+//     (inverse of RetryDuration).
 //   - data:  one line per "\n"-split chunk of Data; entirely omitted when
 //     Data == "" (avoids the bogus `data: \n` that SSEEvent.String emits).
 //   - Anomalies are record-only metadata and never appear in wire output.
