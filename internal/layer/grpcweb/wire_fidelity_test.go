@@ -325,6 +325,23 @@ func TestRelay_ControlHeaderFieldEdits(t *testing.T) {
 			},
 		},
 		{
+			// "100000000m" would be 9 digits — over the spec's 8 — so the
+			// value is coarsened to seconds.
+			name: "timeout_beyond_8_digits_of_millis_coarsened",
+			mutate: func(t *testing.T, envs []*envelope.Envelope) []*envelope.Envelope {
+				startOf(t, envs).Timeout = 100000000 * time.Millisecond
+				return envs
+			},
+			want: []envelope.KeyValue{
+				{Name: "grpc-timeout", Value: "100000S"},
+				{Name: "Host", Value: "api.example"},
+				{Name: "X-Before", Value: "1"},
+				{Name: "Content-Type", Value: "application/grpc-web+proto"},
+				{Name: "Grpc-Encoding", Value: "identity"},
+				{Name: "X-After", Value: "2"},
+			},
+		},
+		{
 			name: "metadata_replaced_anchors_clamp",
 			mutate: func(t *testing.T, envs []*envelope.Envelope) []*envelope.Envelope {
 				startOf(t, envs).Metadata = []envelope.KeyValue{{Name: "X-Only", Value: "z"}}
