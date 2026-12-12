@@ -154,9 +154,13 @@
 // grpc-encoding, grpc-accept-encoding, grpc-timeout. The stripped values
 // populate ContentType, Encoding, AcceptEncoding, Timeout respectively.
 // Order and casing of remaining Metadata entries are preserved. The raw
-// grpc-timeout / grpc-accept-encoding values of the parsed (first)
+// grpc-timeout / grpc-accept-encoding values of the parsed (last)
 // occurrence are also kept on RawTimeout / RawAcceptEncoding, so the
-// recording shows them verbatim (USK-1452).
+// recording shows them verbatim (USK-1452). A duplicated control header
+// resolves like the native gRPC Layer (USK-1463): content-type to its
+// first occurrence (which also selects base64 vs binary), the grpc-* ones
+// to their last; the Start then carries one
+// AnomalyGRPCDuplicateControlHeader (envelope.GRPCDuplicateControlHeaders).
 //
 // The stripped entries' observed names, raw values and positions are
 // recorded on the per-RPC Opaque, and the opposite-side Send restores them

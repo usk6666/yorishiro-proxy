@@ -118,6 +118,10 @@
 //     metadata are preserved. The raw grpc-timeout / grpc-accept-encoding
 //     values of the parsed (last) occurrence are also kept on RawTimeout /
 //     RawAcceptEncoding, so the recording shows them verbatim (USK-1452).
+//     A duplicated control header resolves like the gRPC-Web Layer
+//     (USK-1463): content-type to its first occurrence, the grpc-* ones to
+//     their last; the Start then carries one
+//     AnomalyGRPCDuplicateControlHeader (envelope.GRPCDuplicateControlHeaders).
 //   - GRPCEndMessage.Trailers excludes grpc-status, grpc-message, and
 //     grpc-status-details-bin. Order and case are preserved.
 //   - The stripped control entries' observed names, raw values and

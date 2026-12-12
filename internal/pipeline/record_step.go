@@ -1874,6 +1874,8 @@ func grpcAnomalyMetadataKey(t envelope.AnomalyType) string {
 		return "grpc_anomaly_lpm_truncated"
 	case envelope.AnomalyGRPCMissingStatus:
 		return "grpc_anomaly_missing_status"
+	case envelope.AnomalyGRPCDuplicateControlHeader:
+		return "grpc_anomaly_duplicate_control_header"
 	default:
 		return ""
 	}
