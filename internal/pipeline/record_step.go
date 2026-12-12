@@ -1874,6 +1874,8 @@ func grpcAnomalyMetadataKey(t envelope.AnomalyType) string {
 		return "grpc_anomaly_lpm_truncated"
 	case envelope.AnomalyGRPCMissingStatus:
 		return "grpc_anomaly_missing_status"
+	case envelope.AnomalyGRPCInvalidStatus:
+		return "grpc_anomaly_invalid_status"
 	case envelope.AnomalyGRPCDuplicateControlHeader:
 		return "grpc_anomaly_duplicate_control_header"
 	default:
@@ -1925,15 +1927,22 @@ func grpcLPMPrefixTruncated(m *envelope.GRPCDataMessage, raw []byte) bool {
 	return false
 }
 
-// projectGRPCEnd projects a GRPCEndMessage. grpc_status is always present
-// (RPC outcome identity); grpc_message and grpc_status_details_bin are
-// conditional on non-empty values. Trailers project via the multimap shape.
-// Parser-detected Anomalies project into stable per-type grpc_anomaly_* keys
-// (USK-660 missing-trailer / unexpected-request-trailer); stream-terminating
-// problems surface as *layer.StreamError elsewhere and never reach this slice.
+// projectGRPCEnd projects a GRPCEndMessage. grpc_status (RPC outcome
+// identity) is present except when Status is 0 and the End carries
+// AnomalyGRPCMissingStatus or AnomalyGRPCInvalidStatus: there Status 0
+// means "no valid grpc-status on the wire", and recording "0" would read as
+// a successful RPC (USK-1459); the anomaly key records what was seen. An
+// edited Status is recorded as usual. grpc_message and
+// grpc_status_details_bin are conditional on non-empty values. Trailers
+// project via the multimap shape. Parser-detected Anomalies project into
+// stable per-type grpc_anomaly_* keys (USK-660 missing-trailer /
+// unexpected-request-trailer); stream-terminating problems surface as
+// *layer.StreamError elsewhere and never reach this slice.
 func projectGRPCEnd(m *envelope.GRPCEndMessage, fl *flow.Flow) {
 	fl.Metadata["grpc_event"] = "end"
-	fl.Metadata["grpc_status"] = strconv.FormatUint(uint64(m.Status), 10)
+	if m.Status != 0 || !hasGRPCStatusAnomaly(m.Anomalies) {
+		fl.Metadata["grpc_status"] = strconv.FormatUint(uint64(m.Status), 10)
+	}
 	if m.Message != "" {
 		fl.Metadata["grpc_message"] = m.Message
 	}
@@ -1950,6 +1959,17 @@ func projectGRPCEnd(m *envelope.GRPCEndMessage, fl *flow.Flow) {
 		}
 		fl.Metadata[key] = a.Detail
 	}
+}
+
+// hasGRPCStatusAnomaly reports whether as marks the End's grpc-status as
+// missing or invalid.
+func hasGRPCStatusAnomaly(as []envelope.Anomaly) bool {
+	for _, a := range as {
+		if a.Type == envelope.AnomalyGRPCMissingStatus || a.Type == envelope.AnomalyGRPCInvalidStatus {
+			return true
+		}
+	}
+	return false
 }
 
 // projectSSE projects an SSEMessage. SSE event fields are independently

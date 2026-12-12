@@ -80,7 +80,8 @@
 //     other entries, content-type included, because in this form the
 //     HEADERS frame is the trailer block. Without any grpc-status (e.g.
 //     a load balancer's bare 503) the End is a Status=0 placeholder
-//     stamped AnomalyGRPCMissingStatus.
+//     stamped AnomalyGRPCMissingStatus. A grpc-status that is not a
+//     decimal uint32 stamps AnomalyGRPCInvalidStatus (USK-1459).
 //   - The opposite-side Send defers that Start's HEADERS and writes it
 //     with the End as ONE HEADERS frame with END_STREAM: the observed
 //     header list, no fabricated content-type or grpc-status. An End

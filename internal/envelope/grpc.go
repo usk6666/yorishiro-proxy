@@ -29,22 +29,49 @@ const (
 	AnomalyGRPCLPMTruncated AnomalyType = "GRPCLPMTruncated"
 )
 
-// AnomalyGRPCMissingStatus marks the GRPCEndMessage the native gRPC Layer
-// synthesizes for a response that ended without any grpc-status (USK-1251):
-// a Receive HEADERS frame carrying END_STREAM but no grpc-status, e.g. a
-// load balancer's bare "HEADERS(:status 503, server: lb, END_STREAM)".
-// There is no RPC status anywhere on the wire, so the End is a Status=0
-// placeholder with Raw=nil, and the opposite-side Send fabricates no
-// grpc-status for it. The native twin of the gRPC-Web
+// AnomalyGRPCMissingStatus marks a Receive GRPCEndMessage of the native
+// gRPC Layer for a response that ended without any grpc-status. Two
+// shapes produce it:
+//
+//   - (USK-1251) a Receive HEADERS frame carrying END_STREAM but no
+//     grpc-status, e.g. a load balancer's bare
+//     "HEADERS(:status 503, server: lb, END_STREAM)": the End is a
+//     synthesized placeholder with Raw=nil.
+//   - (USK-1459) a response trailer block without grpc-status: the End
+//     is the trailer block's (Raw = its HPACK bytes).
+//
+// There is no RPC status anywhere on the wire, so Status 0 means "absent",
+// not OK: RecordStep records no grpc_status for it, and the opposite-side
+// Send fabricates no grpc-status. Request (Send) trailers never get it —
+// grpc-status is response-only. The native twin of the gRPC-Web
 // AnomalyMissingGRPCWebTrailer.
 const AnomalyGRPCMissingStatus AnomalyType = "GRPCMissingStatus"
 
 // AnomalyGRPCInvalidStatus marks a GRPCEndMessage whose grpc-status value
-// is not a decimal uint32 (empty, a word such as "thirteen", a sign, or an
-// overflow). There is no RPC status the value names, so Status stays 0 —
-// meaning "unknown", not OK — and RecordStep does not record grpc_status
-// for it. The observed value is kept in the Detail and on the wire.
+// (the occurrence the Layer parses: the last one) is not a decimal uint32 —
+// empty, a word such as "thirteen", a sign, or an overflow (USK-1459).
+// Surrounding whitespace and leading zeros are accepted, and so is any
+// code outside the registered range. The value names no RPC status, so
+// Status stays 0 — meaning "unknown", not OK — and RecordStep records no
+// grpc_status for it unless the Status was edited. The observed value is
+// kept in the Detail (built by GRPCInvalidStatusAnomaly) and relayed on the
+// wire unchanged. The name is protocol-neutral; only the native gRPC Layer
+// produces it today.
 const AnomalyGRPCInvalidStatus AnomalyType = "GRPCInvalidStatus"
+
+// GRPCInvalidStatusAnomaly returns the AnomalyGRPCInvalidStatus for the
+// observed grpc-status value. Detail is `grpc-status="<value>"` with the
+// value quoted by strconv.Quote (it is attacker-controlled). A Detail that
+// would exceed grpcDuplicateDetailMax drops the value whole and ends with
+// " ...(truncated)"; the full value stays on the wire bytes (Envelope.Raw).
+func GRPCInvalidStatusAnomaly(value string) Anomaly {
+	const prefix = "grpc-status="
+	detail := prefix + strconv.Quote(value)
+	if len(detail) > grpcDuplicateDetailMax {
+		detail = prefix + grpcDuplicateDetailTruncated
+	}
+	return Anomaly{Type: AnomalyGRPCInvalidStatus, Detail: detail}
+}
 
 // AnomalyGRPCDuplicateControlHeader marks a GRPCStartMessage whose header
 // block carried one of the control headers the gRPC / gRPC-Web Layers
@@ -538,9 +565,13 @@ type GRPCEndMessage struct {
 	// that parsed but lacked a terminating trailer LPM, and (2) a real
 	// End attached to a Send-direction request body whose presence of a
 	// trailer LPM is itself anomalous. The native gRPC Layer stamps
-	// AnomalyGRPCMissingStatus on the placeholder End it synthesizes for a
-	// response HEADERS frame that carried END_STREAM without grpc-status
-	// (USK-1251). Variant-recording comparisons
+	// AnomalyGRPCMissingStatus on a response End without any grpc-status —
+	// the placeholder End it synthesizes for a response HEADERS frame that
+	// carried END_STREAM without grpc-status (USK-1251), or the End of a
+	// response trailer block without one (USK-1459) — and
+	// AnomalyGRPCInvalidStatus on an End whose grpc-status is not a
+	// decimal uint32 (USK-1459). With either, Status 0 means "no valid
+	// status on the wire", not OK. Variant-recording comparisons
 	// must NOT inspect this field — parser-derived state is wire-derived,
 	// not user-mutated.
 	Anomalies []Anomaly
