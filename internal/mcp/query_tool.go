@@ -670,6 +670,9 @@ var flowMetadataAnomalyKeyToType = map[string]string{
 	// Native gRPC response that ended without any grpc-status (USK-1251);
 	// recorded on the placeholder End.
 	"grpc_anomaly_missing_status": string(envelope.AnomalyGRPCMissingStatus),
+	// Duplicated gRPC control header on a Start, native or gRPC-Web
+	// (USK-1463).
+	"grpc_anomaly_duplicate_control_header": string(envelope.AnomalyGRPCDuplicateControlHeader),
 	// SSE anomalies (USK-656).
 	"sse_anomaly_missing_data": string(envelope.AnomalySSEMissingData),
 	"sse_anomaly_truncated":    string(envelope.AnomalySSETruncated),

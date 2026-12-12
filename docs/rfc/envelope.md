@@ -361,6 +361,13 @@ type GRPCStartMessage struct {
     // producer such as resend_grpc / fuzz_grpc / RESPOND_GRPC) falls back
     // to the synthesized layout (content-type defaulted to
     // application/grpc first, "te: trailers" on native gRPC requests).
+    //
+    // A control header observed more than once resolves the same way on
+    // both Layers (USK-1463): content-type to its FIRST occurrence (the
+    // value the dispatchers routed on), grpc-encoding / grpc-accept-encoding
+    // / grpc-timeout to their LAST (what grpc-go's server acts on), and the
+    // Start carries one GRPCDuplicateControlHeader anomaly listing every
+    // observed value (recorded as "grpc_anomaly_duplicate_control_header").
     Timeout        time.Duration // grpc-timeout parsed (0 = unset)
     ContentType    string        // application/grpc[+proto|+json|...]
     Encoding       string        // grpc-encoding (identity, gzip, deflate, ...)
@@ -368,7 +375,7 @@ type GRPCStartMessage struct {
 
     // Wire-verbatim values of grpc-timeout / grpc-accept-encoding (USK-1452).
     // Read-only L7 overlay, filled by both Layers from the occurrence they
-    // parse (native gRPC: last; gRPC-Web: first), so it always agrees with
+    // parse (the last one on both, USK-1463), so it always agrees with
     // Timeout / AcceptEncoding — and keeps a value Timeout cannot hold
     // ("soon"). Not a plugin dict key; a plugin that edits Timeout /
     // AcceptEncoding clears the matching field. RecordStep records them on

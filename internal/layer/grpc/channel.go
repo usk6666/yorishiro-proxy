@@ -1581,11 +1581,20 @@ func (c *grpcChannel) sendObservedTrailers(ctx context.Context, env *envelope.En
 // caller can cache it for subsequent LPM re-encoding.
 func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*envelope.GRPCStartMessage, string) {
 	msg := &envelope.GRPCStartMessage{}
+	// USK-1463: a duplicated control header resolves the same way as on
+	// the gRPC-Web Layer — content-type to the FIRST occurrence (the one
+	// dispatch routed on), the grpc-* headers to the LAST (what grpc-go
+	// acts on) — and the duplicate is kept as one anomaly. Every entry is
+	// still forwarded verbatim (headerLayout).
+	contentTypeSeen := false
 	for _, kv := range evt.Headers {
 		name := strings.ToLower(kv.Name)
 		switch name {
 		case "content-type":
-			msg.ContentType = kv.Value
+			if !contentTypeSeen {
+				msg.ContentType = kv.Value
+				contentTypeSeen = true
+			}
 			continue
 		case "grpc-encoding":
 			msg.Encoding = kv.Value
@@ -1611,6 +1620,9 @@ func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*enve
 			Name:  kv.Name,
 			Value: kv.Value,
 		})
+	}
+	if a, ok := envelope.GRPCDuplicateControlHeaders(evt.Headers); ok {
+		msg.Anomalies = append(msg.Anomalies, a)
 	}
 
 	// Service / Method on the request side derive from :path; on the

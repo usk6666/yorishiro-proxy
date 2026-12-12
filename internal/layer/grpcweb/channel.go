@@ -365,16 +365,6 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 	// skip this entire block by design.
 	c.maybeFireEncodedFormRecord(env, dir, bodyBytes, isBase64)
 
-	// Extract gRPC-specific metadata fields.
-	// USK-1452: the raw grpc-timeout / grpc-accept-encoding values ride on
-	// the Start next to the parsed fields, from the same (first)
-	// occurrence, so the recording can show the wire value.
-	encoding := strings.TrimSpace(headerGet(msg.Headers, "grpc-encoding"))
-	rawAcceptEnc, hasAcceptEnc := headerLookup(msg.Headers, "grpc-accept-encoding")
-	acceptEnc := splitCSV(rawAcceptEnc)
-	rawTimeout, hasTimeout := headerLookup(msg.Headers, "grpc-timeout")
-	timeout := parseGRPCTimeout(rawTimeout)
-
 	// Service/Method derivation. On the request side (Direction=Send for
 	// RoleServer Next, Direction=Send for assembled outbound) the path is
 	// authoritative. On the response side (Direction=Receive) the path is
@@ -399,21 +389,9 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 	}
 
 	// Build GRPCStartMessage with stripped Metadata.
-	start := &envelope.GRPCStartMessage{
-		Service:        service,
-		Method:         method,
-		Metadata:       stripStartHeaders(msg.Headers),
-		Timeout:        timeout,
-		ContentType:    contentType,
-		Encoding:       encoding,
-		AcceptEncoding: acceptEnc,
-
-		RawTimeout:        rawTimeout,
-		RawAcceptEncoding: rawAcceptEnc,
-
-		RawTimeoutPresent:        hasTimeout,
-		RawAcceptEncodingPresent: hasAcceptEnc,
-	}
+	start := startFromHeaders(msg.Headers, contentType)
+	start.Service, start.Method = service, method
+	encoding := start.Encoding
 	applyRequestOverlay(start, msg, dir)
 	carryTruncatedBody(start, msg)
 	// Before DecodeBody: the malformed-body passthrough Start
@@ -1363,7 +1341,8 @@ func headerHas(kvs []envelope.KeyValue, name string) bool {
 }
 
 // headerGet returns the first matching value for name (case-insensitive),
-// or "" if absent.
+// or "" if absent. The Start's content-type uses it (first occurrence,
+// matching dispatch); the grpc-* control headers use headerLookupLast.
 func headerGet(kvs []envelope.KeyValue, name string) string {
 	v, _ := headerLookup(kvs, name)
 	return v
@@ -1375,6 +1354,54 @@ func headerLookup(kvs []envelope.KeyValue, name string) (string, bool) {
 	for _, kv := range kvs {
 		if strings.EqualFold(kv.Name, name) {
 			return kv.Value, true
+		}
+	}
+	return "", false
+}
+
+// startFromHeaders builds the Start's header-derived fields: Metadata with
+// the D7 control headers stripped, and those control headers parsed into
+// their structured fields. contentType is the first content-type (the one
+// dispatch routed on and base64 detection used).
+//
+// USK-1452: the raw grpc-timeout / grpc-accept-encoding values ride on the
+// Start next to the parsed fields, from the same occurrence, so the
+// recording can show the wire value.
+//
+// USK-1463: a duplicated grpc-* control header resolves to its LAST
+// occurrence, as on the native gRPC Layer, while content-type stays FIRST;
+// the duplicate itself is kept as one anomaly on the Start. Every entry is
+// still forwarded verbatim (headerLayout).
+func startFromHeaders(headers []envelope.KeyValue, contentType string) *envelope.GRPCStartMessage {
+	rawEncoding, _ := headerLookupLast(headers, "grpc-encoding")
+	rawAcceptEnc, hasAcceptEnc := headerLookupLast(headers, "grpc-accept-encoding")
+	rawTimeout, hasTimeout := headerLookupLast(headers, "grpc-timeout")
+	start := &envelope.GRPCStartMessage{
+		Metadata:       stripStartHeaders(headers),
+		Timeout:        parseGRPCTimeout(rawTimeout),
+		ContentType:    contentType,
+		Encoding:       strings.TrimSpace(rawEncoding),
+		AcceptEncoding: splitCSV(rawAcceptEnc),
+
+		RawTimeout:        rawTimeout,
+		RawAcceptEncoding: rawAcceptEnc,
+
+		RawTimeoutPresent:        hasTimeout,
+		RawAcceptEncodingPresent: hasAcceptEnc,
+	}
+	if a, ok := envelope.GRPCDuplicateControlHeaders(headers); ok {
+		start.Anomalies = append(start.Anomalies, a)
+	}
+	return start
+}
+
+// headerLookupLast is headerLookup returning the LAST matching value: the
+// occurrence a duplicated grpc-* control header resolves to on both gRPC
+// Layers (USK-1463).
+func headerLookupLast(kvs []envelope.KeyValue, name string) (string, bool) {
+	for i := len(kvs) - 1; i >= 0; i-- {
+		if strings.EqualFold(kvs[i].Name, name) {
+			return kvs[i].Value, true
 		}
 	}
 	return "", false
