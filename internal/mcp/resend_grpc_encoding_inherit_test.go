@@ -223,3 +223,30 @@ func TestBuildResendGRPCPlan_RecordedUnsupportedEncoding(t *testing.T) {
 		}
 	})
 }
+
+// TestBuildResendGRPCPlan_RecordedEncodingCaseInsensitive: the gRPC Layer
+// lowercases and trims grpc-encoding before choosing a codec, so a recorded
+// "GZIP" / " Gzip " is compressible. compressed=true must be accepted, and
+// the recorded value must still be forwarded verbatim on the Start.
+func TestBuildResendGRPCPlan_RecordedEncodingCaseInsensitive(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	s := &Server{flowStore: NewFlowStore(store, nil)}
+
+	for _, enc := range []string{"GZIP", "Gzip", " gzip ", "Identity"} {
+		t.Run(enc, func(t *testing.T) {
+			t.Parallel()
+			id := recordUSK1462GRPCStream(t, store, enc)
+			plan, err := s.buildResendGRPCPlan(context.Background(), &resendGRPCInput{
+				FlowID:   id,
+				Messages: []resendGRPCData{{Payload: "x", Compressed: true}},
+			})
+			if err != nil {
+				t.Fatalf("buildResendGRPCPlan: %v (want a plan: the gRPC Layer compresses %q)", err, enc)
+			}
+			if got := usk1462StartMessage(t, plan).Encoding; got != enc {
+				t.Errorf("GRPCStartMessage.Encoding = %q, want %q verbatim", got, enc)
+			}
+		})
+	}
+}
