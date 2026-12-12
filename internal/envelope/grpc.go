@@ -346,34 +346,85 @@ func (m *GRPCStartMessage) CloneMessage() Message {
 	}
 }
 
+// grpcTimeoutMaxValue is the largest TimeoutValue the gRPC over HTTP/2
+// spec allows: at most 8 ASCII digits.
+const grpcTimeoutMaxValue = 99999999
+
+// grpcTimeoutUnit is one grpc-timeout TimeoutUnit.
+type grpcTimeoutUnit struct {
+	d    time.Duration
+	name string
+}
+
+// grpcTimeoutUnitsFineToCoarse lists the units the formatters coarsen
+// into, finest first. Nanoseconds is absent: every unit coarser than it is
+// tried only after the exact rendering did not fit.
+var grpcTimeoutUnitsFineToCoarse = []grpcTimeoutUnit{
+	{time.Microsecond, "u"},
+	{time.Millisecond, "m"},
+	{time.Second, "S"},
+	{time.Minute, "M"},
+	{time.Hour, "H"},
+}
+
+// formatGRPCTimeoutCeil renders d (> 0) in the finest of units whose
+// rounded-up value fits in 8 digits. Rounding up never shortens the
+// deadline. time.Duration tops out near 2,562,048 hours, so the hour unit
+// always fits.
+func formatGRPCTimeoutCeil(d time.Duration, units []grpcTimeoutUnit) string {
+	for _, u := range units {
+		v := int64(d / u.d)
+		if d%u.d != 0 {
+			v++
+		}
+		if v <= grpcTimeoutMaxValue {
+			return strconv.FormatInt(v, 10) + u.name
+		}
+	}
+	// Unreachable for the unit lists above: d/time.Hour < 2,562,048.
+	return strconv.FormatInt(int64(d/time.Hour)+1, 10) + "H"
+}
+
 // FormatGRPCTimeoutLargestUnit renders d as a grpc-timeout value in the
 // largest unit that divides it exactly ("1S", "1500m", "250u", ...), the
 // form the native gRPC Layer sends for an edited or synthetic Timeout.
-// Returns "" for d <= 0. USK-1452.
+// A value longer than 8 digits is coarsened (rounded up) to stay within
+// the spec's 8 digits, in the finest unit whose rounded-up value fits ("123456789n" becomes "123457u"). Returns "" for
+// d <= 0. USK-1452, USK-1464.
 func FormatGRPCTimeoutLargestUnit(d time.Duration) string {
 	if d <= 0 {
 		return ""
 	}
+	var v int64
+	var unit string
 	switch {
 	case d%time.Hour == 0:
-		return strconv.FormatInt(int64(d/time.Hour), 10) + "H"
+		v, unit = int64(d/time.Hour), "H"
 	case d%time.Minute == 0:
-		return strconv.FormatInt(int64(d/time.Minute), 10) + "M"
+		v, unit = int64(d/time.Minute), "M"
 	case d%time.Second == 0:
-		return strconv.FormatInt(int64(d/time.Second), 10) + "S"
+		v, unit = int64(d/time.Second), "S"
 	case d%time.Millisecond == 0:
-		return strconv.FormatInt(int64(d/time.Millisecond), 10) + "m"
+		v, unit = int64(d/time.Millisecond), "m"
 	case d%time.Microsecond == 0:
-		return strconv.FormatInt(int64(d/time.Microsecond), 10) + "u"
+		v, unit = int64(d/time.Microsecond), "u"
 	default:
-		return strconv.FormatInt(int64(d), 10) + "n"
+		v, unit = int64(d), "n"
 	}
+	if v <= grpcTimeoutMaxValue {
+		return strconv.FormatInt(v, 10) + unit
+	}
+	return formatGRPCTimeoutCeil(d, grpcTimeoutUnitsFineToCoarse)
 }
 
 // FormatGRPCTimeoutMillis renders d as a grpc-timeout value in whole
 // milliseconds ("1000m"; sub-millisecond rounds up to "1m"), the form the
-// gRPC-Web Layer sends for an edited or synthetic Timeout. Returns "" for
-// d <= 0. USK-1452.
+// gRPC-Web Layer sends for an edited or synthetic Timeout. A sub-ms
+// remainder above 1ms is truncated. A millisecond count longer than 8
+// digits is coarsened (rounded up) to stay within the spec's 8 digits, in
+// the finest of seconds, minutes, hours whose rounded-up value fits ("100000000m" becomes "100000S"). Note the
+// asymmetry: the millisecond form truncates, the coarser forms round up.
+// Returns "" for d <= 0. USK-1452, USK-1464.
 func FormatGRPCTimeoutMillis(d time.Duration) string {
 	if d <= 0 {
 		return ""
@@ -382,7 +433,10 @@ func FormatGRPCTimeoutMillis(d time.Duration) string {
 	if ms <= 0 {
 		ms = 1
 	}
-	return strconv.FormatInt(ms, 10) + "m"
+	if ms <= grpcTimeoutMaxValue {
+		return strconv.FormatInt(ms, 10) + "m"
+	}
+	return formatGRPCTimeoutCeil(d, grpcTimeoutUnitsFineToCoarse[2:])
 }
 
 // GRPCDataMessage carries one length-prefixed gRPC message (LPM),

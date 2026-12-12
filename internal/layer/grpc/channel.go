@@ -1762,8 +1762,9 @@ func parseGRPCTimeout(v string) time.Duration {
 
 // formatGRPCTimeout serializes a time.Duration to "<n><unit>". Picks the
 // largest unit that yields a non-fractional integer, with a fallback to
-// nanoseconds for sub-microsecond values. Empty for zero/negative. The
-// shared envelope formatter is also what RecordStep renders an edited
+// nanoseconds for sub-microsecond values; a value longer than 8 digits is
+// coarsened (rounded up) to stay within the spec's 8 digits. Empty for
+// zero/negative. The shared envelope formatter is also what RecordStep renders an edited
 // native Timeout with, so the recording matches what this Layer sends
 // (USK-1452).
 func formatGRPCTimeout(d time.Duration) string {
