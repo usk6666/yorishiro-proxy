@@ -385,6 +385,7 @@ type GRPCStartMessage struct {
     // "grpc_timeout" / "grpc_accept_encoding" (not Flow.Headers), falling
     // back to a rendering of the parsed field in the form that protocol's
     // Layer sends (gRPC-Web: whole milliseconds; native: largest exact unit;
+    // either coarsened (rounded up) to stay within the spec's 8 digits;
     // accept-encoding joined with ",") when the overlay is empty; the key is
     // omitted when neither is set. The *Present flags tell a header sent
     // with an empty value (recorded as "") from an absent one. Intercept

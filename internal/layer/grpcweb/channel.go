@@ -1888,7 +1888,9 @@ func reconcileBodyFraming(headers []envelope.KeyValue, bodyLen int) []envelope.K
 }
 
 // formatGRPCTimeout returns a grpc-timeout-formatted string. The simplest
-// safe choice is milliseconds with the 'm' unit for any positive duration.
+// safe choice is milliseconds with the 'm' unit for any positive duration;
+// a millisecond count longer than 8 digits is coarsened (rounded up) to
+// stay within the spec's 8 digits.
 // The shared envelope formatter is also what RecordStep renders an edited
 // gRPC-Web Timeout with, so the recording matches what this Layer sends
 // (USK-1452).
