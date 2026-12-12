@@ -490,8 +490,13 @@ func (c *wsChannel) buildEnvelope(frame *Frame, raw []byte, dir envelope.Directi
 		Message:   msg,
 		Context:   envCtx,
 	}
-	if inflated != nil && inflated.truncated {
-		c.markDecompressedTooLarge(out, msg, inflated, ds.params)
+	if inflated != nil {
+		if inflated.truncated {
+			c.markDecompressedTooLarge(msg, inflated)
+		}
+		if inflated.truncated || inflated.fragmented {
+			out.Opaque = newReceivedFrame(out, msg, inflated, ds.params, c.opts.decompressCap())
+		}
 	}
 	return out, nil
 }
@@ -506,7 +511,9 @@ func (c *wsChannel) buildEnvelope(frame *Frame, raw []byte, dir envelope.Directi
 //
 // The returned inflateResult is non-nil when a whole message was
 // decompressed on this frame (a single-frame message or the FIN of a
-// fragmented one); buildEnvelope consults it for the over-cap handling.
+// fragmented one); buildEnvelope consults it for the over-cap handling
+// and, for the FIN of a fragmented message, the receivedFrame snapshot
+// the relaying Send forwards it with (USK-1272).
 func (c *wsChannel) applyDeflate(frame *Frame, dir envelope.Direction, msg *envelope.WSMessage) (*inflateResult, *layer.StreamError) {
 	ds := c.deflateForDirection(dir)
 	bufPtr, onPtr := c.fragStateForDirection(dir)
@@ -556,13 +563,23 @@ func (c *wsChannel) applyDeflate(frame *Frame, dir envelope.Direction, msg *enve
 			return nil, nil
 		}
 		// FIN continuation: reassemble + decompress, surface decoded.
+		// The window before the message is kept for the relaying Send,
+		// which forwards this frame as received (USK-1272).
 		*bufPtr = append(*bufPtr, frame.Payload...)
+		var before []byte
+		if ds.params.contextTakeover {
+			before = ds.window()
+		}
 		res, err := ds.inflate(*bufPtr, c.opts.frameCap(), c.opts.decompressCap())
 		if err != nil {
 			return nil, &layer.StreamError{
 				Code:   layer.ErrorProtocol,
 				Reason: "ws: deflate: " + err.Error(),
 			}
+		}
+		res.fragmented = true
+		if res.windowBefore == nil {
+			res.windowBefore = before
 		}
 		// Reset the buffer state.
 		*bufPtr = (*bufPtr)[:0]
@@ -657,6 +674,16 @@ func (c *wsChannel) populateCloseFields(msg *envelope.WSMessage, frame *Frame) {
 // compresses Payload and sets RSV1 in the wire frame. Otherwise the
 // payload is written verbatim.
 //
+// Fragmented compressed messages (USK-1272): a non-final fragment's
+// Payload is already the compressed bytes, so it is written as-is, with
+// RSV1 on the message's first frame only (RFC 7692 §6.1). The final
+// fragment carries the whole inflated message and cannot be compressed
+// again (the peer's inflater has consumed the earlier fragments): it is
+// forwarded as the received frame or refused, like an over-cap message.
+// Under context takeover every compressed fragment written — on the
+// Message path or as raw wins — feeds one send-side accumulator that is
+// inflated at the FIN, so the send window follows the peer's.
+//
 // Raw wins (RFC-001 §9.3 D4, USK-1238): when env.RawWins() holds (a
 // plugin assigned msg["raw"]), env.Raw is written to the wire verbatim
 // in one Write and the WSMessage is ignored — no re-mask, no RSV
@@ -688,15 +715,16 @@ func (c *wsChannel) Send(ctx context.Context, env *envelope.Envelope) error {
 		return c.sendRawWins(ctx, env.Raw)
 	}
 
-	// A message the receiving Layer truncated at its decompression cap
-	// cannot be rebuilt from WSMessage: it is forwarded as the received
-	// frame or refused (USK-1321).
+	// A message the receiving Layer truncated at its decompression cap,
+	// or the final fragment of a fragmented compressed message, cannot be
+	// rebuilt from WSMessage: it is forwarded as the received frame or
+	// refused (USK-1321, USK-1272).
 	if snap, ok := receivedFrameOf(env, msg); ok {
 		return c.sendReceivedFrame(ctx, snap, msg)
 	}
 
 	wireDir := c.sendDirection()
-	c.resetRawWinsFragState(ctx, wireDir, byte(msg.Opcode))
+	c.resetSendFragState(wireDir, byte(msg.Opcode))
 
 	frame := &Frame{
 		Fin:    msg.Fin,
@@ -719,21 +747,36 @@ func (c *wsChannel) Send(ctx context.Context, env *envelope.Envelope) error {
 		return se
 	}
 
-	// Apply per-direction compression if requested.
-	if payload, err = c.compressForSend(msg, wireDir, frame, payload); err != nil {
+	// A non-final fragment of a compressed message is already
+	// compressed; any other compressed message is compressed here.
+	ds := c.deflateForDirection(wireDir)
+	fragment := msg.Compressed && !msg.Fin && ds != nil
+	if fragment {
+		frame.RSV1 = msg.Opcode != envelope.WSContinuation
+	} else if payload, err = c.compressForSend(msg, wireDir, frame, payload); err != nil {
 		return err
 	}
 
-	// Cap pre-mask payload size.
-	if se := c.checkSendPayloadSize(uint64(len(payload))); se != nil {
+	frame.Payload = payload
+	if err := c.writeSendFrame(frame); err != nil {
+		return err
+	}
+	if fragment {
+		c.trackSentCompressedFrame(ctx, ds, frame)
+	}
+	return nil
+}
+
+// writeSendFrame applies the max_frame_size cap to frame's pre-mask
+// payload, masks it as this Role requires and writes it. Any failure
+// terminates the Channel.
+func (c *wsChannel) writeSendFrame(frame *Frame) error {
+	if se := c.checkSendPayloadSize(uint64(len(frame.Payload))); se != nil {
 		return se
 	}
-	frame.Payload = payload
-
 	if se := c.applySendMask(frame); se != nil {
 		return se
 	}
-
 	if werr := WriteFrame(c.layer.writer, frame); werr != nil {
 		se := &layer.StreamError{
 			Code:   layer.ErrorAborted,
@@ -764,7 +807,9 @@ func (c *wsChannel) checkSendPayloadSize(n uint64) *layer.StreamError {
 // compressForSend compresses payload with the send direction's deflate
 // state when msg is flagged Compressed and the direction negotiated
 // permessage-deflate, setting frame.RSV1. Otherwise payload is returned
-// unchanged. A compress failure terminates the Channel.
+// unchanged. A compress failure terminates the Channel. Only single-frame
+// messages reach it: fragments of a compressed message are written as
+// received (see Send).
 func (c *wsChannel) compressForSend(msg *envelope.WSMessage, wireDir envelope.Direction, frame *Frame, payload []byte) ([]byte, error) {
 	if !msg.Compressed || !c.opts.deflateEnabled {
 		return payload, nil

@@ -114,9 +114,15 @@ type inflateResult struct {
 	// windowBefore / windowAfter are copies of the LZ77 window before and
 	// after this message. Populated only for a truncated message under
 	// context takeover; the Send side uses them to forward the received
-	// frame verbatim while keeping its compressor window in step.
+	// frame verbatim while keeping its compressor window in step. The
+	// receiving Channel also sets windowBefore for the FIN of a fragmented
+	// message under context takeover (USK-1272).
 	windowBefore []byte
 	windowAfter  []byte
+
+	// fragmented reports that the message arrived as several frames and
+	// was inflated on its FIN frame. Set by the receiving Channel.
+	fragmented bool
 }
 
 // decompress decompresses a permessage-deflate payload and returns at most
@@ -343,6 +349,64 @@ func windowSuffix(b []byte, span int) []byte {
 		return b[len(b)-span:]
 	}
 	return b
+}
+
+// window returns a copy of this state's LZ77 window.
+func (ds *deflateState) window() []byte {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	return cloneBytes(ds.dict)
+}
+
+// advanceWindow inflates one whole compressed message under context
+// takeover only to advance this state's LZ77 window, as inflate does,
+// without retaining the plaintext: the send side needs the window the
+// peer's inflater ends with, not the message. The output streams through
+// drainIntoWindow's fixed buffer, so a fragmented deflate bomb relayed
+// through the sending Layer costs inflate CPU but no allocation sized by
+// the decompression cap. Acceptance mirrors inflate: an empty payload is
+// a no-op, an over-inCap payload or a message that decodes to nothing
+// before an unexpected EOF is an error, and the window is left unchanged
+// on error.
+func (ds *deflateState) advanceWindow(payload []byte, inCap int64) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if len(payload) == 0 {
+		return nil
+	}
+	if inCap <= 0 {
+		inCap = maxCompressedPayloadSize
+	}
+	if int64(len(payload)) > inCap {
+		return fmt.Errorf("deflate decompress: compressed payload too large: %d > %d", len(payload), inCap)
+	}
+	if err := checkAllocationOverflow(len(payload), len(flateTrailer)); err != nil {
+		return err
+	}
+	src := make([]byte, len(payload)+len(flateTrailer))
+	copy(src, payload)
+	copy(src[len(payload):], flateTrailer)
+
+	var reader io.ReadCloser
+	if len(ds.dict) > 0 {
+		reader = flate.NewReaderDict(bytes.NewReader(src), ds.dict)
+	} else {
+		reader = flate.NewReader(bytes.NewReader(src))
+	}
+	defer reader.Close()
+
+	// Read at most one byte the way inflate's readDecompressed does, so a
+	// message inflate rejects is rejected here too, then drain the rest.
+	head, _, err := ds.readDecompressed(reader, 0)
+	if err != nil {
+		return err
+	}
+	window, _, err := drainIntoWindow(reader, appendWindow(ds.dict, head))
+	if err != nil {
+		return err
+	}
+	ds.dict = window
+	return nil
 }
 
 // setWindow replaces this state's LZ77 window with a copy of window. Used
