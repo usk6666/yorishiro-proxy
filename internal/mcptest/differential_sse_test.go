@@ -123,10 +123,18 @@ func TestParseDifferentialSSE_ReferenceModel(t *testing.T) {
 			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "5"), diffSSEEv("", "y", "", "9")},
 		},
 		{
-			name:   "leading BOM is skipped",
+			// The BOM is skipped for fields only: the first block's raw
+			// bytes start at stream offset 0, BOM included (USK-1457).
+			name:   "leading BOM is skipped for fields, kept in the first block",
 			stream: "\xef\xbb\xbfdata: x\n\n",
 			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "")},
-			blocks: []string{"data: x\n\n"},
+			blocks: []string{"\xef\xbb\xbfdata: x\n\n"},
+		},
+		{
+			name:   "BOM at a later block is not skipped, double BOM skips one",
+			stream: "\xef\xbb\xbf\xef\xbb\xbfdata: x\nid: 1\n\n\xef\xbb\xbfdata: y\nid: 2\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "", "1", ""), diffSSEEv("", "", "2", "")},
+			blocks: []string{"\xef\xbb\xbf\xef\xbb\xbfdata: x\nid: 1\n\n", "\xef\xbb\xbfdata: y\nid: 2\n\n"},
 		},
 		{
 			name:   "incomplete trailing block is rest, not an event",

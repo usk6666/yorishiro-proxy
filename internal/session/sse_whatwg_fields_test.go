@@ -74,7 +74,7 @@ func TestRelaySSEEvent_WHATWGIgnoredFields(t *testing.T) {
 			var client bytes.Buffer
 			nextSeq := 1
 			if err := relaySSEEvent(context.Background(), p, &client, []byte(tt.raw), false,
-				"stream-usk1458", envelope.EnvelopeContext{}, &nextSeq); err != nil {
+				"stream-usk1458", envelope.EnvelopeContext{}, &nextSeq, false); err != nil {
 				t.Fatalf("relaySSEEvent: %v", err)
 			}
 			if client.String() != tt.raw {

@@ -49,16 +49,20 @@ type differentialSSEBlock struct {
 
 // parseDifferentialSSE splits stream into blocks. rest holds the bytes
 // after the last blank line, which the standard discards at end of
-// stream (an incomplete block is never dispatched). A leading UTF-8 BOM
-// is skipped and belongs to no block.
+// stream (an incomplete block is never dispatched). One UTF-8 BOM at the
+// start of the stream is skipped when interpreting the first line's
+// field, but it stays in the first block's raw bytes: the recording keeps
+// the wire bytes as observed (USK-1457).
 func parseDifferentialSSE(stream []byte) (blocks []differentialSSEBlock, rest []byte) {
-	stream = bytes.TrimPrefix(stream, []byte("\xef\xbb\xbf"))
 	start := 0
 	var st differentialSSEBlockState
 	for off := 0; off < len(stream); {
 		line, next, ok := differentialSSELine(stream, off)
 		if !ok {
 			break
+		}
+		if off == 0 {
+			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
 		}
 		off = next
 		if len(line) == 0 {

@@ -2119,6 +2119,9 @@ func driveSSEEventLoop(
 	// loop, and settle releases it only after the Result was dispatched.
 	pctx, settle := liveConnSettler(ctx)
 	defer settle()
+	// streamStart marks the first cut of the stream: only its leading
+	// UTF-8 BOM is skipped when parsing (WHATWG HTML §9.2.6, USK-1457).
+	streamStart := true
 	for {
 		settle()
 		if err := ctx.Err(); err != nil {
@@ -2132,7 +2135,7 @@ func driveSSEEventLoop(
 			return rerr
 		}
 		if len(raw) > 0 {
-			if err := deliverOneSSEEvent(pctx, p, clientWriter, raw, chunkedTE, streamID, flowCtx, nextSeq); err != nil {
+			if err := deliverOneSSEEvent(pctx, p, clientWriter, raw, chunkedTE, streamID, flowCtx, nextSeq, streamStart); err != nil {
 				// USK-903: propagate ErrClientGoneAcked to OnComplete
 				// so the projection layer can stamp the
 				// "terminated_by=client" attribution tag instead of
@@ -2141,6 +2144,7 @@ func driveSSEEventLoop(
 				// ErrClientGoneAcked as a graceful terminal like nil/EOF).
 				return err
 			}
+			streamStart = false
 		}
 		if errors.Is(rerr, io.EOF) {
 			return finalizeSSEEventLoop(clientWriter, chunkedTE)
@@ -2345,8 +2349,9 @@ func deliverOneSSEEvent(
 	streamID string,
 	flowCtx envelope.EnvelopeContext,
 	nextSeq *int,
+	streamStart bool,
 ) error {
-	deliverErr := relaySSEEvent(ctx, p, clientWriter, raw, chunkedTE, streamID, flowCtx, nextSeq)
+	deliverErr := relaySSEEvent(ctx, p, clientWriter, raw, chunkedTE, streamID, flowCtx, nextSeq, streamStart)
 	if deliverErr == nil {
 		return nil
 	}
@@ -2652,7 +2657,11 @@ func runUpgradeSSEOverH2(
 // Pipeline, and (when Action != Drop) the client write path. Caller
 // passes the upstream chunked-TE flag and a pointer to the running
 // per-stream sequence counter; relaySSEEvent stamps the next Sequence on
-// the envelope before the Pipeline run.
+// the envelope before the Pipeline run. streamStart is true only for the
+// stream's first cut: a leading UTF-8 BOM there is skipped when parsing
+// the fields (WHATWG HTML §9.2.6) but stays in Envelope.Raw and on the
+// wire; a mutated event's re-encode is canonical and carries no BOM
+// (USK-1457).
 //
 // Comment-only blocks (parser returns (nil, nil) per WHATWG HTML §9.2 /
 // USK-886) bypass the Pipeline and pass through to the client verbatim
@@ -2676,9 +2685,9 @@ func relaySSEEvent(
 	streamID string,
 	flowCtx envelope.EnvelopeContext,
 	nextSeq *int,
+	streamStart bool,
 ) error {
-	parser := sse.NewSSEParser(bytes.NewReader(raw), len(raw)+1)
-	ev, perr := parser.Next()
+	ev, perr := sse.ParseEventBlock(raw, streamStart)
 	// Comment-only blocks / parser-only-EOF: pass raw bytes through
 	// without Pipeline involvement. Pipeline records nothing for these
 	// per the SSE projection contract (they are not events).
