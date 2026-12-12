@@ -204,3 +204,31 @@ func TestChannel_DuplicateGRPCEncodingDrivesDecompression(t *testing.T) {
 		})
 	}
 }
+
+// TestChannel_GRPCEncodingKeptVerbatim: Start.Encoding is the grpc-encoding
+// value exactly as observed (no whitespace trimming), matching the
+// gRPC-Web Layer (internal/layer/grpcweb twin of this test), while the
+// codec lookup still tolerates the surrounding whitespace.
+func TestChannel_GRPCEncodingKeptVerbatim(t *testing.T) {
+	t.Parallel()
+	original := []byte("compressed body")
+	headers := []envelope.KeyValue{
+		{Name: "content-type", Value: "application/grpc"},
+		{Name: "grpc-encoding", Value: "gzip "},
+	}
+	envs := nextNative(t, envelope.Send, headers, makeLPM(true, gzipCompress(t, original)))
+	sm, ok := envs[0].Message.(*envelope.GRPCStartMessage)
+	if !ok {
+		t.Fatalf("envs[0] = %T, want *GRPCStartMessage", envs[0].Message)
+	}
+	if sm.Encoding != "gzip " {
+		t.Errorf("Encoding = %q, want %q (wire value, untrimmed)", sm.Encoding, "gzip ")
+	}
+	dm, ok := envs[1].Message.(*envelope.GRPCDataMessage)
+	if !ok {
+		t.Fatalf("envs[1] = %T, want *GRPCDataMessage", envs[1].Message)
+	}
+	if string(dm.Payload) != string(original) {
+		t.Errorf("Payload = %q, want %q (gzip-decoded)", dm.Payload, original)
+	}
+}

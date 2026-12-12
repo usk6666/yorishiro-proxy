@@ -1,6 +1,9 @@
 package envelope
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestGRPCDuplicateControlHeaders_Detail pins the shared detector both
 // gRPC Layers use, so a duplicated control header yields a byte-identical
@@ -97,6 +100,61 @@ func TestGRPCDuplicateControlHeaders_Detail(t *testing.T) {
 			}
 			if a.Detail != tt.wantDetail {
 				t.Errorf("Detail = %q, want %q", a.Detail, tt.wantDetail)
+			}
+		})
+	}
+}
+
+// TestGRPCDuplicateControlHeaders_DetailCapped: the Detail is bounded
+// (4096 bytes plus the truncation marker) however large the duplicated
+// values are, so a header list at the hpack cap cannot blow one Start's
+// metadata up to megabytes (strconv.Quote can quadruple non-printable
+// bytes). The truncation is visible in the Detail itself.
+func TestGRPCDuplicateControlHeaders_DetailCapped(t *testing.T) {
+	const (
+		wantMax = 4096
+		marker  = " ...(truncated)"
+	)
+	big := strings.Repeat("\x01", 64*1024)
+	tests := []struct {
+		name    string
+		headers []KeyValue
+		prefix  string
+	}{
+		{
+			name: "few_huge_values",
+			headers: []KeyValue{
+				{Name: "grpc-timeout", Value: big},
+				{Name: "grpc-timeout", Value: big},
+			},
+			prefix: `grpc-timeout=[`,
+		},
+		{
+			name: "many_small_values",
+			headers: func() []KeyValue {
+				kvs := []KeyValue{{Name: "grpc-encoding", Value: "identity"}}
+				for i := 0; i < 10000; i++ {
+					kvs = append(kvs, KeyValue{Name: "grpc-encoding", Value: "gzip"})
+				}
+				return kvs
+			}(),
+			prefix: `grpc-encoding=["identity","gzip","gzip"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, ok := GRPCDuplicateControlHeaders(tt.headers)
+			if !ok {
+				t.Fatal("ok = false, want true")
+			}
+			if len(a.Detail) > wantMax+len(marker) {
+				t.Errorf("len(Detail) = %d, want <= %d", len(a.Detail), wantMax+len(marker))
+			}
+			if !strings.HasSuffix(a.Detail, marker) {
+				t.Errorf("Detail does not end with %q: ...%q", marker, a.Detail[max(0, len(a.Detail)-40):])
+			}
+			if !strings.HasPrefix(a.Detail, tt.prefix) {
+				t.Errorf("Detail = %.80q..., want prefix %q", a.Detail, tt.prefix)
 			}
 		})
 	}

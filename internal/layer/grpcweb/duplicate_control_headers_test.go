@@ -205,3 +205,42 @@ func TestChannel_DuplicateGRPCEncodingDrivesDecompression(t *testing.T) {
 		})
 	}
 }
+
+// TestChannel_GRPCEncodingKeptVerbatim: Start.Encoding is the grpc-encoding
+// value exactly as observed (no whitespace trimming), matching the native
+// gRPC Layer (internal/layer/grpc twin of this test), while the codec
+// lookup still tolerates the surrounding whitespace. An HTTP/2 carrier can
+// deliver "gzip " untrimmed; HTTP/1.x already strips OWS at parse time.
+func TestChannel_GRPCEncodingKeptVerbatim(t *testing.T) {
+	original := []byte("compressed body")
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	if _, err := gw.Write(original); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	headers := []envelope.KeyValue{
+		{Name: "content-type", Value: "application/grpc-web+proto"},
+		{Name: "grpc-encoding", Value: "gzip "},
+	}
+	envs := drainGRPCWeb(t, true, headers, EncodeFrame(false, true, gz.Bytes()))
+	if len(envs) < 2 {
+		t.Fatalf("got %d envelopes, want Start+Data", len(envs))
+	}
+	sm, ok := envs[0].Message.(*envelope.GRPCStartMessage)
+	if !ok {
+		t.Fatalf("envs[0] = %T, want *GRPCStartMessage", envs[0].Message)
+	}
+	if sm.Encoding != "gzip " {
+		t.Errorf("Encoding = %q, want %q (wire value, untrimmed)", sm.Encoding, "gzip ")
+	}
+	dm, ok := envs[1].Message.(*envelope.GRPCDataMessage)
+	if !ok {
+		t.Fatalf("envs[1] = %T, want *GRPCDataMessage", envs[1].Message)
+	}
+	if !bytes.Equal(dm.Payload, original) {
+		t.Errorf("Payload = %q, want %q (gzip-decoded)", dm.Payload, original)
+	}
+}
