@@ -30,7 +30,12 @@ const defaultBoundaryBufSize = 4096
 //
 // A CR that ends the bytes read so far is held until the next byte (or
 // EOF) shows whether it is half of a CRLF, so a CRLF split across reads
-// is never taken for a CR blank line followed by an LF.
+// is never taken for a CR blank line followed by an LF. Holding it keeps
+// each cut's Raw exactly its own wire bytes (a following LF never starts
+// the next cut). The cost is latency: an idle stream whose last bytes are
+// a lone-CR blank line (e.g. "data: a\n\r") has that event delivered only
+// when the next byte, EOF or a read error arrives, whereas a browser
+// would dispatch it at the CR.
 //
 // EventBoundaryReader retains the wire-observed raw bytes for each event
 // (including the terminating blank line) so a MITM proxy can re-emit them
@@ -78,7 +83,7 @@ func (e *EventBoundaryReader) Next() ([]byte, error) {
 		return nil, io.EOF
 	}
 	for {
-		line, err := readLineSegment(e.br)
+		line, err := readLineSegment(e.br, e.max-len(e.buf))
 		if len(line) > 0 {
 			if len(e.buf)+len(line) > e.max {
 				return e.overflow(line)
@@ -97,11 +102,6 @@ func (e *EventBoundaryReader) Next() ([]byte, error) {
 			}
 		}
 		if err != nil {
-			if errors.Is(err, bufio.ErrBufferFull) {
-				// Line longer than the bufio buffer: keep reading the
-				// continuation slices on the next loop iteration.
-				continue
-			}
 			return e.finish(err)
 		}
 	}
@@ -174,6 +174,11 @@ func cloneBytesSnapshot(b []byte) []byte {
 //     (CR alone at EOF is its own complete terminator).
 //   - (line, otherErr) for other read errors; line holds bytes accumulated
 //     before the error.
+//   - (line, nil) with len(line) == limit+1 and no terminator when the
+//     line outgrows limit (the room left under the per-event cap). The
+//     caller's cap check then takes the over-limit path, so an
+//     unterminated line never makes the reader buffer more than the cap
+//     plus one byte.
 //
 // CRLF-spans-buffer safety: ReadByte sees the underlying byte stream one
 // byte at a time, so a CRLF split across two reads is naturally
@@ -185,7 +190,7 @@ func cloneBytesSnapshot(b []byte) []byte {
 // Note: this helper performs byte-at-a-time reads. The caller
 // (EventBoundaryReader) wraps the upstream reader in a bufio.Reader so
 // each ReadByte hits the bufio buffer, not a syscall.
-func readLineSegment(br *bufio.Reader) ([]byte, error) {
+func readLineSegment(br *bufio.Reader, limit int) ([]byte, error) {
 	var line []byte
 	for {
 		c, err := br.ReadByte()
@@ -208,6 +213,12 @@ func readLineSegment(br *bufio.Reader) ([]byte, error) {
 			}
 			// Whether or not LF followed, the CR (or CRLF) closes the
 			// segment.
+			return line, nil
+		}
+		if len(line) > limit {
+			// Past the room left under the per-event cap: stop here so
+			// the caller takes its over-limit path without this line
+			// growing further.
 			return line, nil
 		}
 	}
