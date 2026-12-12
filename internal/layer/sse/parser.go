@@ -79,9 +79,19 @@ type SSEParser struct {
 	// error as a stream-level abort (the truncation was already conveyed
 	// via the anomaly).
 	truncated bool
+	// bomPending is set until the first line has been scanned: that line
+	// is the start of the stream, and one UTF-8 BOM before it is skipped
+	// when interpreting its field (WHATWG HTML §9.2.6, USK-1457).
+	bomPending bool
 }
 
-// NewSSEParser creates a new SSEParser that reads events from r.
+// utf8BOM is the UTF-8 encoding of U+FEFF BYTE ORDER MARK.
+const utf8BOM = "\xEF\xBB\xBF"
+
+// NewSSEParser creates a new SSEParser that reads events from r, which
+// must start at the beginning of the stream: one UTF-8 BOM at its start
+// is skipped when interpreting fields (WHATWG HTML §9.2.6), and kept in
+// the first event's RawBytes.
 // maxEventSize limits the maximum raw byte size of a single event to prevent
 // memory exhaustion (CWE-400). If maxEventSize is 0, a default of 1 MB is used.
 func NewSSEParser(r io.Reader, maxEventSize int) *SSEParser {
@@ -92,18 +102,22 @@ func NewSSEParser(r io.Reader, maxEventSize int) *SSEParser {
 	scanner.Buffer(make([]byte, 4096), maxEventSize)
 	scanner.Split(splitSSELine)
 	return &SSEParser{
-		scanner: scanner,
-		maxSize: maxEventSize,
+		scanner:    scanner,
+		maxSize:    maxEventSize,
+		bomPending: true,
 	}
 }
 
 // ParseEventBlock parses the first SSE event in raw, one block cut from
 // a stream by EventBoundaryReader. streamStart reports whether raw starts
-// the stream: only then is a leading UTF-8 BOM skipped (WHATWG HTML
-// §9.2.6). It returns (nil, io.EOF) when raw holds no event (comment-only
-// or unknown-field-only blocks).
+// the stream: only then is a leading UTF-8 BOM skipped when interpreting
+// fields (WHATWG HTML §9.2.6); a BOM at the start of a later block is part
+// of its first field name. RawBytes keeps raw as given. It returns
+// (nil, io.EOF) when raw holds no event (comment-only or
+// unknown-field-only blocks).
 func ParseEventBlock(raw []byte, streamStart bool) (*SSEEvent, error) {
 	p := NewSSEParser(bytes.NewReader(raw), len(raw)+1)
+	p.bomPending = streamStart
 	return p.Next()
 }
 
@@ -198,6 +212,12 @@ func (p *SSEParser) Next() (*SSEEvent, error) {
 		line := p.scanner.Text()
 		st.rawBuf.WriteString(line)
 		st.rawBuf.WriteByte('\n')
+		if p.bomPending {
+			// Only the stream's first line, exactly one BOM (never
+			// TrimLeft); rawBuf above keeps it.
+			p.bomPending = false
+			line = strings.TrimPrefix(line, utf8BOM)
+		}
 
 		// Check for accumulated size limit.
 		if st.rawBuf.Len() > p.maxSize {

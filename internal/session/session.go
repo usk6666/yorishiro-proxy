@@ -2657,7 +2657,11 @@ func runUpgradeSSEOverH2(
 // Pipeline, and (when Action != Drop) the client write path. Caller
 // passes the upstream chunked-TE flag and a pointer to the running
 // per-stream sequence counter; relaySSEEvent stamps the next Sequence on
-// the envelope before the Pipeline run.
+// the envelope before the Pipeline run. streamStart is true only for the
+// stream's first cut: a leading UTF-8 BOM there is skipped when parsing
+// the fields (WHATWG HTML §9.2.6) but stays in Envelope.Raw and on the
+// wire; a mutated event's re-encode is canonical and carries no BOM
+// (USK-1457).
 //
 // Comment-only blocks (parser returns (nil, nil) per WHATWG HTML §9.2 /
 // USK-886) bypass the Pipeline and pass through to the client verbatim
