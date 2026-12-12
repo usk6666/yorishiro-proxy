@@ -161,10 +161,11 @@ func TestE2E_DifferentialWS_DeflateEmptyMessage(t *testing.T) {
 	}
 }
 
-// TestE2E_DifferentialWS_DeflateFragmented: a compressed message split
-// over several frames (RSV1 on the first frame only, RFC 7692 §6.1).
-func TestE2E_DifferentialWS_DeflateFragmented(t *testing.T) {
-	t.Skip("not yet implemented: USK-1272")
+// diffWSDeflateFragmentedSteps: a compressed message split over several
+// frames (RSV1 on the first frame only, RFC 7692 §6.1) in both
+// directions, then one more compressed message per direction that must
+// still decode at the peer.
+func diffWSDeflateFragmentedSteps() []mcptest.DifferentialWSStep {
 	frag := func(who string) []mcptest.DifferentialWSFrame {
 		return mcptest.WSCompressed(mcptest.WSFragments(ws.OpcodeText,
 			[]byte(strings.Repeat(who+" fragment one ", 8)), []byte(strings.Repeat(who+" fragment two ", 8)), []byte(who+" end")))
@@ -173,7 +174,19 @@ func TestE2E_DifferentialWS_DeflateFragmented(t *testing.T) {
 		diffWSStep(frag("client"), frag("upstream")),
 		diffWSStep(mcptest.WSCompressed(mcptest.WSText("after the fragmented message")), mcptest.WSCompressed(mcptest.WSText("after it too"))),
 	}
-	runDiffWS(t, mcptest.DifferentialWSSpec{Steps: append(steps, diffWSClosingSteps()...), Extensions: diffWSDeflateTakeover})
+	return append(steps, diffWSClosingSteps()...)
+}
+
+// TestE2E_DifferentialWS_DeflateFragmented: the fragmented compressed
+// script under context takeover.
+func TestE2E_DifferentialWS_DeflateFragmented(t *testing.T) {
+	runDiffWS(t, mcptest.DifferentialWSSpec{Steps: diffWSDeflateFragmentedSteps(), Extensions: diffWSDeflateTakeover})
+}
+
+// TestE2E_DifferentialWS_DeflateFragmentedNoContextTakeover: the same
+// script with client_no_context_takeover and server_no_context_takeover.
+func TestE2E_DifferentialWS_DeflateFragmentedNoContextTakeover(t *testing.T) {
+	runDiffWS(t, mcptest.DifferentialWSSpec{Steps: diffWSDeflateFragmentedSteps(), Extensions: diffWSDeflateNoTakeover})
 }
 
 // TestE2E_DifferentialWS_UpstreamClosesFirst: the upstream starts the
