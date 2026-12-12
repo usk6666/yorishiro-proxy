@@ -40,7 +40,9 @@ func (c *wsChannel) sendRawWins(ctx context.Context, raw []byte) error {
 // compressed data messages it carries through the send direction's
 // deflateState, so its dictionary advances exactly as the peer's
 // inflater does. Fragmented compressed messages are reassembled in the
-// send-side fragment buffer, which may span several raw-wins envelopes.
+// send-side fragment buffer, which may span several raw-wins envelopes
+// and mix with fragments the Message path wrote (USK-1238 D1, see
+// trackSentCompressedFrame).
 //
 // No-op when deflate is not negotiated for the send direction or
 // no_context_takeover is in effect (every message then starts from an
@@ -156,27 +158,50 @@ func advanceSendDeflate(ds *deflateState, frame *Frame, bufPtr *[]byte, onPtr *b
 	}
 }
 
-// resetRawWinsFragState discards a fragmented compressed message that
-// raw-wins Sends started but did not finish when a Message-path data frame
-// is about to be written on the same direction. Mixing raw-wins and
-// Message-path fragments of one compressed message is not supported
-// (USK-1238 D1); the partial state is dropped so it cannot leak into a
-// later raw-wins message.
-//
-// Control frames (Close / Ping / Pong) leave the state alone: RFC 6455
-// §5.4 allows them between the fragments of a data message, e.g. a
-// relayed Ping or the USK-854 keepalive Ping during an intercept hold.
-func (c *wsChannel) resetRawWinsFragState(ctx context.Context, wireDir envelope.Direction, opcode byte) {
-	if (&Frame{Opcode: opcode}).IsControl() {
+// resetSendFragState discards an unfinished fragmented compressed message
+// on the send direction when a new data message (a non-continuation data
+// frame) is about to be written on the Message path: that message is
+// abandoned on the wire too. One accumulator per direction collects the
+// compressed fragments actually written, whether raw wins or the Message
+// path wrote them (USK-1238 D1, USK-1272), so continuations and control
+// frames leave it alone — RFC 6455 §5.4 allows control frames between the
+// fragments of a data message, e.g. a relayed Ping or the USK-854
+// keepalive Ping during an intercept hold.
+func (c *wsChannel) resetSendFragState(wireDir envelope.Direction, opcode byte) {
+	if opcode == OpcodeContinuation || (&Frame{Opcode: opcode}).IsControl() {
 		return
 	}
 	bufPtr, onPtr := c.fragStateForDirection(wireDir)
-	if !*onPtr {
-		return
-	}
 	*bufPtr = (*bufPtr)[:0]
 	*onPtr = false
-	slog.DebugContext(ctx, "ws: raw-wins: Message-path frame interleaved with an unfinished raw-wins compressed message; send-side fragment state reset",
+}
+
+// trackSentCompressedFrame feeds a fragment of a compressed message that
+// the Message path wrote (frame holds the unmasked payload) through the
+// send-side deflate state, exactly as resyncSendDeflate does for raw-wins
+// bytes: fragments accumulate and the FIN inflates them into the window,
+// so the window takes in what the peer's inflater decodes. No-op without
+// context takeover. A failure (an edited fragment that no longer
+// inflates) is logged and the state reset; the frame is already written.
+func (c *wsChannel) trackSentCompressedFrame(ctx context.Context, ds *deflateState, frame *Frame) {
+	if ds == nil || !ds.params.contextTakeover {
+		return
+	}
+	wireDir := c.sendDirection()
+	bufPtr, onPtr := c.fragStateForDirection(wireDir)
+	if err := advanceSendDeflate(ds, frame, bufPtr, onPtr, c.opts.frameCap(), c.opts.decompressCap()); err != nil {
+		c.abandonSendFragState(ctx, wireDir, err)
+	}
+}
+
+// abandonSendFragState resets the send-side fragment state after the
+// deflate window could not be advanced over bytes already written.
+func (c *wsChannel) abandonSendFragState(ctx context.Context, wireDir envelope.Direction, err error) {
+	bufPtr, onPtr := c.fragStateForDirection(wireDir)
+	*bufPtr = (*bufPtr)[:0]
+	*onPtr = false
+	slog.WarnContext(ctx, "ws: send: deflate context tracking failed; subsequent compressed frames may desync",
 		slog.String("stream_id", c.streamID),
+		slog.String("error", err.Error()),
 	)
 }

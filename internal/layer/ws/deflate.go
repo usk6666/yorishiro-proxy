@@ -114,9 +114,15 @@ type inflateResult struct {
 	// windowBefore / windowAfter are copies of the LZ77 window before and
 	// after this message. Populated only for a truncated message under
 	// context takeover; the Send side uses them to forward the received
-	// frame verbatim while keeping its compressor window in step.
+	// frame verbatim while keeping its compressor window in step. The
+	// receiving Channel also sets windowBefore for the FIN of a fragmented
+	// message under context takeover (USK-1272).
 	windowBefore []byte
 	windowAfter  []byte
+
+	// fragmented reports that the message arrived as several frames and
+	// was inflated on its FIN frame. Set by the receiving Channel.
+	fragmented bool
 }
 
 // decompress decompresses a permessage-deflate payload and returns at most
@@ -343,6 +349,13 @@ func windowSuffix(b []byte, span int) []byte {
 		return b[len(b)-span:]
 	}
 	return b
+}
+
+// window returns a copy of this state's LZ77 window.
+func (ds *deflateState) window() []byte {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	return cloneBytes(ds.dict)
 }
 
 // setWindow replaces this state's LZ77 window with a copy of window. Used
