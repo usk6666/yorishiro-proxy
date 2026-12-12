@@ -44,6 +44,20 @@ const (
 	// upstream-emitted "event: error" so analysts can tell proxy-
 	// originated failure signals apart from real server events.
 	AnomalySSEProxyEventTooLarge AnomalyType = "SSEProxyEventTooLarge"
+
+	// AnomalySSEIgnoredID marks an event whose block carried an id: field
+	// the WHATWG event-stream interpretation ignores: a value containing
+	// U+0000 NULL (HTML §9.2.6). The field does not set the event's ID
+	// (an earlier valid id: in the same block survives) and is not counted
+	// toward AnomalySSEDuplicateID. The wire bytes are relayed unchanged.
+	AnomalySSEIgnoredID AnomalyType = "SSEIgnoredID"
+
+	// AnomalySSEInvalidRetry marks an event whose block carried a retry:
+	// field the WHATWG interpretation ignores: a value that is not one or
+	// more ASCII digits (e.g. "+5", "-1", "1e3", empty). The field does not
+	// set the event's Retry (an earlier valid retry: in the same block
+	// survives). The wire bytes are relayed unchanged.
+	AnomalySSEInvalidRetry AnomalyType = "SSEInvalidRetry"
 )
 
 // SSEMessage represents one Server-Sent Event (RFC 8895). See RFC-001

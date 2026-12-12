@@ -14,7 +14,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2701,7 +2700,7 @@ func relaySSEEvent(
 		Event:     ev.EventType,
 		Data:      ev.Data,
 		ID:        ev.ID,
-		Retry:     sseRetryDuration(ev.Retry),
+		Retry:     sse.RetryDuration(ev.Retry),
 		Anomalies: ev.Anomalies,
 	}
 	env := &envelope.Envelope{
@@ -2862,20 +2861,6 @@ func isClientGoneErr(err error) bool {
 		strings.Contains(s, "connection reset by peer") ||
 		strings.Contains(s, "use of closed network connection") ||
 		strings.Contains(s, "connection reset")
-}
-
-// sseRetryDuration converts the SSE "retry:" field value to a
-// time.Duration. Mirrors sse.parseRetry but is inlined here so the
-// session package does not need to import an unexported helper.
-func sseRetryDuration(raw string) time.Duration {
-	if raw == "" {
-		return 0
-	}
-	ms, err := strconv.Atoi(raw)
-	if err != nil || ms < 0 {
-		return 0
-	}
-	return time.Duration(ms) * time.Millisecond
 }
 
 // upgradePending returns true when notice has latched a pending UpgradeKind.

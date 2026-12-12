@@ -3000,6 +3000,22 @@ func TestExtractAnomaliesFromFlows(t *testing.T) {
 			wantDetail: map[string]string{"WSDecompressedTooLarge": "decompressed payload exceeds 16777216 bytes"},
 		},
 		{
+			// USK-1458: WHATWG ignored-field anomalies map to their
+			// canonical types instead of the verbatim-key fallback.
+			name: "SSE ignored id and invalid retry anomalies",
+			flows: []*flow.Flow{
+				{Direction: "receive", Metadata: map[string]string{
+					"sse_anomaly_ignored_id":    "id value contains U+0000; field ignored",
+					"sse_anomaly_invalid_retry": `retry value "+5" is not ASCII digits; field ignored`,
+				}},
+			},
+			wantTypes: []string{"SSEIgnoredID", "SSEInvalidRetry"},
+			wantDetail: map[string]string{
+				"SSEIgnoredID":    "id value contains U+0000; field ignored",
+				"SSEInvalidRetry": `retry value "+5" is not ASCII digits; field ignored`,
+			},
+		},
+		{
 			name: "unknown anomaly key surfaces verbatim",
 			flows: []*flow.Flow{
 				{Direction: "send", Metadata: map[string]string{

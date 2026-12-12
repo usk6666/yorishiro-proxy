@@ -1989,6 +1989,10 @@ func sseAnomalyMetadataKey(t envelope.AnomalyType) string {
 		return "sse_anomaly_duplicate_id"
 	case envelope.AnomalySSEProxyEventTooLarge:
 		return "sse_anomaly_proxy_event_too_large"
+	case envelope.AnomalySSEIgnoredID:
+		return "sse_anomaly_ignored_id"
+	case envelope.AnomalySSEInvalidRetry:
+		return "sse_anomaly_invalid_retry"
 	default:
 		return ""
 	}

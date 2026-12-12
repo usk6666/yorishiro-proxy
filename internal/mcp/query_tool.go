@@ -674,6 +674,9 @@ var flowMetadataAnomalyKeyToType = map[string]string{
 	"sse_anomaly_missing_data": string(envelope.AnomalySSEMissingData),
 	"sse_anomaly_truncated":    string(envelope.AnomalySSETruncated),
 	"sse_anomaly_duplicate_id": string(envelope.AnomalySSEDuplicateID),
+	// WHATWG-ignored id / retry fields (USK-1458).
+	"sse_anomaly_ignored_id":    string(envelope.AnomalySSEIgnoredID),
+	"sse_anomaly_invalid_retry": string(envelope.AnomalySSEInvalidRetry),
 	// WebSocket anomalies (USK-1321).
 	"ws_anomaly_decompressed_too_large": string(envelope.AnomalyWSDecompressedTooLarge),
 }
