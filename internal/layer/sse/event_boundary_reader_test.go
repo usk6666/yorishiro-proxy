@@ -388,29 +388,153 @@ func TestEventBoundaryReader_MixedCRLFAndCROnly(t *testing.T) {
 	}
 }
 
-// TestFindEventBoundary exercises the boundary-detection helper directly
-// for each terminator shape.
-func TestFindEventBoundary(t *testing.T) {
+// collectEventCuts drains r and returns every non-empty cut (including a
+// partial one returned alongside io.EOF) plus the error that ended the
+// stream.
+func collectEventCuts(t *testing.T, r *EventBoundaryReader) ([]string, error) {
+	t.Helper()
+	var cuts []string
+	for range 64 {
+		got, err := r.Next()
+		if len(got) > 0 {
+			cuts = append(cuts, string(got))
+		}
+		if err != nil {
+			return cuts, err
+		}
+	}
+	t.Fatalf("Next did not reach end of stream after 64 calls; cuts so far: %q", cuts)
+	return nil, nil
+}
+
+// partsReader yields at most one element of parts per Read call, so a
+// test can place a read boundary at an exact byte offset (e.g. between
+// "\n" and a following "\r", or between the "\r" and "\n" of a CRLF).
+type partsReader struct {
+	parts []string
+}
+
+func (p *partsReader) Read(b []byte) (int, error) {
+	for len(p.parts) > 0 && p.parts[0] == "" {
+		p.parts = p.parts[1:]
+	}
+	if len(p.parts) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, p.parts[0])
+	p.parts[0] = p.parts[0][n:]
+	return n, nil
+}
+
+func assertEventCuts(t *testing.T, input any, cuts []string, err error, want []string) {
+	t.Helper()
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("end-of-stream err = %v, want io.EOF", err)
+	}
+	if len(cuts) != len(want) || strings.Join(cuts, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("cuts of %q = %q, want %q", input, cuts, want)
+	}
+}
+
+// TestEventBoundaryReader_BoundaryForms is the reader-level table for
+// every blank-line form. It replaces the former byte-pattern helper test
+// (TestFindEventBoundary): every input of that table is kept here with
+// the cut its index implied (-1, no boundary, means the bytes come back
+// as the partial cut at EOF). Each case runs over a whole-buffer reader
+// and a one-byte-per-Read reader.
+//
+// WHATWG HTML §9.2: a line ends in CRLF, LF or CR, and a blank line in
+// any of those forms dispatches the event, whatever ending the previous
+// line used — so "\n" + "\r" and "\r\n" + "\r" are blank lines too.
+func TestEventBoundaryReader_BoundaryForms(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
-		want int
+		want []string
 	}{
-		{"lf-lf", "abc\n\n", 5},
-		{"crlf-crlf", "abc\r\n\r\n", 7},
-		{"crlf-lf", "abc\r\n\n", 6},
-		{"lf-crlf", "abc\n\r\n", 6},
-		{"cr-cr", "abc\r\r", 5},
-		{"no-boundary", "abc", -1},
-		{"single-lf", "abc\n", -1},
-		{"single-crlf", "abc\r\n", -1},
+		// Former TestFindEventBoundary inputs.
+		{"lf-lf", "abc\n\n", []string{"abc\n\n"}},
+		{"crlf-crlf", "abc\r\n\r\n", []string{"abc\r\n\r\n"}},
+		{"crlf-lf", "abc\r\n\n", []string{"abc\r\n\n"}},
+		{"lf-crlf", "abc\n\r\n", []string{"abc\n\r\n"}},
+		{"cr-cr", "abc\r\r", []string{"abc\r\r"}},
+		{"no-boundary", "abc", []string{"abc"}},
+		{"single-lf", "abc\n", []string{"abc\n"}},
+		{"single-crlf", "abc\r\n", []string{"abc\r\n"}},
+		// Existing reader behaviour, pinned in the table.
+		{"leading blank line folds into the event", "\ndata: a\n\n", []string{"\ndata: a\n\n"}},
+		{"stray blank pair is its own cut", "data: a\n\n\n\ndata: b\n\n", []string{"data: a\n\n", "\n\n", "data: b\n\n"}},
+		{"stray crlf blank pair is its own cut", "data: a\n\n\r\n\r\ndata: b\n\n", []string{"data: a\n\n", "\r\n\r\n", "data: b\n\n"}},
+		{"comment-only block", ": keepalive\n\n", []string{": keepalive\n\n"}},
+		// A CR-only blank line after an LF or CRLF line.
+		{"lf then cr blank line", "data: a\n\rdata: b\n\n", []string{"data: a\n\r", "data: b\n\n"}},
+		{"crlf then cr blank line", "data: a\r\n\rdata: b\n\n", []string{"data: a\r\n\r", "data: b\n\n"}},
+		{"lf then cr blank line at end of stream", "data: a\n\r", []string{"data: a\n\r"}},
+		// "\r\r\n": the blank line is the CRLF, so all of it belongs to
+		// the first event's cut.
+		{"cr then crlf blank line", "data: a\r\r\ndata: b\n\n", []string{"data: a\r\r\n", "data: b\n\n"}},
+	}
+	readers := []struct {
+		name string
+		mk   func(string) io.Reader
+	}{
+		{"whole", func(s string) io.Reader { return strings.NewReader(s) }},
+		{"one-byte", func(s string) io.Reader { return &chunkedReader{data: []byte(s)} }},
+	}
+	for _, c := range cases {
+		for _, rd := range readers {
+			t.Run(c.name+"/"+rd.name, func(t *testing.T) {
+				cuts, err := collectEventCuts(t, NewEventBoundaryReader(rd.mk(c.in), 1024))
+				assertEventCuts(t, c.in, cuts, err, c.want)
+			})
+		}
+	}
+}
+
+// TestEventBoundaryReader_CRBlankLineAcrossReads places read boundaries
+// around the CR of a CR-only blank line and between the halves of a
+// CRLF, which must never be taken for a CR-only blank line.
+func TestEventBoundaryReader_CRBlankLineAcrossReads(t *testing.T) {
+	cases := []struct {
+		name  string
+		parts []string
+		want  []string
+	}{
+		{
+			name:  "cr blank line ends a read",
+			parts: []string{"data: a\n\r", "data: b\n\n"},
+			want:  []string{"data: a\n\r", "data: b\n\n"},
+		},
+		{
+			name:  "cr blank line is a read of its own",
+			parts: []string{"data: a\n", "\r", "data: b\n\n"},
+			want:  []string{"data: a\n\r", "data: b\n\n"},
+		},
+		{
+			name:  "crlf line then cr blank line across reads",
+			parts: []string{"data: a\r\n", "\r", "data: b\n\n"},
+			want:  []string{"data: a\r\n\r", "data: b\n\n"},
+		},
+		{
+			// Guard: the CR of a split CRLF line ending is not a blank
+			// line.
+			name:  "split crlf line ending is not a blank line",
+			parts: []string{"data: a\r", "\ndata: b\n\n"},
+			want:  []string{"data: a\r\ndata: b\n\n"},
+		},
+		{
+			// Guard: a CRLF blank line split across reads stays one
+			// blank line.
+			name:  "split crlf blank line stays whole",
+			parts: []string{"data: a\n\r", "\n", "data: b\n\n"},
+			want:  []string{"data: a\n\r\n", "data: b\n\n"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := findEventBoundary([]byte(c.in))
-			if got != c.want {
-				t.Fatalf("findEventBoundary(%q) = %d, want %d", c.in, got, c.want)
-			}
+			parts := append([]string(nil), c.parts...)
+			cuts, err := collectEventCuts(t, NewEventBoundaryReader(&partsReader{parts: parts}, 1024))
+			assertEventCuts(t, c.parts, cuts, err, c.want)
 		})
 	}
 }
