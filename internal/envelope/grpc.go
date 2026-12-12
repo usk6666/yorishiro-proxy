@@ -39,6 +39,13 @@ const (
 // AnomalyMissingGRPCWebTrailer.
 const AnomalyGRPCMissingStatus AnomalyType = "GRPCMissingStatus"
 
+// AnomalyGRPCInvalidStatus marks a GRPCEndMessage whose grpc-status value
+// is not a decimal uint32 (empty, a word such as "thirteen", a sign, or an
+// overflow). There is no RPC status the value names, so Status stays 0 —
+// meaning "unknown", not OK — and RecordStep does not record grpc_status
+// for it. The observed value is kept in the Detail and on the wire.
+const AnomalyGRPCInvalidStatus AnomalyType = "GRPCInvalidStatus"
+
 // AnomalyGRPCDuplicateControlHeader marks a GRPCStartMessage whose header
 // block carried one of the control headers the gRPC / gRPC-Web Layers
 // parse into Start fields (content-type, grpc-encoding,

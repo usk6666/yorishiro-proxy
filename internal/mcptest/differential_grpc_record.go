@@ -196,6 +196,15 @@ func rebuildGRPCEnd(dir string, ends []differentialRawChunk, hdec *hpack.Decoder
 	end := ends[0]
 	if want, ok := grpcStatusProjection(source); ok {
 		addIf(end.Metadata["grpc_status"] != want, "GRPCEnd grpc_status = %q, want %q (the grpc-status sent)", end.Metadata["grpc_status"], want)
+	} else {
+		// No decimal uint32 status was sent: a recorded grpc_status would
+		// claim one (USK-1459). A present-but-invalid value is flagged.
+		got, has := end.Metadata["grpc_status"]
+		addIf(has, "GRPCEnd grpc_status = %q, want absent (no valid grpc-status was sent)", got)
+		if st := grpcStatusField(source); st.ok {
+			_, flagged := end.Metadata["grpc_anomaly_invalid_status"]
+			addIf(!flagged, "GRPCEnd has no grpc_anomaly_invalid_status for grpc-status %q", st.value)
+		}
 	}
 	if len(end.Raw) == 0 {
 		// Trailers-only: the End is synthesized from the head block.
@@ -214,8 +223,8 @@ func rebuildGRPCEnd(dir string, ends []differentialRawChunk, hdec *hpack.Decoder
 // carry for source's grpc-status: the L7 projection of the parsed status
 // code, a uint32 in decimal. ok is false when there is no grpc-status or
 // its value is not a decimal uint32 (e.g. "thirteen"): the L7 field has
-// no form for it, so only the raw trailer block — compared byte for byte
-// on (iii) — carries it. A parseable non-canonical value ("07") projects
+// no form for it, so grpc_status must be absent and only the raw trailer
+// block — compared byte for byte on (iii) — carries the value. A parseable non-canonical value ("07") projects
 // to its canonical form ("7").
 func grpcStatusProjection(source H2Message) (string, bool) {
 	st := grpcStatusField(source)

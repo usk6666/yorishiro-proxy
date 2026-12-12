@@ -195,6 +195,13 @@ var fidelityTrailersOnlyFields = []hpack.HeaderField{
 	hf("grpc-message", "no%20healthy%20upstream"),
 }
 
+// fidelityStatusTrailers are the trailer blocks (after HEADERS and one
+// DATA frame) the origin sends for the USK-1459 status-anomaly routes.
+var fidelityStatusTrailers = map[string][]hpack.HeaderField{
+	"/fid.Svc/TrailersBadStatus": {hf("grpc-status", "thirteen"), hf("x-t", "1")},
+	"/fid.Svc/TrailersNoStatus":  {hf("x-t", "1")},
+}
+
 // respondFidelity writes the response selected by path. Called from the
 // single reader goroutine, so Framer writes are not concurrent.
 func respondFidelity(fr *http2.Framer, streamID uint32, path string) error {
@@ -213,6 +220,14 @@ func respondFidelity(fr *http2.Framer, streamID uint32, path string) error {
 		return headers(true, append([]hpack.HeaderField{hf(":status", "200")}, fidelityTrailersOnlyFields...)...)
 	case "/fid.Svc/Bare503":
 		return headers(true, hf(":status", "503"), hf("server", "lb"))
+	case "/fid.Svc/TrailersBadStatus", "/fid.Svc/TrailersNoStatus":
+		if err := headers(false, hf(":status", "200"), hf("content-type", "application/grpc")); err != nil {
+			return err
+		}
+		if err := fr.WriteData(streamID, false, []byte{0, 0, 0, 0, 1, 'x'}); err != nil {
+			return err
+		}
+		return headers(true, fidelityStatusTrailers[path]...)
 	default:
 		if err := headers(false, hf(":status", "200"), hf("content-type", "application/grpc")); err != nil {
 			return err
@@ -546,5 +561,48 @@ func TestGRPCFidelity_DuplicateGRPCTimeout(t *testing.T) {
 	if got, ok := md["grpc_anomaly_duplicate_control_header"]; !ok || got != wantDetail {
 		t.Errorf("recorded grpc_anomaly_duplicate_control_header = %q (present=%v), want %q; metadata=%v",
 			got, ok, wantDetail, md)
+	}
+}
+
+// TestGRPCFidelity_TrailerStatusAnomalies (USK-1459): a trailer block
+// whose grpc-status is non-numeric or missing reaches the client verbatim,
+// and the recorded End carries no grpc_status (it would read as a
+// successful RPC) but the matching anomaly key.
+func TestGRPCFidelity_TrailerStatusAnomalies(t *testing.T) {
+	tests := []struct {
+		path       string
+		wantKey    string
+		wantDetail string
+	}{
+		{"/fid.Svc/TrailersBadStatus", "grpc_anomaly_invalid_status", "thirteen"},
+		{"/fid.Svc/TrailersNoStatus", "grpc_anomaly_missing_status", "grpc-status"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			proxyAddr, store, origin := startFidelityHarness(t)
+
+			frames := rawGRPCCall(t, proxyAddr, origin.addr(), tt.path, []hpack.HeaderField{
+				hf("content-type", "application/grpc"), hf("te", "trailers"),
+			})
+			n := len(frames)
+			if n == 0 || frames[n-1].kind != "headers" || !frames[n-1].endStream {
+				t.Fatalf("client frames = %v, want a trailer HEADERS with END_STREAM last", frames)
+			}
+			if got, want := frames[n-1].fields, fidelityStatusTrailers[tt.path]; !slices.Equal(got, want) {
+				t.Errorf("client trailers:\n got  %v\n want %v", got, want)
+			}
+
+			st := firstGRPCStream(t, store, 5*time.Second)
+			ends := waitForGRPCFlows(t, store, st.ID, "end", "receive", 1, 5*time.Second)
+			md := ends[0].Metadata
+			if got, ok := md["grpc_status"]; ok {
+				t.Errorf("recorded End grpc_status = %q, want absent; metadata=%v", got, md)
+			}
+			if got, ok := md[tt.wantKey]; !ok || !strings.Contains(got, tt.wantDetail) {
+				t.Errorf("recorded End %s = %q (present=%v), want it to contain %q; metadata=%v",
+					tt.wantKey, got, ok, tt.wantDetail, md)
+			}
+			waitForStreamState(t, store, st.ID, "complete", 5*time.Second)
+		})
 	}
 }
