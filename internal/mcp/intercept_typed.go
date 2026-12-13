@@ -493,6 +493,9 @@ func applyWSModify(env *envelope.Envelope, _ *envelope.WSMessage, params *wsMess
 // forwarded unchanged, so an override here never rewrites what the client
 // put on the wire (USK-920 / USK-1051). Envelope.Raw is cleared, except on
 // a gRPC-Web malformed-body Start (envelope.IsGRPCWebPassthroughStart).
+// The clone has no Opaque (the Layer's observed header layout); the
+// Pipeline's InterceptStep puts the held Start's back before forwarding
+// (USK-1461), so headers the edit left alone go out as observed.
 func applyGRPCStartModify(env *envelope.Envelope, _ *envelope.GRPCStartMessage, params *grpcStartMessageModify) (*envelope.Envelope, error) {
 	if params == nil {
 		return env.Clone(), nil

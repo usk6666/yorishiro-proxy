@@ -418,18 +418,33 @@ func (s *InterceptStep) forwardModified(ctx context.Context, env *envelope.Envel
 // body under the held framing headers — a stale Content-Length or a
 // Transfer-Encoding: chunked over an unchunked body (USK-1258).
 //
-// Only an HTTPMessage that stays an HTTPMessage is restored: the Opaque
-// describes the held HTTP message, and a raw override replaces the
-// message type entirely. A forward that already carries an Opaque is left
-// alone.
+// The gRPC and gRPC-Web Layers keep the observed control-header layout of
+// a Start (order, raw grpc-timeout / grpc-accept-encoding values, no
+// synthesized te: trailers) and, for gRPC-Web, the observed body shape on
+// the Start's Opaque. Without it they re-synthesize the headers from the
+// parsed fields — content-type first, "1000m" sent as "1S", an
+// unparseable grpc-timeout dropped (USK-1461).
+//
+// Only a message that keeps its type is restored — an HTTPMessage that
+// stays an HTTPMessage, a GRPCStartMessage that stays a GRPCStartMessage:
+// the Opaque describes the held message, and a raw override replaces the
+// message type entirely. The Opaque itself is never type-asserted here;
+// each Layer checks it is its own. A forward that already carries an
+// Opaque is left alone.
 func restoreLayerOpaque(held, forward *envelope.Envelope) {
 	if forward == held || forward.Opaque != nil || held.Opaque == nil {
 		return
 	}
-	if _, ok := held.Message.(*envelope.HTTPMessage); !ok {
-		return
-	}
-	if _, ok := forward.Message.(*envelope.HTTPMessage); !ok {
+	switch held.Message.(type) {
+	case *envelope.HTTPMessage:
+		if _, ok := forward.Message.(*envelope.HTTPMessage); !ok {
+			return
+		}
+	case *envelope.GRPCStartMessage:
+		if _, ok := forward.Message.(*envelope.GRPCStartMessage); !ok {
+			return
+		}
+	default:
 		return
 	}
 	forward.Opaque = held.Opaque
@@ -437,14 +452,15 @@ func restoreLayerOpaque(held, forward *envelope.Envelope) {
 
 // dropGRPCStartWireOverlay clears the wire-verbatim grpc-timeout /
 // grpc-accept-encoding overlay on a modify_and_forward gRPC / gRPC-Web
-// Start. The modified envelope is built from an Envelope.Clone snapshot,
-// which drops the Layer's Opaque (its observed header layout), so the
-// Layer Sends these headers synthesized from Timeout / AcceptEncoding
-// ("1000m" goes out as "1S"). CloneMessage copied the overlay, though, and
-// RecordStep would record the held wire value for a variant that went out
-// differently; clearing it makes RecordStep render the parsed fields the
-// way the Layer sends them (USK-1452). A forward that is the held envelope
-// itself, or that carries an Opaque, keeps the layout and the overlay.
+// Start that has no Layer Opaque even after restoreLayerOpaque — the held
+// Start carried none (a synthetic producer's). The Layer then Sends these
+// headers synthesized from Timeout / AcceptEncoding ("1000m" goes out as
+// "1S"), but CloneMessage copied the overlay, and RecordStep would record
+// the held wire value for a variant that went out differently; clearing
+// it makes RecordStep render the parsed fields the way the Layer sends
+// them (USK-1452). A forward that is the held envelope itself, or that
+// carries an Opaque (the observed layout, restored from the held Start),
+// keeps the layout and the overlay.
 func dropGRPCStartWireOverlay(held, forward *envelope.Envelope) {
 	if forward == held || forward.Opaque != nil {
 		return

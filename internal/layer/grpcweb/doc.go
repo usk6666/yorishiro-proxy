@@ -167,7 +167,9 @@
 // (rebuildStartHeaders): verbatim while the structured field is unchanged,
 // rewritten in place when edited, dropped when cleared, synthesized
 // lowercase at the front only when never observed. An Envelope that lost
-// its Opaque (Envelope.Clone) gets the synthesized layout.
+// its Opaque (Envelope.Clone) gets the synthesized layout; an intercept
+// modify_and_forward Start does not, because InterceptStep restores the
+// held Start's Opaque (USK-1461).
 //
 // On Receive, GRPCEndMessage.Trailers excludes grpc-status, grpc-message,
 // and grpc-status-details-bin per RFC §3.2.3; those values populate Status,

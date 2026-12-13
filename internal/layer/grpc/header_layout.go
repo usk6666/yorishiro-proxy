@@ -82,8 +82,9 @@ func (o *observedTrailers) trailerKVsFor(m *envelope.GRPCEndMessage) []envelope.
 }
 
 // opaqueFromEnv returns env's opaqueGRPC, or nil when env is nil or
-// carries none (a fresh or Clone()d Envelope — intercept
-// modify_and_forward Clone()s — or a synthetic producer's).
+// carries none (a fresh or Clone()d Envelope, or a synthetic producer's).
+// An intercept modify_and_forward Start gets the held Start's Opaque back
+// from InterceptStep (USK-1461).
 func opaqueFromEnv(env *envelope.Envelope) *opaqueGRPC {
 	if env == nil {
 		return nil

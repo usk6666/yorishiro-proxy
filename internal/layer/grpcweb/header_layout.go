@@ -118,9 +118,10 @@ func layoutFromEnv(env *envelope.Envelope) *headerLayout {
 //     the front, as before.
 //
 // Without a layout — a synthetic producer, or an Envelope that went
-// through Envelope.Clone (which drops Opaque; intercept modify_and_forward
-// does this) — every set field is synthesized lowercase at the front, the
-// pre-USK-1219 layout. Same trade-off as the http1 synthetic send path.
+// through Envelope.Clone (which drops Opaque) and did not get it back;
+// InterceptStep restores the held Start's Opaque on an intercept
+// modify_and_forward (USK-1461) — every set field is synthesized lowercase
+// at the front, the pre-USK-1219 layout. Same trade-off as the http1 synthetic send path.
 func rebuildStartHeaders(start *envelope.GRPCStartMessage, layout *headerLayout) []envelope.KeyValue {
 	out := make([]envelope.KeyValue, 0, len(start.Metadata)+4)
 	var observed [numControlKinds]bool
