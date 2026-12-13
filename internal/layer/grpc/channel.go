@@ -1109,6 +1109,15 @@ func (c *grpcChannel) buildDataEnvelopeLocked(ev *envelope.Envelope, dir *direct
 func (c *grpcChannel) absorbTrailers(ev *envelope.Envelope, evt *http2.H2TrailersEvent) error {
 	c.mu.Lock()
 	endMsg := buildEndMessage(evt.Trailers)
+	// USK-1459: a response trailer block without grpc-status carries no
+	// RPC status; Status 0 here means "absent", not OK. Request trailers
+	// are exempt: grpc-status is response-only.
+	if ev.Direction == envelope.Receive && !hasGRPCStatus(evt.Trailers) {
+		endMsg.Anomalies = append(endMsg.Anomalies, envelope.Anomaly{
+			Type:   envelope.AnomalyGRPCMissingStatus,
+			Detail: "response trailers carried no grpc-status",
+		})
+	}
 	opaque := &opaqueGRPC{trailers: &observedTrailers{
 		kvs:      slices.Clone(evt.Trailers),
 		baseline: snapshotEnd(endMsg),
@@ -1479,8 +1488,9 @@ func (c *grpcChannel) sendData(ctx context.Context, env *envelope.Envelope, m *e
 //     HEADERS never went out (a Step dropped the Start) still takes the
 //     Trailers-Only rebuild below: a bare trailer block there would be
 //     malformed.
-//   - (USK-1251) an AnomalyGRPCMissingStatus placeholder End goes through
-//     sendPlaceholderEnd, which never fabricates a grpc-status.
+//   - (USK-1251) an AnomalyGRPCMissingStatus End (the placeholder, or a
+//     Clone()d End of a trailer block without grpc-status, USK-1459) goes
+//     through sendPlaceholderEnd, which never fabricates a grpc-status.
 //
 // Everything else (a synthetic or Clone()d End) is rebuilt from the End
 // by buildEndTrailerKVs.
@@ -1654,14 +1664,22 @@ func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*enve
 // buildEndMessage parses a trailer (or trailers-only header) list into a
 // GRPCEndMessage. grpc-status / grpc-message / grpc-status-details-bin
 // are extracted; remaining metadata is preserved on Trailers in wire
-// order/case.
+// order/case. When the grpc-status occurrence it parses (the last) is not
+// a decimal uint32, Status stays 0 and the End carries
+// AnomalyGRPCInvalidStatus (USK-1459), so the recording does not read it
+// as OK.
 func buildEndMessage(kvs []envelope.KeyValue) *envelope.GRPCEndMessage {
 	msg := &envelope.GRPCEndMessage{}
+	var (
+		statusValue string
+		statusValid = true
+	)
 	for _, kv := range kvs {
 		name := strings.ToLower(kv.Name)
 		switch name {
 		case "grpc-status":
-			msg.Status = parseGRPCStatus(kv.Value)
+			msg.Status, statusValid = parseGRPCStatus(kv.Value)
+			statusValue = kv.Value
 			continue
 		case "grpc-message":
 			msg.Message = percentDecode(kv.Value)
@@ -1679,6 +1697,9 @@ func buildEndMessage(kvs []envelope.KeyValue) *envelope.GRPCEndMessage {
 			Name:  kv.Name,
 			Value: kv.Value,
 		})
+	}
+	if !statusValid {
+		msg.Anomalies = append(msg.Anomalies, envelope.GRPCInvalidStatusAnomaly(statusValue))
 	}
 	return msg
 }
@@ -1716,18 +1737,16 @@ func parseGRPCPath(path string) (string, string) {
 	return rest[:idx], rest[idx+1:]
 }
 
-// parseGRPCStatus parses a uint32 status code; defaults to 0 (OK) on
-// parse failure (gRPC compatibility — peers MAY send malformed values).
-func parseGRPCStatus(v string) uint32 {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0
-	}
-	n, err := strconv.ParseUint(v, 10, 32)
+// parseGRPCStatus parses a decimal uint32 status code, ignoring
+// surrounding whitespace. ok is false — and the code 0 — when v is empty
+// or not a decimal uint32 (a word, a sign, an overflow); peers MAY send
+// such values, and the caller flags them rather than reading them as OK.
+func parseGRPCStatus(v string) (code uint32, ok bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return uint32(n)
+	return uint32(n), true
 }
 
 // parseGRPCTimeout parses a "grpc-timeout" value of the form <n><unit>

@@ -361,9 +361,10 @@ func setHeaderValues(kvs []envelope.KeyValue, name, value string) []envelope.Key
 	return out
 }
 
-// hasPlaceholderStatus reports whether m is the End this Layer synthesizes
-// for a response without any grpc-status (AnomalyGRPCMissingStatus) with
-// its status fields still untouched (Status 0, no message, no details).
+// hasPlaceholderStatus reports whether m is an End this Layer emits for a
+// response without any grpc-status (AnomalyGRPCMissingStatus: the
+// END_STREAM HEADERS placeholder, or a trailer block without one, USK-1459)
+// with its status fields still untouched (Status 0, no message, no details).
 // Its Trailers may have been edited. Sending it must not fabricate a
 // grpc-status the upstream never sent: Status 0 here means "absent", not
 // OK.

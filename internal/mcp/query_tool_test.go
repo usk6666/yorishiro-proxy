@@ -3027,6 +3027,24 @@ func TestExtractAnomaliesFromFlows(t *testing.T) {
 			wantDetail: map[string]string{"GRPCDuplicateControlHeader": `grpc-timeout=["5S","7S"]`},
 		},
 		{
+			// USK-1459: native gRPC End without / with a non-numeric
+			// grpc-status.
+			name: "gRPC missing and invalid status anomalies",
+			flows: []*flow.Flow{
+				{Direction: "receive", Metadata: map[string]string{
+					"grpc_anomaly_missing_status": "response trailers carried no grpc-status",
+				}},
+				{Direction: "receive", Metadata: map[string]string{
+					"grpc_anomaly_invalid_status": `grpc-status="thirteen"`,
+				}},
+			},
+			wantTypes: []string{"GRPCInvalidStatus", "GRPCMissingStatus"},
+			wantDetail: map[string]string{
+				"GRPCInvalidStatus": `grpc-status="thirteen"`,
+				"GRPCMissingStatus": "response trailers carried no grpc-status",
+			},
+		},
+		{
 			name: "unknown anomaly key surfaces verbatim",
 			flows: []*flow.Flow{
 				{Direction: "send", Metadata: map[string]string{
