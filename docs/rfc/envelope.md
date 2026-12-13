@@ -356,10 +356,11 @@ type GRPCStartMessage struct {
     // synthesized lowercase at the front only when never observed. Nothing
     // the wire did not carry is added on that path — no default
     // content-type, and on native gRPC no "te: trailers" on a request
-    // whose client sent none. An Envelope without that Opaque
-    // (Envelope.Clone, e.g. intercept modify_and_forward, or a synthetic
-    // producer such as resend_grpc / fuzz_grpc / RESPOND_GRPC) falls back
-    // to the synthesized layout (content-type defaulted to
+    // whose client sent none. Intercept modify_and_forward edits an
+    // Envelope.Clone, which drops Opaque, so InterceptStep puts the held
+    // Start's Opaque back on the modified Start (USK-1461). An Envelope
+    // without that Opaque (a synthetic producer such as resend_grpc /
+    // fuzz_grpc / RESPOND_GRPC) falls back to the synthesized layout (content-type defaulted to
     // application/grpc first, "te: trailers" on native gRPC requests).
     //
     // A control header observed more than once resolves the same way on
@@ -389,9 +390,10 @@ type GRPCStartMessage struct {
     // accept-encoding joined with ",") when the overlay is empty; the key is
     // omitted when neither is set. The *Present flags tell a header sent
     // with an empty value (recorded as "") from an absent one. Intercept
-    // modify_and_forward clears the overlay: the clone has lost the Layer's
-    // header layout, so these headers go out synthesized from the parsed
-    // fields, and the recording renders those.
+    // modify_and_forward keeps the overlay along with the restored header
+    // layout (USK-1461); it clears it only for a held Start that carried
+    // no layout, whose headers go out synthesized from the parsed fields,
+    // so the recording renders those.
     RawTimeout               string
     RawAcceptEncoding        string
     RawTimeoutPresent        bool

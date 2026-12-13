@@ -1220,8 +1220,9 @@ func (c *grpcChannel) sendStart(ctx context.Context, env *envelope.Envelope, m *
 		return errors.New("grpc: Send: nil GRPCStartMessage")
 	}
 	// USK-1251: a Start this Layer absorbed carries the observed control
-	// header layout on its Opaque; restore it. Without one (Envelope.Clone
-	// — intercept modify_and_forward — or a synthetic producer such as
+	// header layout on its Opaque; restore it (an intercept
+	// modify_and_forward Start gets the held Start's Opaque back from
+	// InterceptStep, USK-1461). Without one (a synthetic producer such as
 	// resend_grpc / fuzz_grpc / RESPOND_GRPC) the synthesized layout is
 	// kept exactly as before.
 	opaque := opaqueFromEnv(env)

@@ -93,7 +93,7 @@
 //     END_STREAM. A placeholder End whose status fields are untouched
 //     never gets a fabricated grpc-status: in the Trailers-edit fallback
 //     its TRAILERS carry only the edited trailers; after HEADERS already
-//     went out (Start Clone()d — no Opaque, not deferred — or flushed by
+//     went out (a Start without the Opaque — not deferred — or flushed by
 //     a Data) it is an empty END_STREAM DATA frame, or a TRAILERS frame
 //     of just its edited trailers; and when no response HEADERS went out
 //     at all (a Step dropped the Receive Start) Send fails with a
@@ -141,9 +141,10 @@
 //     rewritten in place when edited, dropped when cleared, synthesized at
 //     the front only when never observed. No default content-type and no
 //     "te: trailers" is added on this path (the client's omission is not
-//     repaired). A Start without the Opaque (Envelope.Clone — intercept
-//     modify_and_forward — or synthetic producers: resend_grpc, fuzz_grpc,
-//     RESPOND_GRPC) keeps the synthesized layout: content-type (default
+//     repaired). Intercept modify_and_forward edits an Envelope.Clone,
+//     which drops Opaque, but InterceptStep puts the held Start's Opaque
+//     back (USK-1461). A Start without the Opaque (synthetic producers:
+//     resend_grpc, fuzz_grpc, RESPOND_GRPC) keeps the synthesized layout: content-type (default
 //     application/grpc), grpc-encoding, grpc-accept-encoding,
 //     grpc-timeout, "te: trailers" on requests, then Metadata.
 //   - A Receive Start's :status is GRPCStartMessage.HTTPStatus, the
