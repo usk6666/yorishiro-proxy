@@ -47,15 +47,16 @@ func interceptGRPCRequest(timeout string) func(string) mcptest.H2Message {
 	}
 }
 
-// interceptGRPCStartRule holds request-direction gRPC Starts. The payload
-// pattern keeps Data out of the queue (it gates Data only); any other
-// held entry is released unchanged by releaseHeldGRPCStart.
-func interceptGRPCStartRule() []map[string]any {
+// interceptGRPCStartRule holds gRPC Starts of direction ("send" or
+// "receive"). The payload pattern keeps Data out of the queue (it gates
+// Data only); any other held entry is released unchanged by
+// releaseHeldGRPCStart.
+func interceptGRPCStartRule(direction string) []map[string]any {
 	return []map[string]any{{
 		"id":        "hold-grpc-start",
 		"enabled":   true,
 		"protocol":  "grpc",
-		"direction": "send",
+		"direction": direction,
 		"grpc": map[string]any{
 			"payload_pattern": "^never-matches-usk1461$",
 		},
@@ -63,12 +64,12 @@ func interceptGRPCStartRule() []map[string]any {
 }
 
 // releaseHeldGRPCStart returns a release callback for
-// DifferentialH2InterceptLegs: it releases the first held send gRPC
-// Start with modify_and_forward, passing the grpc_start payload edit
-// builds from the held entry's view, and releases every other held entry
-// unchanged, until the proxy leg is done. It fails the test when no Start
-// was held.
-func releaseHeldGRPCStart(t *testing.T, h *mcptest.Harness, edit func(held map[string]any) map[string]any) func(<-chan struct{}) {
+// DifferentialH2InterceptLegs: it releases the first held gRPC Start of
+// direction ("send" or "receive") with modify_and_forward, passing the
+// grpc_start payload edit builds from the held entry's view, and releases
+// every other held entry unchanged, until the proxy leg is done. It fails
+// the test when no Start was held.
+func releaseHeldGRPCStart(t *testing.T, h *mcptest.Harness, direction string, edit func(held map[string]any) map[string]any) func(<-chan struct{}) {
 	return func(legDone <-chan struct{}) {
 		t.Helper()
 		modified := false
@@ -76,7 +77,7 @@ func releaseHeldGRPCStart(t *testing.T, h *mcptest.Harness, edit func(held map[s
 		for {
 			for _, it := range queryHeldItems(t, h) {
 				id, _ := it["id"].(string)
-				if !modified && it["protocol"] == "grpc_start" && it["direction"] == "send" {
+				if !modified && it["protocol"] == "grpc_start" && it["direction"] == direction {
 					view, _ := it["grpc_start"].(map[string]any)
 					h.MustOK(t, "intercept", map[string]any{
 						"action":     "modify_and_forward",
@@ -94,7 +95,7 @@ func releaseHeldGRPCStart(t *testing.T, h *mcptest.Harness, edit func(held map[s
 			select {
 			case <-legDone:
 				if !modified {
-					t.Fatalf("the proxy leg finished but no request gRPC Start was held")
+					t.Fatalf("the proxy leg finished but no %s gRPC Start was held", direction)
 				}
 				return
 			default:
@@ -146,10 +147,17 @@ func withFieldValue(fs []mcptest.H2Field, name, value string) []mcptest.H2Field 
 
 func runInterceptGRPCStart(t *testing.T, req func(string) mcptest.H2Message, resp mcptest.H2Message, edit func(map[string]any) map[string]any) (*mcptest.Harness, mcptest.DifferentialH2InterceptResult) {
 	t.Helper()
+	return runInterceptGRPCStartDir(t, "send", req, resp, edit)
+}
+
+// runInterceptGRPCStartDir is runInterceptGRPCStart holding the Start of
+// direction ("send" or "receive").
+func runInterceptGRPCStartDir(t *testing.T, direction string, req func(string) mcptest.H2Message, resp mcptest.H2Message, edit func(map[string]any) map[string]any) (*mcptest.Harness, mcptest.DifferentialH2InterceptResult) {
+	t.Helper()
 	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
-	proxyAddr := startProxyWithRules(t, h, interceptGRPCStartRule(), nil)
+	proxyAddr := startProxyWithRules(t, h, interceptGRPCStartRule(direction), nil)
 	res := h.DifferentialH2InterceptLegs(t, proxyAddr, mcptest.DifferentialH2Spec{Request: req, Response: resp},
-		releaseHeldGRPCStart(t, h, edit))
+		releaseHeldGRPCStart(t, h, direction, edit))
 	if len(res.UpstreamViaDirect.Headers) == 0 || len(res.UpstreamViaProxy.Headers) == 0 {
 		t.Fatalf("upstream decoded no header block: direct %v, via proxy %v", res.UpstreamViaDirect.Headers, res.UpstreamViaProxy.Headers)
 	}
@@ -219,4 +227,59 @@ func TestE2E_InterceptGRPCWebStart_ModifyKeepsObservedHeaders(t *testing.T) {
 		diffGRPCWebH2RequestTimeout(false, diffGRPCWebTimeout, diffGRPCWebBody(false, diffGRPCWebRequestFrames())),
 		diffGRPCWebH2Response(false, diffGRPCWebBody(false, diffGRPCWebResponseFrames())), noEdit)
 	assertUpstreamHeaders(t, res.UpstreamViaProxy.Headers, res.UpstreamViaDirect.Headers)
+}
+
+func assertClientResponse(t *testing.T, got, want mcptest.H2Message) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("response the client decoded via the proxy differs from the one it decoded directly\n got: %+v\nwant: %+v", got, want)
+	}
+}
+
+// TestE2E_InterceptGRPCStart_ModifyResponseKeepsTrailersOnly: a
+// trailers-only native gRPC response (one HEADERS frame carrying
+// grpc-status and END_STREAM) whose Start is held and released with
+// modify_and_forward reaches the client as that one frame again, not as
+// response headers followed by a separate trailer block.
+func TestE2E_InterceptGRPCStart_ModifyResponseKeepsTrailersOnly(t *testing.T) {
+	resp := mcptest.H2Message{
+		Headers: []mcptest.H2Field{
+			{Name: ":status", Value: "200"},
+			{Name: "content-type", Value: "application/grpc"},
+			{Name: "grpc-status", Value: "12"},
+			{Name: "grpc-message", Value: "unknown method Unary"},
+		},
+		End: mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
+	}
+	_, res := runInterceptGRPCStartDir(t, "receive", interceptGRPCRequest("1000m"), resp, noEdit)
+	if len(res.ClientViaProxy.Trailers) != 0 {
+		t.Errorf("client decoded a separate trailer block %v via the proxy, want the trailers-only single HEADERS frame", res.ClientViaProxy.Trailers)
+	}
+	assertClientResponse(t, res.ClientViaProxy, res.ClientViaDirect)
+}
+
+// TestE2E_InterceptGRPCWebStart_ModifyResponseKeepsObservedShape: the
+// gRPC-Web twin over HTTP/2 — a held and modify_and_forward'ed response
+// Start keeps the observed trailers-only and -text shapes.
+func TestE2E_InterceptGRPCWebStart_ModifyResponseKeepsObservedShape(t *testing.T) {
+	t.Run("trailers_only", func(t *testing.T) {
+		resp := mcptest.H2Message{
+			Headers: []mcptest.H2Field{
+				{Name: ":status", Value: "200"},
+				{Name: "content-type", Value: diffGRPCWebContentType(false)},
+				{Name: "grpc-status", Value: "12"},
+				{Name: "grpc-message", Value: "unknown method"},
+			},
+			End: mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
+		}
+		_, res := runInterceptGRPCStartDir(t, "receive",
+			diffGRPCWebH2Request(false, diffGRPCWebBody(false, diffGRPCWebRequestFrames())), resp, noEdit)
+		assertClientResponse(t, res.ClientViaProxy, res.ClientViaDirect)
+	})
+	t.Run("text", func(t *testing.T) {
+		_, res := runInterceptGRPCStartDir(t, "receive",
+			diffGRPCWebH2Request(true, diffGRPCWebBody(true, diffGRPCWebRequestFrames())),
+			diffGRPCWebH2Response(true, diffGRPCWebBody(true, diffGRPCWebResponseFrames())), noEdit)
+		assertClientResponse(t, res.ClientViaProxy, res.ClientViaDirect)
+	})
 }
