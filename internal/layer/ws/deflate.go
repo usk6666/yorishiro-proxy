@@ -293,15 +293,14 @@ var finalEmptyBlock = []byte{0x01, 0x00, 0x00, 0xff, 0xff}
 // while input cut inside a block fails or mis-decodes the sentinel bytes.
 // Only for zero-output messages: applying it to a message with output
 // would change the result of one truncated inside a stored block. src is
-// bounded by the caller's inCap and at most one output byte is read.
+// read in place (not copied) and at most one output byte is read.
 func endsOnBlockBoundary(src, dict []byte) bool {
-	probe := make([]byte, 0, len(src)+len(finalEmptyBlock))
-	probe = append(append(probe, src...), finalEmptyBlock...)
+	probe := io.MultiReader(bytes.NewReader(src), bytes.NewReader(finalEmptyBlock))
 	var reader io.ReadCloser
 	if len(dict) > 0 {
-		reader = flate.NewReaderDict(bytes.NewReader(probe), dict)
+		reader = flate.NewReaderDict(probe, dict)
 	} else {
-		reader = flate.NewReader(bytes.NewReader(probe))
+		reader = flate.NewReader(probe)
 	}
 	defer reader.Close()
 	out, err := io.ReadAll(io.LimitReader(reader, 1))
