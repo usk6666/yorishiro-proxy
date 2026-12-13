@@ -91,6 +91,49 @@ func EncodeWireBytes(env *envelope.Envelope) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// EncodeUnframedSendRaw renders a request env in the shape a live HTTP/2
+// Send envelope's Raw is recorded in (RFC-001 §9.3): the unframed HPACK
+// header block, then the body (the DATA payloads), then the unframed
+// trailer block when there are trailers. The MCP resend / fuzz producers
+// fill Envelope.Raw with it before the Pipeline runs, because RecordStep
+// records the send row before the Layer encodes (USK-1454).
+//
+// The fields are the ones the HTTP/2 Layer sends: the header block as a
+// ClientRole Layer with fingerprint fp builds it, the trailer block as
+// http2.BuildTrailerFields builds it. Both are encoded with one freshly
+// allocated HPACK encoder (4096-byte dynamic table), so the bytes match
+// the wire exactly only for the first header block on a fresh connection
+// whose peer keeps the default SETTINGS_HEADER_TABLE_SIZE of 4096 and
+// whose Layer starts at that size too (the default fingerprint; a Firefox
+// shaped Layer starts at 65536 and prefixes a table size update). Every
+// resend dials its own connection. Otherwise the blocks still decode to
+// the same fields but may differ in representation.
+//
+// A BodyStream body is not available here: the result is nil, no error.
+func EncodeUnframedSendRaw(env *envelope.Envelope, fp http2.H2Fingerprint) ([]byte, error) {
+	if env == nil {
+		return nil, fmt.Errorf("httpaggregator: EncodeUnframedSendRaw: nil envelope")
+	}
+	msg, ok := env.Message.(*envelope.HTTPMessage)
+	if !ok {
+		return nil, fmt.Errorf("httpaggregator: EncodeUnframedSendRaw: requires *HTTPMessage, got %T", env.Message)
+	}
+	if msg.BodyStream != nil {
+		return nil, nil
+	}
+	body, err := resolveBodyForEncode(msg)
+	if err != nil {
+		return nil, err
+	}
+	enc := hpack.NewEncoder(defaultEncoderTableSize, true)
+	out := append([]byte(nil), enc.Encode(http2.BuildHeaderFieldsFromEventWithFingerprint(env, headersEventFromMessage(msg), fp))...)
+	out = append(out, body...)
+	if len(msg.Trailers) > 0 {
+		out = append(out, enc.Encode(http2.BuildTrailerFields(msg.Trailers))...)
+	}
+	return out, nil
+}
+
 // encodeStreamedHead encodes the head of a message whose body is a
 // BodyStream (USK-1401 R22): the body is forwarded while it is read and is
 // not available here, so the result is the HEADERS frame(s) without
@@ -128,7 +171,13 @@ func resolveBodyForEncode(msg *envelope.HTTPMessage) ([]byte, error) {
 // buildHeaderFieldsFromMessage re-uses the Layer's event-based encoder via
 // a synthetic H2HeadersEvent so pseudo-header selection stays in one place.
 func buildHeaderFieldsFromMessage(env *envelope.Envelope, msg *envelope.HTTPMessage) []hpack.HeaderField {
-	evt := &http2.H2HeadersEvent{
+	return http2.BuildHeaderFieldsFromEvent(env, headersEventFromMessage(msg))
+}
+
+// headersEventFromMessage is the H2HeadersEvent carrying msg's head, as
+// Send builds it (minus EndStream).
+func headersEventFromMessage(msg *envelope.HTTPMessage) *http2.H2HeadersEvent {
+	return &http2.H2HeadersEvent{
 		Method:          msg.Method,
 		Scheme:          msg.Scheme,
 		Authority:       msg.Authority,
@@ -139,7 +188,6 @@ func buildHeaderFieldsFromMessage(env *envelope.Envelope, msg *envelope.HTTPMess
 		StatusReason:    msg.StatusReason,
 		Headers:         msg.Headers,
 	}
-	return http2.BuildHeaderFieldsFromEvent(env, evt)
 }
 
 // buildTrailerFieldsFromMessage converts HTTPMessage.Trailers to lowercase

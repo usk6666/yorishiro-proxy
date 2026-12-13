@@ -2042,14 +2042,17 @@ func (c *channel) writeOpaqueBody(msg *envelope.HTTPMessage, rawBody []byte, raw
 
 // --- Send Path 2: Synthetic (no Opaque) ---
 
-func (c *channel) sendRequestSynthetic(msg *envelope.HTTPMessage) error {
+// syntheticRequestHead is the request-line and header section a synthetic
+// send of msg writes: the request-target from syntheticRequestTarget, the
+// method verbatim (an empty method is not defaulted), msg.Headers in order
+// and Content-Length stamped from Body / BodyBuffer when absent. Both
+// sendRequestSynthetic and EncodeWireBytes build from it, so the bytes an
+// MCP producer records for a synthetic request are the bytes sent.
+func syntheticRequestHead(msg *envelope.HTTPMessage) ([]byte, error) {
 	var buf bytes.Buffer
-
-	requestURI := syntheticRequestTarget(msg)
-	if err := serializeRequestLine(&buf, msg.Method, requestURI, syntheticRequestProto(msg)); err != nil {
-		return fmt.Errorf("http1: send synthetic request line: %w", err)
+	if err := serializeRequestLine(&buf, msg.Method, syntheticRequestTarget(msg), syntheticRequestProto(msg)); err != nil {
+		return nil, fmt.Errorf("http1: synthetic request line: %w", err)
 	}
-
 	headers := kvToRawHeaders(msg.Headers)
 	if headers.Get("Content-Length") == "" {
 		switch {
@@ -2059,12 +2062,19 @@ func (c *channel) sendRequestSynthetic(msg *envelope.HTTPMessage) error {
 			headers.Set("Content-Length", strconv.FormatInt(msg.BodyBuffer.Len(), 10))
 		}
 	}
-
 	if err := serializeHeaders(&buf, headers); err != nil {
-		return fmt.Errorf("http1: send synthetic request headers: %w", err)
+		return nil, fmt.Errorf("http1: synthetic request headers: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+func (c *channel) sendRequestSynthetic(msg *envelope.HTTPMessage) error {
+	head, err := syntheticRequestHead(msg)
+	if err != nil {
+		return fmt.Errorf("http1: send %w", err)
 	}
 
-	if _, err := c.layer.conn.Write(buf.Bytes()); err != nil {
+	if _, err := c.layer.conn.Write(head); err != nil {
 		// USK-999: synthetic request path is structurally header-only
 		// at this Write (body follows via writeBody). The error map for
 		// the EPIPE race is identical to the opaque path.

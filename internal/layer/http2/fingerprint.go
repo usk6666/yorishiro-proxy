@@ -56,6 +56,14 @@ const (
 	firefoxConnWindowIncrement uint32 = 12517377
 )
 
+// ClientFingerprint is the H2 send-fingerprint a ClientRole Layer built
+// with WithH2Fingerprint(profile) presents. Callers that pre-encode a
+// request header block outside the Layer (the MCP resend producers,
+// USK-1454) use it to pick the same pseudo-header order.
+func ClientFingerprint(profile string) H2Fingerprint {
+	return resolveH2Fingerprint(profile, ClientRole)
+}
+
 // resolveH2Fingerprint maps a tls_fingerprint profile string to the H2
 // send-fingerprint the Layer should present. Firefox shaping applies to the
 // upstream (ClientRole) send-shape only; ServerRole (client-facing) Layers

@@ -1219,42 +1219,8 @@ func (c *grpcChannel) sendStart(ctx context.Context, env *envelope.Envelope, m *
 	if m == nil {
 		return errors.New("grpc: Send: nil GRPCStartMessage")
 	}
-	// USK-1251: a Start this Layer absorbed carries the observed control
-	// header layout on its Opaque; restore it (an intercept
-	// modify_and_forward Start gets the held Start's Opaque back from
-	// InterceptStep, USK-1461). Without one (a synthetic producer such as
-	// resend_grpc / fuzz_grpc / RESPOND_GRPC) the synthesized layout is
-	// kept exactly as before.
 	opaque := opaqueFromEnv(env)
-	var headers []envelope.KeyValue
-	if opaque != nil && opaque.layout != nil {
-		headers = rebuildStartHeaders(m, opaque.layout)
-	} else {
-		headers = buildStartHeaderKVs(env, m)
-	}
-
-	// Compute :path from the derived Service/Method view, falling back to
-	// the wire overlay when that view cannot represent the observed :path
-	// (USK-1053). The query component rides along on RawQuery and is
-	// rejoined by the HTTP/2 Layer's appendRequestPseudoHeaders — do not
-	// join it here, or parseGRPCPath would later read it as part of the
-	// method name. See pathForStart for the precedence rule.
-	pathPseudo := pathForStart(m)
-
-	// EndStream on a Send-side Start is unusual (gRPC clients always
-	// follow with at least one DATA), but if no body or trailers will
-	// follow, the next Send call may be an End. We never set EndStream
-	// here on Start: gRPC requires DATA + trailer HEADERS minimum.
-	hdrEvt := &http2.H2HeadersEvent{
-		Method:    methodOr(m, env, "POST"),
-		Scheme:    schemeForStart(env, m, "https"),
-		Authority: authorityForStart(m),
-		Path:      pathPseudo,
-		RawQuery:  m.RawQuery,
-		Status:    statusFor(env, m),
-		Headers:   headers,
-		EndStream: false,
-	}
+	hdrEvt := startHeadersEvent(env, m)
 
 	// Cache the encoding for re-compression of subsequent LPMs in this
 	// direction.
@@ -1288,6 +1254,46 @@ func (c *grpcChannel) sendStart(ctx context.Context, env *envelope.Envelope, m *
 		return nil
 	}
 	return c.inner.Send(ctx, innerEnv)
+}
+
+// startHeadersEvent is the HEADERS event sendStart writes for the Start m
+// (non-nil) carried by env.
+func startHeadersEvent(env *envelope.Envelope, m *envelope.GRPCStartMessage) *http2.H2HeadersEvent {
+	// USK-1251: a Start this Layer absorbed carries the observed control
+	// header layout on its Opaque; restore it (an intercept
+	// modify_and_forward Start gets the held Start's Opaque back from
+	// InterceptStep, USK-1461). Without one (a synthetic producer such as
+	// resend_grpc / fuzz_grpc / RESPOND_GRPC) the synthesized layout is
+	// kept exactly as before.
+	opaque := opaqueFromEnv(env)
+	var headers []envelope.KeyValue
+	if opaque != nil && opaque.layout != nil {
+		headers = rebuildStartHeaders(m, opaque.layout)
+	} else {
+		headers = buildStartHeaderKVs(env, m)
+	}
+
+	// Compute :path from the derived Service/Method view, falling back to
+	// the wire overlay when that view cannot represent the observed :path
+	// (USK-1053). The query component rides along on RawQuery and is
+	// rejoined by the HTTP/2 Layer's appendRequestPseudoHeaders — do not
+	// join it here, or parseGRPCPath would later read it as part of the
+	// method name. See pathForStart for the precedence rule.
+	//
+	// EndStream on a Send-side Start is unusual (gRPC clients always
+	// follow with at least one DATA), but if no body or trailers will
+	// follow, the next Send call may be an End. We never set EndStream
+	// here on Start: gRPC requires DATA + trailer HEADERS minimum.
+	return &http2.H2HeadersEvent{
+		Method:    methodOr(m, env, "POST"),
+		Scheme:    schemeForStart(env, m, "https"),
+		Authority: authorityForStart(m),
+		Path:      pathForStart(m),
+		RawQuery:  m.RawQuery,
+		Status:    statusFor(env, m),
+		Headers:   headers,
+		EndStream: false,
+	}
 }
 
 // flushPendingResponseHeaders sends a deferred response HEADERS frame
@@ -1513,6 +1519,8 @@ func (c *grpcChannel) sendEnd(ctx context.Context, env *envelope.Envelope, m *en
 	if env.Direction == envelope.Receive && hasPlaceholderStatus(m) {
 		return c.sendPlaceholderEnd(ctx, env, m)
 	}
+	// Keep this rebuild in step with sendEndTrailerKVs, which pre-encodes
+	// the Send-direction trailer block for the MCP producers (USK-1454).
 	statusKVs := buildEndTrailerKVs(m)
 
 	c.mu.Lock()

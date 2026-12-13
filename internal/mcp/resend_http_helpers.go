@@ -1150,6 +1150,7 @@ func (s *Server) runResendHTTP(ctx context.Context, env *envelope.Envelope, dial
 		return nil, errors.New("resend pipeline is nil")
 	}
 
+	s.fillResendHTTPSendRaw(ctx, env)
 	sendEnv, action, custom, blockedBy := p.RunWithBlockedBy(ctx, env)
 	switch action {
 	case pipeline.Drop:

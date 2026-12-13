@@ -1359,6 +1359,8 @@ func (s *Server) checkFuzzHTTPVariantScope(plan *fuzzHTTPPlan, variantMsg *envel
 // A plugin Drop / Respond on the Send side is recorded by the pipeline
 // itself (USK-1393; see runResendHTTP).
 func (s *Server) runFuzzHTTPSingleExchange(ctx context.Context, sendEnv *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, err error) {
+	// The variant is fully expanded (positions, §var§) by now.
+	s.fillResendHTTPSendRaw(ctx, sendEnv)
 	postSend, action, custom, blockedBy := p.RunWithBlockedBy(ctx, sendEnv)
 	switch action {
 	case pipeline.Drop:
@@ -1503,8 +1505,10 @@ func applyFuzzHTTPRoot(msg *envelope.HTTPMessage, path, payload string) {
 // envelope.Envelope.Clone() so the invariants are enforced rather than
 // relied upon. FlowID is regenerated so each variant gets a unique
 // Send Flow row; StreamID is left empty for the caller to stamp; Raw
-// is dropped because variant raw bytes are produced by the encoder
-// inside the pipeline.
+// is dropped because the base's bytes are not the variant's: once the
+// variant is expanded, runFuzzHTTPSingleExchange fills Raw with what the
+// variant puts on the wire (fillResendHTTPSendRaw, USK-1454) — the
+// pipeline records Raw as given and does not encode an unmodified send.
 func cloneFuzzHTTPEnvelope(env *envelope.Envelope) *envelope.Envelope {
 	out := env.Clone()
 	out.FlowID = uuid.NewString()
