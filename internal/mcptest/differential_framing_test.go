@@ -81,8 +81,11 @@ func TestCompareDifferentialHTTP1_InterimResponses(t *testing.T) {
 // diffTestUpstreamExchange writes req to a fresh capture upstream that
 // answers with resp and returns the first hit plus whether the upstream
 // closed the connection after answering (read to EOF within the
-// deadline).
-func diffTestUpstreamExchange(t *testing.T, req, resp string) (hit []byte, closed bool) {
+// deadline). When a close is expected the deadline is long, so a close
+// delayed by a loaded -race run still reads as a close; a prompt close
+// returns at EOF and costs nothing. A keep-alive connection never reaches
+// EOF, so it keeps the short window and still reads as open.
+func diffTestUpstreamExchange(t *testing.T, req, resp string, expectClose bool) (hit []byte, closed bool) {
 	t.Helper()
 	up := startDifferentialUpstream(t, []byte(resp))
 	conn, err := net.DialTimeout("tcp", up.addr(), 5*time.Second)
@@ -94,7 +97,11 @@ func diffTestUpstreamExchange(t *testing.T, req, resp string) (hit []byte, close
 		t.Fatalf("write: %v", err)
 	}
 	hit = differentialWaitHit(t, up, 1)
-	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	wait := 500 * time.Millisecond
+	if expectClose {
+		wait = 5 * time.Second
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(wait))
 	got, err := io.ReadAll(bufio.NewReader(conn))
 	if string(got) != resp {
 		t.Errorf("client read %q, want the response %q", got, resp)
@@ -127,7 +134,7 @@ func TestDifferentialUpstream_FramesRequestsAndClosesWhenRequired(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hit, closed := diffTestUpstreamExchange(t, tt.req, tt.resp)
+			hit, closed := diffTestUpstreamExchange(t, tt.req, tt.resp, tt.wantClose)
 			if string(hit) != tt.req {
 				t.Errorf("upstream hit %q, want the whole request %q", hit, tt.req)
 			}
