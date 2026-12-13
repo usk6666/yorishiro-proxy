@@ -171,7 +171,10 @@
 //
 // On Receive, GRPCEndMessage.Trailers excludes grpc-status, grpc-message,
 // and grpc-status-details-bin per RFC §3.2.3; those values populate Status,
-// Message, StatusDetails respectively.
+// Message (raw text), StatusDetails (decoded from base64) respectively. The
+// rest stay in wire order with duplicates, and an edited End's trailer
+// frame is the observed one with the edit projected in place
+// (trailer_layout.go, USK-1460).
 //
 // # Envelope.Protocol asymmetry (D8)
 //

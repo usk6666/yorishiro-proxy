@@ -55,8 +55,9 @@ const AnomalyGRPCMissingStatus AnomalyType = "GRPCMissingStatus"
 // Status stays 0 — meaning "unknown", not OK — and RecordStep records no
 // grpc_status for it unless the Status was edited. The observed value is
 // kept in the Detail (built by GRPCInvalidStatusAnomaly) and relayed on the
-// wire unchanged. The name is protocol-neutral; only the native gRPC Layer
-// produces it today.
+// wire unchanged. The name is protocol-neutral; the native gRPC Layer and
+// the gRPC-Web Layer (trailer frame or trailers-only headers, USK-1460)
+// produce it.
 const AnomalyGRPCInvalidStatus AnomalyType = "GRPCInvalidStatus"
 
 // GRPCInvalidStatusAnomaly returns the AnomalyGRPCInvalidStatus for the
@@ -548,10 +549,10 @@ type GRPCEndMessage struct {
 
 	// StatusDetails carries the raw protobuf bytes of the
 	// grpc-status-details-bin trailer, if present. Decoding is schema-
-	// dependent; left as bytes. The native gRPC Layer decodes the header
-	// from standard or URL-alphabet base64, padded or not; a value none
-	// of those decodes leaves StatusDetails nil, and the observed value is
-	// still relayed on the wire (USK-1447).
+	// dependent; left as bytes. The native gRPC and gRPC-Web Layers decode
+	// the header from standard or URL-alphabet base64, padded or not; a
+	// value none of those decodes leaves StatusDetails nil, and the
+	// observed value is still relayed on the wire (USK-1447, USK-1460).
 	StatusDetails []byte
 
 	// Trailers holds the remaining trailer metadata after removing
@@ -570,7 +571,9 @@ type GRPCEndMessage struct {
 	// carried END_STREAM without grpc-status (USK-1251), or the End of a
 	// response trailer block without one (USK-1459) — and
 	// AnomalyGRPCInvalidStatus on an End whose grpc-status is not a
-	// decimal uint32 (USK-1459). With either, Status 0 means "no valid
+	// decimal uint32 (USK-1459); the gRPC-Web Layer stamps the latter too,
+	// for a trailer frame or trailers-only headers (USK-1460). With either,
+	// Status 0 means "no valid
 	// status on the wire", not OK. Variant-recording comparisons
 	// must NOT inspect this field — parser-derived state is wire-derived,
 	// not user-mutated.

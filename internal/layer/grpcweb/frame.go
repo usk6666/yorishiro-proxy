@@ -165,11 +165,12 @@ func readAllFrames(data []byte, maxMessageSize uint32) (*ParseResult, error) {
 
 		if isTrailer {
 			result.TrailerFrame = frame
-			trailers, err := ParseTrailers(payload)
+			kvs, err := parseTrailerKVs(payload)
 			if err != nil {
 				return result, fmt.Errorf("%w: %v", ErrMalformedTrailer, err)
 			}
-			result.Trailers = trailers
+			result.Trailers = trailerMap(kvs)
+			result.TrailerKVs = kvs
 		} else {
 			result.DataFrames = append(result.DataFrames, frame)
 		}
