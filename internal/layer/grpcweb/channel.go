@@ -598,8 +598,11 @@ func (c *channel) queueEmptyBodyResponseEndLocked(env *envelope.Envelope, msg *e
 // grpc-status-details-bin are read from the HTTP headers, so the recorded
 // End and the (grpc-web, on_end) hook report the RPC's actual status. The
 // headers themselves stay in the Start's Metadata, which is how they reach
-// the client. grpc-status resolves to its last occurrence; one that is not
-// a decimal uint32 leaves Status 0 and stamps AnomalyGRPCInvalidStatus.
+// the client. grpc-status, grpc-message and grpc-status-details-bin each
+// resolve to their last occurrence, as on the trailer-frame path and the
+// native gRPC Layer, so the End never mixes occurrences. A grpc-status that
+// is not a decimal uint32 leaves Status 0 and stamps
+// AnomalyGRPCInvalidStatus.
 // grpc-status-details-bin is decoded (decodeBinHeader) into the protobuf
 // bytes StatusDetails carries (USK-1460).
 //
@@ -617,14 +620,16 @@ func endFromResponseHeaders(headers []envelope.KeyValue) *envelope.GRPCEndMessag
 			}},
 		}
 	}
-	end := &envelope.GRPCEndMessage{Message: headerGet(headers, "grpc-message")}
+	message, _ := headerLookupLast(headers, "grpc-message")
+	end := &envelope.GRPCEndMessage{Message: message}
 	statusValue, _ := headerLookupLast(headers, "grpc-status")
 	status, ok := parseGRPCStatus(statusValue)
 	end.Status = status
 	if !ok {
 		end.Anomalies = append(end.Anomalies, envelope.GRPCInvalidStatusAnomaly(statusValue))
 	}
-	end.StatusDetails = decodeBinHeader(headerGet(headers, "grpc-status-details-bin"))
+	details, _ := headerLookupLast(headers, "grpc-status-details-bin")
+	end.StatusDetails = decodeBinHeader(details)
 	return end
 }
 
