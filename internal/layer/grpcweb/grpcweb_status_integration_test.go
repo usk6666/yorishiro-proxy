@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+
+	"github.com/usk6666/yorishiro-proxy/internal/layer/grpcweb"
 )
 
 // startGRPCWebHTTP2StatusUpstream is startGRPCWebHTTP2Upstream with a
@@ -89,5 +91,47 @@ func TestGRPCWeb_HTTP2_UpstreamStatusReachesClient(t *testing.T) {
 	}
 	if f := firstFlowWithEvent(flowsForFirstStream(store), "receive", "start"); f.StatusCode != 503 {
 		t.Errorf("recorded receive-start StatusCode = %d, want 503", f.StatusCode)
+	}
+}
+
+// TestGRPCWeb_HTTP2_InvalidStatusAndDetailsRecorded — USK-1460: an
+// upstream trailer frame with a non-numeric grpc-status and a
+// grpc-status-details-bin value is recorded without a grpc_status (the
+// invalid-status anomaly instead) and with the details base64-encoded once
+// — the Layer decodes the header into the protobuf bytes RecordStep
+// encodes.
+func TestGRPCWeb_HTTP2_InvalidStatusAndDetailsRecorded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	body := append([]byte{}, grpcweb.EncodeFrame(false, false, []byte("resp"))...)
+	body = append(body, grpcweb.EncodeFrame(true, false, []byte("grpc-status: abc\r\ngrpc-status-details-bin: CAMSBGJvb20\r\n"))...)
+	target, shutdown := startGRPCWebHTTP2StatusUpstream(t, 200, "application/grpc-web+proto", body)
+	defer shutdown()
+
+	proxyAddr, store, sessionDone := startGRPCWebHTTP2Proxy(t, ctx, pipelineOpts{})
+	if status, _, _ := sendGRPCWebHTTP2Request(t, proxyAddr, target, []byte("ping"), false); status != 200 {
+		t.Errorf("h2 client :status = %d, want 200", status)
+	}
+
+	select {
+	case <-sessionDone:
+	case <-time.After(15 * time.Second):
+		t.Fatal("timeout waiting for session to complete")
+	}
+	if !waitFor(t, 5*time.Second, func() bool {
+		return firstFlowWithEvent(flowsForFirstStream(store), "receive", "end") != nil
+	}) {
+		t.Fatal("no receive-end flow recorded")
+	}
+	md := firstFlowWithEvent(flowsForFirstStream(store), "receive", "end").Metadata
+	if v, ok := md["grpc_status"]; ok {
+		t.Errorf("grpc_status = %q recorded for a non-numeric status, want absent", v)
+	}
+	if got, want := md["grpc_anomaly_invalid_status"], `grpc-status="abc"`; got != want {
+		t.Errorf("grpc_anomaly_invalid_status = %q, want %q", got, want)
+	}
+	if got, want := md["grpc_status_details_bin"], "CAMSBGJvb20="; got != want {
+		t.Errorf("grpc_status_details_bin = %q, want %q (decoded bytes, base64-encoded once)", got, want)
 	}
 }

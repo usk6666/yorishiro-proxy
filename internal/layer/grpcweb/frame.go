@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/usk6666/yorishiro-proxy/internal/config"
+	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 )
 
 // Sentinel errors returned by the gRPC-Web body parser. Wrapped via
@@ -73,6 +74,10 @@ type ParseResult struct {
 	// Trailers contains the parsed trailer key-value pairs, if a trailer
 	// frame was present. Keys are preserved in their original casing.
 	Trailers map[string]string
+
+	// TrailerKVs is the same trailer frame as an ordered list: wire order,
+	// observed casing, duplicates kept (USK-1460).
+	TrailerKVs []envelope.KeyValue
 }
 
 // DecodeBody decodes a gRPC-Web response body. If isBase64 is true, the body
@@ -160,11 +165,12 @@ func readAllFrames(data []byte, maxMessageSize uint32) (*ParseResult, error) {
 
 		if isTrailer {
 			result.TrailerFrame = frame
-			trailers, err := ParseTrailers(payload)
+			kvs, err := parseTrailerKVs(payload)
 			if err != nil {
 				return result, fmt.Errorf("%w: %v", ErrMalformedTrailer, err)
 			}
-			result.Trailers = trailers
+			result.Trailers = trailerMap(kvs)
+			result.TrailerKVs = kvs
 		} else {
 			result.DataFrames = append(result.DataFrames, frame)
 		}

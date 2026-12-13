@@ -42,6 +42,11 @@ type opaqueGRPCWeb struct {
 	// HTTP headers, empty body); nil otherwise. withEndStatusInHeaders
 	// compares the End being sent against it (USK-1219 review F-R1-1).
 	trailersOnlyEnd *envelope.GRPCEndMessage
+	// trailers is the observed trailer frame of the message, when one
+	// parsed; nil otherwise. Only the End's own Opaque is consulted
+	// (trailerPayloadFor), which relays it, or projects an End edit onto
+	// it in place, instead of rebuilding the frame from the End (USK-1460).
+	trailers *observedTrailers
 	// wireBody is the observed base64 body of an application/grpc-web-text*
 	// message whose frames parsed, verbatim; nil for binary bodies. The
 	// opposite-side Send writes it byte for byte when the frames it would
@@ -498,7 +503,8 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 	var firedEndEnv *envelope.Envelope
 	var firedEndMsg *envelope.GRPCEndMessage
 	if parsed.TrailerFrame != nil {
-		end := buildEndFromTrailers(parsed.Trailers)
+		end := buildEndFromTrailerKVs(parsed.TrailerKVs)
+		opaque.trailers = &observedTrailers{kvs: parsed.TrailerKVs, baseline: snapshotEnd(end)}
 		if dir == envelope.Send {
 			end.Anomalies = append(end.Anomalies, envelope.Anomaly{
 				Type:   envelope.AnomalyUnexpectedGRPCWebRequestTrailer,
@@ -592,7 +598,13 @@ func (c *channel) queueEmptyBodyResponseEndLocked(env *envelope.Envelope, msg *e
 // grpc-status-details-bin are read from the HTTP headers, so the recorded
 // End and the (grpc-web, on_end) hook report the RPC's actual status. The
 // headers themselves stay in the Start's Metadata, which is how they reach
-// the client.
+// the client. grpc-status, grpc-message and grpc-status-details-bin each
+// resolve to their last occurrence, as on the trailer-frame path and the
+// native gRPC Layer, so the End never mixes occurrences. A grpc-status that
+// is not a decimal uint32 leaves Status 0 and stamps
+// AnomalyGRPCInvalidStatus.
+// grpc-status-details-bin is decoded (decodeBinHeader) into the protobuf
+// bytes StatusDetails carries (USK-1460).
 //
 // No grpc-status header (e.g. 503 with an empty body): there is no RPC
 // status anywhere on the wire, so the End is the Status=0 placeholder
@@ -608,13 +620,16 @@ func endFromResponseHeaders(headers []envelope.KeyValue) *envelope.GRPCEndMessag
 			}},
 		}
 	}
-	end := &envelope.GRPCEndMessage{Message: headerGet(headers, "grpc-message")}
-	if n, err := strconv.ParseUint(strings.TrimSpace(headerGet(headers, "grpc-status")), 10, 32); err == nil {
-		end.Status = uint32(n)
+	message, _ := headerLookupLast(headers, "grpc-message")
+	end := &envelope.GRPCEndMessage{Message: message}
+	statusValue, _ := headerLookupLast(headers, "grpc-status")
+	status, ok := parseGRPCStatus(statusValue)
+	end.Status = status
+	if !ok {
+		end.Anomalies = append(end.Anomalies, envelope.GRPCInvalidStatusAnomaly(statusValue))
 	}
-	if d := headerGet(headers, "grpc-status-details-bin"); d != "" {
-		end.StatusDetails = []byte(d)
-	}
+	details, _ := headerLookupLast(headers, "grpc-status-details-bin")
+	end.StatusDetails = decodeBinHeader(details)
 	return end
 }
 
@@ -721,7 +736,11 @@ func withEndStatusInHeaders(headers []envelope.KeyValue, m, baseline *envelope.G
 		headers = setHeaderValues(headers, "grpc-message", m.Message)
 	}
 	if !bytes.Equal(m.StatusDetails, baseline.StatusDetails) {
-		headers = setHeaderValues(headers, "grpc-status-details-bin", string(m.StatusDetails))
+		v := ""
+		if len(m.StatusDetails) > 0 {
+			v = encodeBinHeader(m.StatusDetails)
+		}
+		headers = setHeaderValues(headers, "grpc-status-details-bin", v)
 	}
 	return headers
 }
@@ -1292,10 +1311,11 @@ func hasAnomaly(anomalies []envelope.Anomaly, t envelope.AnomalyType) bool {
 // assembly buffer. env.Raw, when present, is used verbatim; for -text wire
 // formats Raw is base64-encoded (USK-641), so it is decoded once here to keep
 // the buffer binary — the final wrap in sendEndLocked is the only base64
-// encode applied. Otherwise the frame is encoded from m's fields.
+// encode applied. Otherwise the frame is the observed one with m's edits
+// projected in place, or rebuilt from m's fields (trailerPayloadFor).
 func trailerFrameBytes(env *envelope.Envelope, m *envelope.GRPCEndMessage, isBase64 bool) ([]byte, error) {
 	if len(env.Raw) == 0 {
-		return EncodeFrame(true, false, encodeTrailerPayload(m)), nil
+		return EncodeFrame(true, false, trailerPayloadFor(env, m)), nil
 	}
 	if !isBase64 {
 		return env.Raw, nil
@@ -1509,35 +1529,6 @@ func isEndStripName(name string) bool {
 	return false
 }
 
-// buildEndFromTrailers parses a flat trailer map into a GRPCEndMessage with
-// status/message/status-details-bin extracted and remaining entries left
-// in Trailers. Trailer order from the parsed map cannot be preserved (map
-// iteration is unordered), so wire fidelity for trailer ordering is a
-// known limitation; ParseTrailers returns map[string]string. Future work
-// could promote ParseTrailers to []KeyValue if order proves load-bearing.
-func buildEndFromTrailers(trailers map[string]string) *envelope.GRPCEndMessage {
-	end := &envelope.GRPCEndMessage{}
-	if trailers == nil {
-		return end
-	}
-	for k, v := range trailers {
-		switch strings.ToLower(k) {
-		case "grpc-status":
-			n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
-			if err == nil {
-				end.Status = uint32(n)
-			}
-		case "grpc-message":
-			end.Message = v
-		case "grpc-status-details-bin":
-			end.StatusDetails = []byte(v)
-		default:
-			end.Trailers = append(end.Trailers, envelope.KeyValue{Name: k, Value: v})
-		}
-	}
-	return end
-}
-
 // perFrameRaw computes per-frame Raw byte slices from the original body
 // bytes. For binary wire we slice the source body offset-by-offset. For
 // base64 wire we re-encode each frame's bytes individually (the spec keeps
@@ -1669,27 +1660,6 @@ func compressPayload(payload []byte, encoding string) ([]byte, error) {
 			Reason: "grpcweb: unsupported grpc-encoding: " + encoding,
 		}
 	}
-}
-
-// encodeTrailerPayload serializes the GRPCEndMessage status/message/details
-// + remaining trailers into the embedded trailer frame text format
-// ("name: value\r\n" lines).
-func encodeTrailerPayload(end *envelope.GRPCEndMessage) []byte {
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "grpc-status: %d\r\n", end.Status)
-	if end.Message != "" {
-		fmt.Fprintf(&buf, "grpc-message: %s\r\n", end.Message)
-	}
-	if len(end.StatusDetails) > 0 {
-		fmt.Fprintf(&buf, "grpc-status-details-bin: %s\r\n", string(end.StatusDetails))
-	}
-	for _, kv := range end.Trailers {
-		if isEndStripName(kv.Name) {
-			continue
-		}
-		fmt.Fprintf(&buf, "%s: %s\r\n", kv.Name, kv.Value)
-	}
-	return buf.Bytes()
 }
 
 // buildHTTPMessage reconstructs an outbound HTTPMessage for inner.Send. The

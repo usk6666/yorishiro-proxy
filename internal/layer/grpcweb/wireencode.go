@@ -28,8 +28,10 @@ import (
 //     frame from m.Payload (re-compressing if m.Compressed=true) and, when
 //     the wire format is base64, base64-wraps the single frame.
 //
-//   - *envelope.GRPCEndMessage → re-encodes one trailer LPM frame from
-//     status/message/details/trailers, applying base64 wrap when needed.
+//   - *envelope.GRPCEndMessage → re-encodes one trailer LPM frame —
+//     the observed frame with the edit projected in place, or one rebuilt
+//     from status/message/details/trailers (trailerPayloadFor) — applying
+//     base64 wrap when needed.
 //
 //   - any other Message type → error.
 //
@@ -91,7 +93,9 @@ func EncodeWireBytes(env *envelope.Envelope) ([]byte, error) {
 		if env.Direction == envelope.Send {
 			return nil, nil
 		}
-		trailerPayload := encodeTrailerPayload(m)
+		// Same payload the Send path writes (trailerPayloadFor), so the
+		// modified variant equals the wire (USK-1460).
+		trailerPayload := trailerPayloadFor(env, m)
 		frame := EncodeFrame(true, false, trailerPayload)
 		if opaque.wireBase64 {
 			return EncodeBase64Body(frame), nil
