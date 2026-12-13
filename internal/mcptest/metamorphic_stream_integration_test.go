@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/http2/hpack"
 	"google.golang.org/grpc"
 
 	"github.com/usk6666/yorishiro-proxy/internal/layer/ws"
@@ -155,6 +157,45 @@ func TestE2E_Metamorphic_ResendGRPCIdempotent(t *testing.T) {
 			"hard-codes ContentType: \"application/grpc+proto\", so a flow recorded with any other content-type " +
 			"(e.g. application/grpc) is resent with a different content-type header")
 		mcptest.AssertGRPCContentTypeEqual(t, start[0], origStart[0])
+	})
+	// USK-1454: the resend's send rows record the bytes it put on the
+	// wire — the Start as the unframed HPACK header block (one fresh
+	// connection, so a fresh decoder reads it), the uncompressed Data as
+	// its length-prefixed message.
+	t.Run("recorded_raw_request", func(t *testing.T) {
+		var startRaw, dataRaw []byte
+		var dataBody []byte
+		for _, r := range h.RecordedRawRows(t, id, "grpc") {
+			if r.Direction != "send" || (r.WireLevel != "" && r.WireLevel != "semantic") {
+				continue
+			}
+			switch r.Metadata["grpc_event"] {
+			case "start":
+				startRaw = r.Raw
+			case "data":
+				dataRaw, dataBody = r.Raw, r.Body
+			}
+		}
+		if len(startRaw) == 0 {
+			t.Errorf("resend send Start row recorded no raw bytes")
+		} else {
+			fields, err := hpack.NewDecoder(4096, nil).DecodeFull(startRaw)
+			if err != nil {
+				t.Errorf("resend send Start raw is not an HPACK header block: %v (raw=%x)", err, startRaw)
+			}
+			got := map[string]string{}
+			for _, f := range fields {
+				got[f.Name] = f.Value
+			}
+			if got[":path"] != mcptest.GRPCSafetyEchoMethod || got[":method"] != "POST" {
+				t.Errorf("resend send Start raw decodes to :method %q :path %q, want POST %q (fields=%v)",
+					got[":method"], got[":path"], mcptest.GRPCSafetyEchoMethod, fields)
+			}
+		}
+		want := make([]byte, 5, 5+len(dataBody))
+		binary.BigEndian.PutUint32(want[1:], uint32(len(dataBody)))
+		want = append(want, dataBody...)
+		mcptest.AssertBytesEqual(t, "resend send Data raw (got) vs its LPM message (want)", dataRaw, want)
 	})
 }
 
