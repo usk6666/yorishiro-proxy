@@ -171,7 +171,7 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 			"Content-Type: text/plain\r\n" +
 			"\r\n" +
 			"body delimited by the end of the connection\r\n"),
-			Skip: "not yet implemented: USK-1453-followup-eof-delimited-response: " +
+			Skip: "not yet implemented: USK-1470: " +
 				"the proxy reads an HTTP/1.1 response with no Content-Length, no Transfer-Encoding " +
 				"and no Connection: close as bodyless (parser resolveResponseBody); the client " +
 				"gets the head, then neither the body nor a close"},
@@ -181,7 +181,7 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 			"Connection: close\r\n" +
 			"\r\n" +
 			"body delimited by the end of the connection\r\n"),
-			Skip: "not yet implemented: USK-1453-followup-close-delimited-client-close: " +
+			Skip: "not yet implemented: USK-1471: " +
 				"the proxy relays the whole close-delimited body but keeps the client connection " +
 				"open after the upstream closes (only a request's Connection: close ends it), so " +
 				"the client never sees the body end"},
