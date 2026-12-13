@@ -126,6 +126,14 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 		HasOriginalResponse: len(flow.OriginalResponse) > 0 && string(flow.OriginalResponse) != "null",
 	}
 
+	rec.Messages = h.fetchDifferentialMessages(t, id)
+	return req, resp, rec
+}
+
+// fetchDifferentialMessages reads every query(messages) row of stream id,
+// overlay rows included (filter.wire_level=all).
+func (h *Harness) fetchDifferentialMessages(t *testing.T, id string) []differentialMessage {
+	t.Helper()
 	res := h.MustOK(t, "query", map[string]any{
 		"resource": "messages",
 		"id":       id,
@@ -144,8 +152,9 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 	if err := json.Unmarshal([]byte(res.Text), &msgs); err != nil {
 		t.Fatalf("mcptest: decode query(messages): %v (text=%q)", err, res.Text)
 	}
+	out := make([]differentialMessage, 0, len(msgs.Messages))
 	for _, m := range msgs.Messages {
-		rec.Messages = append(rec.Messages, differentialMessage{
+		out = append(out, differentialMessage{
 			Sequence:  m.Sequence,
 			Direction: m.Direction,
 			WireLevel: m.WireLevel,
@@ -153,7 +162,7 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 			Metadata:  m.Metadata,
 		})
 	}
-	return req, resp, rec
+	return out
 }
 
 // differentialResend calls resend_http with only flow_id and returns the

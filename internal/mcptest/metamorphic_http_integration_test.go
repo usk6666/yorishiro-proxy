@@ -10,7 +10,7 @@ package mcptest_test
 //
 // Resends are pointed at a second capture upstream with override_host
 // (the Host header is kept), so the bytes each resend put on the wire
-// can be compared: the resend's own send row records no wire bytes.
+// can be compared with the bytes its send row records (USK-1454).
 
 import (
 	"strings"
@@ -22,14 +22,6 @@ import (
 const (
 	metamorphicHTTPPath     = "/metamorphic/get"
 	metamorphicHTTPResponse = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
-	// metamorphicNoResendRaw is the skip reason for comparing a resend's
-	// recorded raw_request. The skip is unconditional so a regression
-	// cannot hide behind it once the gap is closed: the fix deletes the
-	// t.Skip line and the assertion after it takes effect.
-	metamorphicNoResendRaw = "not yet implemented: USK-1454: the send row of a stream created by resend_http or fuzz_http " +
-		"(internal/mcp/resend_http.go, internal/mcp/fuzz_http.go) records no wire bytes, so query(resource: flow) " +
-		"returns an empty raw_request: RecordStep records the synthetic request envelope before the HTTP/1.x Layer " +
-		"encodes it, and the encoded bytes are never written back to the recorded send row"
 )
 
 type metamorphicHTTPFixture struct {
@@ -101,8 +93,8 @@ func TestE2E_Metamorphic_ResendHTTPIdempotent(t *testing.T) {
 	mcptest.AssertBytesEqual(t, "resend wire request (got) vs transformed original (want)", wire, f.want)
 	mcptest.AssertHTTPRequestL7Equal(t, mcptest.FirstMessage(t, ex.Messages, "send"), f.original)
 	t.Run("recorded_raw_request", func(t *testing.T) {
-		t.Skip(metamorphicNoResendRaw)
 		mcptest.AssertBytesEqual(t, "resend raw_request (got) vs transformed original (want)", ex.RawRequest, f.want)
+		mcptest.AssertBytesEqual(t, "resend raw_request (got) vs resend wire request (want)", ex.RawRequest, wire)
 	})
 
 	_, again, wire2 := f.resend(t, id, 2, nil)
@@ -143,8 +135,8 @@ func TestE2E_Metamorphic_FuzzHTTPIdentityVariant(t *testing.T) {
 	ex := f.h.RecordedExchange(t, id)
 	mcptest.AssertHTTPRequestL7Equal(t, mcptest.FirstMessage(t, ex.Messages, "send"), f.original)
 	t.Run("recorded_raw_request", func(t *testing.T) {
-		t.Skip(metamorphicNoResendRaw)
 		mcptest.AssertBytesEqual(t, "identity variant raw_request (got) vs transformed original (want)", ex.RawRequest, f.want)
+		mcptest.AssertBytesEqual(t, "identity variant raw_request (got) vs its wire request (want)", ex.RawRequest, wire)
 	})
 }
 
@@ -166,4 +158,22 @@ func TestE2E_Metamorphic_ResendHTTPOverrideLocality(t *testing.T) {
 	}
 	want.URL = strings.TrimSuffix(want.URL, metamorphicHTTPPath) + other
 	mcptest.AssertHTTPRequestL7Equal(t, got, want)
+	t.Run("recorded_raw_request", func(t *testing.T) {
+		mcptest.AssertBytesEqual(t, "path override raw_request (got) vs its wire request (want)", ex.RawRequest, wire)
+	})
+
+	// USK-1454: a headers override takes the synthetic path (no recorded
+	// header section to replay); its send row must record what was sent.
+	t.Run("headers_override_recorded_raw_request", func(t *testing.T) {
+		_, hdrEx, hdrWire := f.resend(t, f.base.FlowID, 2, map[string]any{
+			"headers": []map[string]any{
+				{"name": "Host", "value": f.resendUp.Addr()},
+				{"name": "X-Override", "value": "1"},
+			},
+		})
+		if !strings.Contains(string(hdrWire), "X-Override: 1\r\n") {
+			t.Fatalf("headers override did not reach the wire: %q", hdrWire)
+		}
+		mcptest.AssertBytesEqual(t, "headers override raw_request (got) vs its wire request (want)", hdrEx.RawRequest, hdrWire)
+	})
 }

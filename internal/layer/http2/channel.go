@@ -811,26 +811,10 @@ func (c *channel) sendTrailersEvent(ctx context.Context, evt *H2TrailersEvent) e
 	if id == 0 {
 		return errors.New("http2: TRAILERS before HEADERS — channel has no allocated stream id")
 	}
-	// Convert KeyValues → hpack fields. Anomalies for pseudo-header-in-
-	// trailers are surfaced by the aggregator via evt.Anomalies at decode
-	// time; on Send, we drop pseudo-headers to avoid emitting an invalid
-	// wire form (matches the Receive path's handling).
-	fields := make([]hpack.HeaderField, 0, len(evt.Trailers))
-	for _, kv := range evt.Trailers {
-		if strings.HasPrefix(kv.Name, ":") {
-			// Drop pseudo-headers silently — invalid in trailers per
-			// RFC 9113 §8.1. Aggregator is expected to flag them.
-			continue
-		}
-		fields = append(fields, hpack.HeaderField{
-			Name:  strings.ToLower(kv.Name),
-			Value: kv.Value,
-		})
-	}
 	done := make(chan error, 1)
 	c.layer.enqueueWrite(writeRequest{headers: &writeHeaders{
 		streamID:  id,
-		fields:    fields,
+		fields:    BuildTrailerFields(evt.Trailers),
 		endStream: true, // trailers always END_STREAM
 		done:      done,
 	}})
@@ -841,6 +825,25 @@ func (c *channel) sendTrailersEvent(ctx context.Context, evt *H2TrailersEvent) e
 	c.sentEndStream = true
 	c.mu.Unlock()
 	return nil
+}
+
+// BuildTrailerFields is the HPACK field list of the trailer HEADERS block
+// the Layer sends for trailers. Anomalies for pseudo-header-in-trailers
+// are surfaced by the aggregator at decode time; on Send, pseudo-headers
+// are dropped silently to avoid emitting an invalid wire form (RFC 9113
+// §8.1, matching the Receive path's handling), and names are lowercased.
+func BuildTrailerFields(trailers []envelope.KeyValue) []hpack.HeaderField {
+	fields := make([]hpack.HeaderField, 0, len(trailers))
+	for _, kv := range trailers {
+		if strings.HasPrefix(kv.Name, ":") {
+			continue
+		}
+		fields = append(fields, hpack.HeaderField{
+			Name:  strings.ToLower(kv.Name),
+			Value: kv.Value,
+		})
+	}
+	return fields
 }
 
 // Close tears down the receive side and, for abnormal terminations, emits

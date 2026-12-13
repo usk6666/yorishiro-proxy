@@ -1043,6 +1043,10 @@ func (s *Server) runResendGRPCDispatch(ctx context.Context, plan *resendGRPCPlan
 	// (recorded inside recordBudgetBlockedStream on Drop) lines up with
 	// the streamID the rest of the resend run would have used.
 	startEnv.StreamID = plan.streamID
+	// USK-1454: the send rows record what goes on the wire; one encoder
+	// carries the call's HPACK state from the Start to the End.
+	sendRaw := grpclayer.NewSendRawEncoder()
+	fillResendGRPCSendRaw(ctx, sendRaw, startEnv)
 	postStart, action, custom, blockedBy := p.RunWithBlockedBy(ctx, startEnv)
 	switch action {
 	case pipeline.Drop:
@@ -1057,13 +1061,13 @@ func (s *Server) runResendGRPCDispatch(ctx context.Context, plan *resendGRPCPlan
 		return custom, nil, nil, nil
 	}
 
-	return s.exchangeResendGRPC(ctx, plan, p, postStart)
+	return s.exchangeResendGRPC(ctx, plan, p, postStart, sendRaw)
 }
 
 // exchangeResendGRPC is the wire half of runResendGRPCDispatch: it dials,
 // sends the pipeline-processed Start envelope and the request Data / End
 // envelopes, and reads the response envelopes.
-func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p *pipeline.Pipeline, postStart *envelope.Envelope) (*envelope.Envelope, []*envelope.Envelope, []envelope.KeyValue, error) {
+func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p *pipeline.Pipeline, postStart *envelope.Envelope, sendRaw *grpclayer.SendRawEncoder) (*envelope.Envelope, []*envelope.Envelope, []envelope.KeyValue, error) {
 	conn, err := dialResendGRPCUpstream(ctx, s.connector.tlsTransport, plan.dialAddr, plan.useTLS, plan.sni)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1106,7 +1110,7 @@ func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p
 		return nil, nil, nil, fmt.Errorf("upstream send Start: %w", err)
 	}
 
-	if err := sendResendGRPCDataAndEnd(ctx, plan, ch, p); err != nil {
+	if err := sendResendGRPCDataAndEnd(ctx, plan, ch, p, sendRaw); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1121,13 +1125,14 @@ func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p
 // the last when no trailer is supplied) and the optional End envelope.
 // Each envelope is run through the pipeline first (so PluginStepPost
 // fires per envelope and RecordStep records each Send Flow).
-func sendResendGRPCDataAndEnd(ctx context.Context, plan *resendGRPCPlan, ch layer.Channel, p *pipeline.Pipeline) error {
+func sendResendGRPCDataAndEnd(ctx context.Context, plan *resendGRPCPlan, ch layer.Channel, p *pipeline.Pipeline, sendRaw *grpclayer.SendRawEncoder) error {
 	wantTrailer := plan.trailerMetadata != nil
 	for i, m := range plan.messages {
 		envData := buildResendGRPCDataEnvelope(plan, i, m)
 		if !wantTrailer && i == len(plan.messages)-1 {
 			envData.Message.(*envelope.GRPCDataMessage).EndStream = true
 		}
+		fillResendGRPCSendRaw(ctx, sendRaw, envData)
 		postData, action, _ := p.Run(ctx, envData)
 		// Drop / Respond on mid-stream Data: the surface table rejects
 		// these on ("grpc","on_data") so PluginStepPost's dispatcher
@@ -1146,6 +1151,7 @@ func sendResendGRPCDataAndEnd(ctx context.Context, plan *resendGRPCPlan, ch laye
 		return nil
 	}
 	envEnd := buildResendGRPCEndEnvelope(plan)
+	fillResendGRPCSendRaw(ctx, sendRaw, envEnd)
 	postEnd, action, _ := p.Run(ctx, envEnd)
 	if action == pipeline.Drop {
 		return errors.New("trailer envelope dropped by pipeline")
