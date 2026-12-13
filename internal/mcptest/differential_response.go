@@ -18,59 +18,80 @@ const notCovered = "not covered by the differential oracle yet (follow-up of USK
 // make the reader allocate without limit.
 const maxDifferentialChunk = 16 << 20
 
-// readHTTP1Response reads one HTTP/1.1 response to a non-HEAD request and
-// returns its exact wire bytes, leaving any following bytes unread. The
-// body length follows RFC 9112 §6.3: 204 and 304 have none (a Content-Length
-// on a 304 describes the selected representation, not this message),
+// readHTTP1Response reads one HTTP/1.1 response to a reqMethod request,
+// with any 1xx interim responses before it, and returns their exact wire
+// bytes, leaving any following bytes unread. Each 1xx response other than
+// 101 is a head without body (RFC 9110 §15.2) and is followed by another
+// response; 101 is not covered. The final body length follows RFC 9112
+// §6.3: the response to HEAD, 204 and 304 have none (a Content-Length there
+// describes the selected representation, not this message);
 // Transfer-Encoding: chunked as the only coding is read per §7.1 (size
 // lines with extensions, chunk data, the terminal chunk, the trailer
-// section and its closing CRLF), otherwise exactly Content-Length bytes.
-// 1xx interim responses and EOF-delimited bodies are rejected.
+// section and its closing CRLF) and overrides a Content-Length beside it;
+// otherwise exactly Content-Length bytes (several fields with the
+// identical value declare one length); with neither header the body runs
+// until the connection closes.
 //
 // It is written from the RFC rather than on top of
 // internal/layer/http1/parser, so a framing bug there shows up as a
 // mismatch instead of being mirrored.
-func readHTTP1Response(br *bufio.Reader) ([]byte, error) {
+func readHTTP1Response(br *bufio.Reader, reqMethod string) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := readHTTP1Head(br, &buf); err != nil {
+	for {
+		start := buf.Len()
+		if err := readHTTP1Head(br, &buf); err != nil {
+			return buf.Bytes(), err
+		}
+		m, err := splitHTTP1Message(buf.Bytes()[start:])
+		if err != nil {
+			return buf.Bytes(), err
+		}
+		status := strings.SplitN(m.StartLine, " ", 3)
+		if len(status) < 2 || len(status[1]) != 3 {
+			return buf.Bytes(), fmt.Errorf("status line %q is malformed", m.StartLine)
+		}
+		code := status[1]
+		if code == "101" {
+			return buf.Bytes(), fmt.Errorf("101 Switching Protocols is %s", notCovered)
+		}
+		if code[0] == '1' {
+			continue
+		}
+		err = readHTTP1ResponseBody(br, &buf, m, code, reqMethod)
 		return buf.Bytes(), err
 	}
-	m, err := splitHTTP1Message(buf.Bytes())
-	if err != nil {
-		return buf.Bytes(), err
-	}
-	status := strings.SplitN(m.StartLine, " ", 3)
-	if len(status) < 2 {
-		return buf.Bytes(), fmt.Errorf("status line %q is malformed", m.StartLine)
-	}
+}
+
+// readHTTP1ResponseBody appends the body of the final response m (status
+// code) to buf; see readHTTP1Response for the framing.
+func readHTTP1ResponseBody(br *bufio.Reader, buf *bytes.Buffer, m http1Message, code, reqMethod string) error {
 	te := m.header("Transfer-Encoding")
-	switch code := status[1]; {
-	case strings.HasPrefix(code, "1"):
-		return buf.Bytes(), fmt.Errorf("1xx interim response %s is %s", code, notCovered)
-	case code == "204" || code == "304":
-		return buf.Bytes(), nil
+	switch {
+	case reqMethod == "HEAD" || code == "204" || code == "304":
+		return nil
 	case len(te) > 0:
-		if len(te) != 1 || !strings.EqualFold(te[0], "chunked") {
-			return buf.Bytes(), fmt.Errorf("response Transfer-Encoding %q other than one chunked is %s", te, notCovered)
+		if !singleChunked(te) {
+			return fmt.Errorf("response Transfer-Encoding %q other than one chunked is %s", te, notCovered)
 		}
-		if len(m.header("Content-Length")) > 0 {
-			return buf.Bytes(), fmt.Errorf("response with both Transfer-Encoding and Content-Length is %s", notCovered)
-		}
-		err := readChunkedBody(br, &buf)
-		return buf.Bytes(), err
+		return readChunkedBody(br, buf)
 	case len(m.header("Content-Length")) == 0:
-		return buf.Bytes(), fmt.Errorf("a response without Content-Length (EOF-delimited body) is %s", notCovered)
+		body, err := io.ReadAll(br)
+		buf.Write(body)
+		if err != nil {
+			return fmt.Errorf("read close-delimited body (%d bytes so far): %w", len(body), err)
+		}
+		return nil
 	}
 	n, err := m.declaredLength()
 	if err != nil {
-		return buf.Bytes(), err
+		return err
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(br, body); err != nil {
-		return buf.Bytes(), fmt.Errorf("read %d body bytes: %w", n, err)
+		return fmt.Errorf("read %d body bytes: %w", n, err)
 	}
 	buf.Write(body)
-	return buf.Bytes(), nil
+	return nil
 }
 
 // readHTTP1Head appends the start line and header section, up to and

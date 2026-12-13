@@ -10,6 +10,14 @@ import (
 
 const differentialPollTimeout = 10 * time.Second
 
+// differentialQueryBodyCap is the body_max_bytes of the oracle's
+// query(flow) and query(messages) calls. The oracle compares only
+// raw_request / raw_response (never capped) and the raw_bytes of bodyless
+// rows (heads, far below the cap; a capped one would still differ from
+// the wire), so the cap only keeps bodies past body_spill_threshold from
+// being returned again in the body fields.
+const differentialQueryBodyCap = 1 << 20
+
 // differentialFlowIDs returns the ids of every recorded proxy flow, so the
 // flow a leg creates can be told apart from earlier ones.
 func (h *Harness) differentialFlowIDs(t *testing.T) map[string]bool {
@@ -104,7 +112,7 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 	}
 	deadline := time.Now().Add(differentialPollTimeout)
 	for {
-		res := h.MustOK(t, "query", map[string]any{"resource": "flow", "id": id})
+		res := h.MustOK(t, "query", map[string]any{"resource": "flow", "id": id, "body_max_bytes": differentialQueryBodyCap})
 		if err := json.Unmarshal([]byte(res.Text), &flow); err != nil {
 			t.Fatalf("mcptest: decode query(flow): %v (text=%q)", err, res.Text)
 		}
@@ -135,10 +143,11 @@ func (h *Harness) fetchDifferentialRecording(t *testing.T, id string) (req, resp
 func (h *Harness) fetchDifferentialMessages(t *testing.T, id string) []differentialMessage {
 	t.Helper()
 	res := h.MustOK(t, "query", map[string]any{
-		"resource": "messages",
-		"id":       id,
-		"limit":    1000,
-		"filter":   map[string]any{"wire_level": "all"},
+		"resource":       "messages",
+		"id":             id,
+		"limit":          1000,
+		"filter":         map[string]any{"wire_level": "all"},
+		"body_max_bytes": differentialQueryBodyCap,
 	})
 	var msgs struct {
 		Messages []struct {

@@ -131,6 +131,12 @@ type HarnessOptions struct {
 
 	// NameResolver, when non-nil, is passed as mcpserver.RunOptions.NameResolver.
 	NameResolver connector.NameResolver
+
+	// ToolCallTimeout, when positive, replaces the client's 30 s per-call
+	// deadline (and its HTTP client timeout). Only tests whose tool
+	// results carry tens of MiB (e.g. query(flow) of bodies past
+	// body_spill_threshold, which takes about 30 s under -race) need it.
+	ToolCallTimeout time.Duration
 }
 
 // Harness is the value returned by StartHarness. It owns a running MCP
@@ -281,7 +287,7 @@ func StartHarness(t *testing.T, opts HarnessOptions) *Harness {
 	// MCP Streamable HTTP transport — identical to what
 	// cmd/yorishiro-proxy/client.go uses against the production
 	// server.
-	client, err := newClient(runCtx, endpoint, token)
+	client, err := newClient(runCtx, endpoint, token, opts.ToolCallTimeout)
 	if err != nil {
 		runCancel()
 		if upstream != nil {
