@@ -244,3 +244,40 @@ func TestChannel_GRPCEncodingKeptVerbatim(t *testing.T) {
 		t.Errorf("Payload = %q, want %q (gzip-decoded)", dm.Payload, original)
 	}
 }
+
+// TestChannel_TrailersOnlyDuplicateEndFieldsResolveLast: on a
+// trailers-only response, duplicated grpc-status / grpc-message /
+// grpc-status-details-bin headers all resolve to their LAST occurrence,
+// as the trailer-frame path and the native gRPC Layer do, so the recorded
+// End never mixes fields from different occurrences (USK-1460 review
+// F-2 / S-1).
+func TestChannel_TrailersOnlyDuplicateEndFieldsResolveLast(t *testing.T) {
+	headers := []envelope.KeyValue{
+		{Name: "content-type", Value: "application/grpc-web+proto"},
+		{Name: "grpc-status", Value: "5"},
+		{Name: "grpc-message", Value: "first"},
+		{Name: "grpc-status-details-bin", Value: encodeBinHeader([]byte{0x01})},
+		{Name: "Grpc-Status", Value: "7"},
+		{Name: "Grpc-Message", Value: "last"},
+		{Name: "Grpc-Status-Details-Bin", Value: encodeBinHeader([]byte{0x02})},
+	}
+	envs := drainGRPCWeb(t, false, headers, nil)
+	var end *envelope.GRPCEndMessage
+	for _, e := range envs {
+		if m, ok := e.Message.(*envelope.GRPCEndMessage); ok {
+			end = m
+		}
+	}
+	if end == nil {
+		t.Fatalf("no GRPCEndMessage among %d envelopes", len(envs))
+	}
+	if end.Status != 7 {
+		t.Errorf("Status = %d, want 7 (last occurrence)", end.Status)
+	}
+	if end.Message != "last" {
+		t.Errorf("Message = %q, want %q (last occurrence)", end.Message, "last")
+	}
+	if !bytes.Equal(end.StatusDetails, []byte{0x02}) {
+		t.Errorf("StatusDetails = %x, want 02 (last occurrence)", end.StatusDetails)
+	}
+}
