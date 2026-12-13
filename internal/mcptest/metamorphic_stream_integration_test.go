@@ -192,10 +192,14 @@ func TestE2E_Metamorphic_ResendGRPCIdempotent(t *testing.T) {
 					got[":method"], got[":path"], mcptest.GRPCSafetyEchoMethod, fields)
 			}
 		}
-		want := make([]byte, 5, 5+len(dataBody))
-		binary.BigEndian.PutUint32(want[1:], uint32(len(dataBody)))
-		want = append(want, dataBody...)
-		mcptest.AssertBytesEqual(t, "resend send Data raw (got) vs its LPM message (want)", dataRaw, want)
+		// Anchor both the body and the LPM message on req — the payload
+		// the client sent, which the resend replays — not on the
+		// recording itself.
+		mcptest.AssertBytesEqual(t, "resend send Data body (got) vs the sent payload (want)", dataBody, req)
+		want := make([]byte, 5, 5+len(req))
+		binary.BigEndian.PutUint32(want[1:], uint32(len(req)))
+		want = append(want, req...)
+		mcptest.AssertBytesEqual(t, "resend send Data raw (got) vs the sent payload's LPM message (want)", dataRaw, want)
 	})
 }
 

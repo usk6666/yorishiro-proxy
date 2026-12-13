@@ -53,7 +53,9 @@ func EncodeWireBytes(env *envelope.Envelope) ([]byte, error) {
 	// request-vs-response pseudo-headers. Lowercase header names per
 	// RFC 9113 §8.2.1; anomaly surfacing is on the receive side.
 	headers := buildHeaderFieldsFromMessage(env, msg)
-	trailers := buildTrailerFieldsFromMessage(msg.Trailers)
+	// Same builder as the live trailer write (http2 sendTrailersEvent) so
+	// the recorded variant matches the wire.
+	trailers := http2.BuildTrailerFields(msg.Trailers)
 
 	hasBody := len(bodyBytes) > 0
 	hasTrailers := len(trailers) > 0
@@ -190,27 +192,6 @@ func headersEventFromMessage(msg *envelope.HTTPMessage) *http2.H2HeadersEvent {
 	}
 }
 
-// buildTrailerFieldsFromMessage converts HTTPMessage.Trailers to lowercase
-// hpack.HeaderField entries. Pseudo-headers in trailers are invalid per
-// RFC 9113 §8.1 and are dropped (anomaly surfacing is the receive-side
-// responsibility).
-func buildTrailerFieldsFromMessage(trailers []envelope.KeyValue) []hpack.HeaderField {
-	if len(trailers) == 0 {
-		return nil
-	}
-	out := make([]hpack.HeaderField, 0, len(trailers))
-	for _, kv := range trailers {
-		if len(kv.Name) > 0 && kv.Name[0] == ':' {
-			continue
-		}
-		out = append(out, hpack.HeaderField{
-			Name:  lowerASCII(kv.Name),
-			Value: kv.Value,
-		})
-	}
-	return out
-}
-
 // writeHeaderBlockEncoded splits a pre-encoded HPACK block across HEADERS
 // + CONTINUATION frames according to maxFrameSize.
 func writeHeaderBlockEncoded(wr *frame.Writer, streamID uint32, encoded []byte, endStream bool, maxFrameSize uint32) error {
@@ -253,28 +234,4 @@ func writeBodyBuffered(wr *frame.Writer, streamID uint32, body []byte, endStream
 		}
 	}
 	return nil
-}
-
-// lowerASCII returns s with ASCII uppercase letters lowered.
-func lowerASCII(s string) string {
-	// Fast path: already lowercase.
-	needs := false
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 'A' && s[i] <= 'Z' {
-			needs = true
-			break
-		}
-	}
-	if !needs {
-		return s
-	}
-	b := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		b[i] = c
-	}
-	return string(b)
 }

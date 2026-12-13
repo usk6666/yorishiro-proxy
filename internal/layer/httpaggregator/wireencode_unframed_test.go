@@ -6,6 +6,7 @@ import (
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2"
+	"github.com/usk6666/yorishiro-proxy/internal/layer/http2/frame"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2/hpack"
 )
 
@@ -62,5 +63,61 @@ func TestEncodeUnframedSendRaw(t *testing.T) {
 	streamed := &envelope.Envelope{Direction: envelope.Send, Message: &envelope.HTTPMessage{Method: "GET", BodyStream: &envelope.BodyStream{}}}
 	if raw, err := EncodeUnframedSendRaw(streamed, http2.H2FingerprintDefault); raw != nil || err != nil {
 		t.Errorf("streamed body: got %x, %v; want nil, nil", raw, err)
+	}
+}
+
+// TestEncodeWireBytes_TrailerNamesMatchWire: the recorded modified variant
+// (EncodeWireBytes) builds the trailer block exactly as the h2 Layer does
+// on the wire (http2.BuildTrailerFields), including non-ASCII names.
+func TestEncodeWireBytes_TrailerNamesMatchWire(t *testing.T) {
+	trailers := []envelope.KeyValue{
+		{Name: "X-Ä-Trailer", Value: "t"},
+		{Name: ":bogus", Value: "dropped"},
+		{Name: "Grpc-Status", Value: "0"},
+	}
+	env := &envelope.Envelope{
+		Direction: envelope.Receive,
+		Protocol:  envelope.ProtocolHTTP,
+		Message:   &envelope.HTTPMessage{Status: 200, Body: []byte("b"), Trailers: trailers},
+	}
+	wire, err := EncodeWireBytes(env)
+	if err != nil {
+		t.Fatalf("EncodeWireBytes: %v", err)
+	}
+
+	r := frame.NewReader(bytes.NewReader(wire))
+	var headerBlocks [][]byte
+	for {
+		f, rerr := r.ReadFrame()
+		if rerr != nil {
+			break
+		}
+		if f.Header.Type == frame.TypeHeaders {
+			frag, ferr := f.HeaderBlockFragment()
+			if ferr != nil {
+				t.Fatalf("HeaderBlockFragment: %v", ferr)
+			}
+			headerBlocks = append(headerBlocks, frag)
+		}
+	}
+	if len(headerBlocks) != 2 {
+		t.Fatalf("got %d HEADERS frames, want 2 (head + trailers)", len(headerBlocks))
+	}
+	dec := hpack.NewDecoder(4096)
+	if _, err := dec.Decode(headerBlocks[0]); err != nil {
+		t.Fatalf("decode head block: %v", err)
+	}
+	got, err := dec.Decode(headerBlocks[1])
+	if err != nil {
+		t.Fatalf("decode trailer block: %v", err)
+	}
+	want := http2.BuildTrailerFields(trailers)
+	if len(got) != len(want) {
+		t.Fatalf("trailer fields = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i].Name != want[i].Name || got[i].Value != want[i].Value {
+			t.Errorf("trailer[%d] = %q: %q, want %q: %q", i, got[i].Name, got[i].Value, want[i].Name, want[i].Value)
+		}
 	}
 }
