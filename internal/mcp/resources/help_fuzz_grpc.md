@@ -17,7 +17,7 @@ The schema mirrors `resend_grpc` plus a `positions[]` list. The cartesian produc
 | `messages[N].payload` | `GRPCDataMessage.Payload` (variant N) — raw bytes |
 | `messages[N].payload.<FFFF:OOOO:type>` | One scalar proto field inside a `proto-schemaless-json` payload (USK-925) |
 
-`scheme` / `target_addr` / `encoding` are intentionally NOT fuzz positions — they affect connection setup and would change the dial target rather than the on-wire envelope content. Callers that need to fuzz across schemes should issue separate `fuzz_grpc` calls.
+`scheme` / `target_addr` / `encoding` are intentionally NOT fuzz positions — they affect connection setup and would change the dial target rather than the on-wire envelope content. `content_type` is not a fuzz position either: it is a base field, inherited from the recorded flow (or taken from the input) and sent unchanged on every variant. Callers that need to fuzz across schemes should issue separate `fuzz_grpc` calls.
 
 ### JSON-path positions (`messages[N].payload.<key>`)
 
@@ -54,7 +54,7 @@ The recorded send-direction GRPCStart Flow seeds the per-variant base envelope; 
 
 `fuzz_grpc` inherits every `resend_grpc` field verbatim:
 
-- `flow_id`, `target_addr`, `scheme`, `service`, `method`, `metadata[]`, `encoding`, `accept_encoding[]`, `messages[]`, `trailer_metadata[]`, `tls_fingerprint`, `tag`, `timeout_ms`
+- `flow_id`, `target_addr`, `scheme`, `service`, `method`, `metadata[]`, `encoding`, `accept_encoding[]`, `content_type`, `messages[]`, `trailer_metadata[]`, `tls_fingerprint`, `tag`, `timeout_ms`
 
 Call `docs(topic="resend_grpc")` for the inherited fields. Documentation here is on fuzz-specific fields only.
 
