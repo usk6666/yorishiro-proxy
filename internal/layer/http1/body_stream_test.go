@@ -310,10 +310,13 @@ func TestBodyMode_GateAndContext(t *testing.T) {
 		method     string
 		reqHeaders []envelope.KeyValue
 		response   string
+		closeAfter bool // the upstream closes after the response (close-delimited body)
 		consulted  bool
 	}{
 		{name: "plain 200 is consulted", method: "GET",
 			response: "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", consulted: true},
+		{name: "close-delimited 200 is consulted", method: "GET",
+			response: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello", closeAfter: true, consulted: true},
 		{name: "SSE is decided first", method: "GET",
 			response: "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"},
 		{name: "response to HEAD", method: "HEAD",
@@ -340,6 +343,9 @@ func TestBodyMode_GateAndContext(t *testing.T) {
 			l, peer := newStreamingUpstream(t, pred, WithStreamingResponseDetect(IsSSEResponse))
 			ch := sendExchange(t, l, tt.method, "/gate", tt.reqHeaders...)
 			peerWrite(t, peer, tt.response)
+			if tt.closeAfter {
+				_ = peer.Close()
+			}
 			env := nextWithin(t, ch, 3*time.Second)
 			msg := env.Message.(*envelope.HTTPMessage)
 			if got := calls.Load() == 1; got != tt.consulted {

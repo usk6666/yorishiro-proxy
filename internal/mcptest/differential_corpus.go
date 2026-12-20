@@ -170,21 +170,13 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 			diffCorpusDate +
 			"Content-Type: text/plain\r\n" +
 			"\r\n" +
-			"body delimited by the end of the connection\r\n"),
-			Skip: "not yet implemented: USK-1470: " +
-				"the proxy reads an HTTP/1.1 response with no Content-Length, no Transfer-Encoding " +
-				"and no Connection: close as bodyless (parser resolveResponseBody); the client " +
-				"gets the head, then neither the body nor a close"},
+			"body delimited by the end of the connection\r\n")},
 		{Name: "eof-delimited-connection-close", Response: []byte("HTTP/1.1 200 OK\r\n" +
 			diffCorpusDate +
 			"Content-Type: text/plain\r\n" +
 			"Connection: close\r\n" +
 			"\r\n" +
-			"body delimited by the end of the connection\r\n"),
-			Skip: "not yet implemented: USK-1471: " +
-				"the proxy relays the whole close-delimited body but keeps the client connection " +
-				"open after the upstream closes (only a request's Connection: close ends it), so " +
-				"the client never sees the body end"},
+			"body delimited by the end of the connection\r\n")},
 		{Name: "obs-fold", Response: diffCLResponse("200 OK",
 			"X-Folded: first\r\n\tsecond\r\nContent-Type: text/plain\r\n", []byte("folded"))},
 		{Name: "duplicate-content-length", Response: []byte("HTTP/1.1 200 OK\r\n" +

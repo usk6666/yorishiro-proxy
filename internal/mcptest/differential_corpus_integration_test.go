@@ -5,7 +5,7 @@ package mcptest_test
 // USK-1023: the diverse upstream corpus (compressed bodies, chunked
 // framing with and without trailers, Set-Cookie casing, header variance,
 // redirects, 4xx/5xx and bodyless statuses; since USK-1453 also 1xx
-// interim responses, close-delimited bodies (skipped: proxy gaps), obs-fold, duplicate
+// interim responses, close-delimited bodies, obs-fold, duplicate
 // Content-Length, Transfer-Encoding beside Content-Length, HEAD and a
 // chunked request) through the USK-1022
 // differential oracle on the plain-HTTP forward proxy. Every case must
@@ -13,6 +13,7 @@ package mcptest_test
 // upstream's real behavior without normalizing it.
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -154,5 +155,50 @@ func TestE2E_DifferentialHTTP1_BodyOverSpillThreshold_BufferedSpill(t *testing.T
 	if p["fail_open_count"] != float64(1) || len(byKind) != 1 || byKind["hook_error"] != float64(1) {
 		t.Errorf("fail_open_count = %v, fail_open_by_kind = %v, want exactly one hook_error: "+
 			"the hook did not see the whole %d-byte response body", p["fail_open_count"], byKind, n)
+	}
+}
+
+// TestE2E_DifferentialHTTP1_EOFDelimited_Buffered (USK-1470): the two
+// close-delimited corpus cases with an http on_response hook that makes the
+// proxy buffer the response whole before relaying it (the default harness
+// streams it; DiverseUpstreamCorpus covers that path). The response is still
+// relayed and recorded byte-for-byte, the client connection ends after it,
+// and the hook saw the whole body.
+func TestE2E_DifferentialHTTP1_EOFDelimited_Buffered(t *testing.T) {
+	for _, name := range []string{"eof-delimited", "eof-delimited-connection-close"} {
+		t.Run(name, func(t *testing.T) {
+			var c *mcptest.DifferentialHTTP1Case
+			for _, cc := range mcptest.DifferentialHTTP1Corpus() {
+				if cc.Name == name {
+					c = &cc
+				}
+			}
+			if c == nil {
+				t.Fatalf("corpus has no %q case", name)
+			}
+			i := bytes.Index(c.Response, []byte("\r\n\r\n"))
+			if i < 0 {
+				t.Fatalf("case %q response has no header terminator", name)
+			}
+			n := len(c.Response) - (i + 4)
+			scriptPath := writePluginScript(t, "fail_on_whole_body.star", fmt.Sprintf(pluginScriptFailOnWholeBody, n))
+			h := mcptest.StartHarness(t, mcptest.HarnessOptions{
+				ConfigJSON: bodyLimitConfigJSON(t, map[string]any{
+					"plugins": []map[string]any{
+						{"name": "fail_on_whole_body", "path": scriptPath},
+					},
+				}),
+			})
+			proxyAddr := diffStartForwardProxy(t, h)
+
+			res := h.AssertDifferentialHTTP1(t, proxyAddr, c.Spec())
+			assertDiffResultPopulated(t, res, c.SkipResend == "")
+			p := introspectFailOpen(t, h)
+			byKind, _ := p["fail_open_by_kind"].(map[string]any)
+			if p["fail_open_count"] != float64(1) || len(byKind) != 1 || byKind["hook_error"] != float64(1) {
+				t.Errorf("fail_open_count = %v, fail_open_by_kind = %v, want exactly one hook_error: "+
+					"the hook did not see the whole %d-byte close-delimited body", p["fail_open_count"], byKind, n)
+			}
+		})
 	}
 }
