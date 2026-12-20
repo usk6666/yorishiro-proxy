@@ -310,7 +310,7 @@ func TestBodyMode_GateAndContext(t *testing.T) {
 		method     string
 		reqHeaders []envelope.KeyValue
 		response   string
-		closeAfter bool // the upstream closes after the response (close-delimited body)
+		closeAfter bool // the upstream half-closes after the response (close-delimited body)
 		consulted  bool
 	}{
 		{name: "plain 200 is consulted", method: "GET",
@@ -344,7 +344,7 @@ func TestBodyMode_GateAndContext(t *testing.T) {
 			ch := sendExchange(t, l, tt.method, "/gate", tt.reqHeaders...)
 			peerWrite(t, peer, tt.response)
 			if tt.closeAfter {
-				_ = peer.Close()
+				_ = peer.(interface{ CloseWrite() error }).CloseWrite()
 			}
 			env := nextWithin(t, ch, 3*time.Second)
 			msg := env.Message.(*envelope.HTTPMessage)

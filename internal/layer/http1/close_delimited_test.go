@@ -32,7 +32,7 @@ func TestStreamMode_CloseDelimited(t *testing.T) {
 		t.Fatalf("first body bytes = %q", got)
 	}
 	peerWrite(t, peer, closeDelimitedBody)
-	_ = peer.Close()
+	_ = peer.(interface{ CloseWrite() error }).CloseWrite()
 	rest, err := io.ReadAll(msg.BodyStream)
 	if err != nil {
 		t.Fatalf("ReadAll(rest): %v", err)

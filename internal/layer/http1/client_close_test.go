@@ -20,14 +20,15 @@ import (
 // upstreamResponse parses wire as the response to a method request on a
 // Receive-direction Layer (body mode mode; nil buffers) and returns its
 // Envelope, the one the Pipeline hands to the client-facing Layer.
-// closeAfter closes the upstream after writing.
+// closeAfter half-closes the upstream after writing (a FIN, never an RST
+// from unread request bytes).
 func upstreamResponse(t *testing.T, method, wire string, closeAfter bool, mode layer.BodyModeFunc) *envelope.Envelope {
 	t.Helper()
 	l, peer := newStreamingUpstream(t, mode)
 	ch := sendExchange(t, l, method, "/up")
 	peerWrite(t, peer, wire)
 	if closeAfter {
-		_ = peer.Close()
+		_ = peer.(interface{ CloseWrite() error }).CloseWrite()
 	}
 	return nextWithin(t, ch, 3*time.Second)
 }
