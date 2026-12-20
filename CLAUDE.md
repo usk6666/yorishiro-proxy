@@ -170,6 +170,8 @@ make lint           # gofmt check + golangci-lint (govet/staticcheck/unused/inef
 make lint-ui        # web/ only: eslint with --max-warnings 0 (`make lint` stays Go-only)
 make lint-workflows # .github/ checks: status-check needs + job permissions guards (yq), pinact, ghalint, actionlint+shellcheck
                     #   (needs network; tools pinned + sha256-verified in .workflow-lint-tools)
+make secrets-scan   # gitleaks over the commits this branch adds (GITLEAKS_RANGE, default origin/main..HEAD)
+make install-hooks  # once per clone: gitleaks pre-commit hook in the shared hooks dir (covers every worktree)
 make bench          # ensure-ui → run benchmarks
 make clean          # Delete build artifacts
 ```
@@ -209,6 +211,17 @@ make clean          # Delete build artifacts
 > **actionlint** owns expressions, contexts and `run:` scripts via the pinned shellcheck.
 > These are build-time tools run as separate executables, never shipped, so they are
 > outside the Dependency License Policy (shellcheck is GPL-3.0).
+
+> **Secret scanning (gitleaks)**: the repository is public, so a pushed credential is
+> already published. The **pre-commit hook** is what prevents a leak: run
+> `make install-hooks` once per clone (it writes to the shared hooks dir, so every
+> worktree — `/autopilot`'s included — is covered), and it scans the staged diff with the
+> gitleaks pinned in `.workflow-lint-tools` and the rules in `.gitleaks.toml`.
+> `ci.yml`'s `secrets-scan` job runs `make secrets-scan` over the PR's commits as the
+> backstop for `--no-verify` and clones without the hook. Both scan only added lines.
+> For a false positive, add a `gitleaks:allow` comment on that line; never allowlist a
+> whole path such as `*_test.go`. If a real secret is found, rotate it — removing it from
+> the branch does not unpublish it.
 
 > **Merge gate (`status-check`)**: the branch ruleset requires `ci.yml`'s `status-check`
 > job (plus CodeQL), not each job by name. It fails when any job in its `needs:` failed or

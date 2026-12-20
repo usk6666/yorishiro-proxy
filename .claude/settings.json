@@ -112,6 +112,7 @@
       "Bash(make lint)",
       "Bash(make lint-ui)",
       "Bash(make lint-workflows)",
+      "Bash(make secrets-scan)",
       "Bash(make test)",
       "Bash(make test-cover)",
       "Bash(make test-depsec)",
