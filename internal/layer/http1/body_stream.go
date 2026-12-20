@@ -63,6 +63,7 @@ func (c *channel) maybeStreamResponse(rawResp *parser.RawResponse) (probe *probe
 	if src == nil {
 		return probe, nil, nil
 	}
+	src.closeDelimited = c.responseFraming(rawResp).CloseDelimited
 	return nil, c.streamResponse(rawResp, src), nil
 }
 
@@ -142,7 +143,7 @@ func (c *channel) responseBodyMode(rawResp *parser.RawResponse) layer.BodyMode {
 	case "HEAD", "CONNECT":
 		return layer.Buffer()
 	}
-	if !responseHasFramedBody(rawResp) {
+	if !c.responseFraming(rawResp).HasBody() {
 		return layer.Buffer()
 	}
 	if isGRPCWebMediaType(rawResp.Headers.Get("Content-Type")) {
@@ -158,19 +159,13 @@ func (c *channel) responseBodyMode(rawResp *parser.RawResponse) layer.BodyMode {
 	return c.bodyMode(env, msg)
 }
 
-// responseHasFramedBody reports whether the response can carry body bytes:
-// chunked (HTTP/1.1+), a positive Content-Length, or an EOF-delimited body
-// (HTTP/1.0 or Connection: close without Content-Length). An HTTP/1.1
-// response with none of these has no body (parser resolveResponseBody).
-func responseHasFramedBody(rawResp *parser.RawResponse) bool {
-	if rawResp.Proto != "HTTP/1.0" && parser.IsChunked(rawResp.Headers) {
-		return true
-	}
-	if rawResp.Headers.Get("Content-Length") != "" {
-		n, ok := declaredContentLength(rawResp)
-		return ok && n > 0
-	}
-	return rawResp.Proto == "HTTP/1.0" || responseConnectionClose(rawResp)
+// responseFraming returns how rawResp frames its body (parser
+// ResponseFraming, the rule the parser read it with): the paired request's
+// method makes a response to HEAD, and a 2xx to CONNECT, bodyless. A body
+// that is chunked, has a positive Content-Length, or is delimited by the
+// connection close (RFC 9112 §6.3 rule 8) can carry bytes.
+func (c *channel) responseFraming(rawResp *parser.RawResponse) parser.BodyFraming {
+	return parser.ResponseFraming(rawResp.Headers, rawResp.Proto, rawResp.StatusCode, c.pairedRequestMethod())
 }
 
 // declaredContentLength returns the response's Content-Length when it is
@@ -463,6 +458,11 @@ type h1BodySource struct {
 	semPrefixOnce sync.Once
 	semPrefixDone bool
 
+	// closeDelimited: the response body ends with the upstream connection
+	// (RFC 9112 §6.3 rule 8), so its clean end leaves the Layer unusable.
+	// Set before the stream is published.
+	closeDelimited bool
+
 	// fwd, when set by an HTTP/1.x client Channel, receives the raw body
 	// bytes; fwdErr latches its first write error. Reading goroutine only.
 	fwd    *bufio.Writer
@@ -632,6 +632,11 @@ func (s *h1BodySource) Finish(cause error) envelope.BodyResult {
 		res.Err = se
 		s.ch.postFinalErr.Store(se)
 		l.markDead("streamed response body read failed", cause)
+		return res
+	}
+	if s.closeDelimited {
+		// The body ended because the upstream closed the connection.
+		l.markDead("close-delimited body ended", nil)
 	}
 	return res
 }
@@ -652,7 +657,7 @@ func (c *channel) sendResponseStreamed(msg *envelope.HTTPMessage, env *envelope.
 		if err := c.sendRawWins(env.Raw, "response"); err != nil {
 			return err
 		}
-		c.noteResponseWritten(msg, true)
+		c.noteResponseWritten(msg, true, writtenHead{})
 		return nil
 	}
 	src, ok := bs.Source().(*h1BodySource)
@@ -661,7 +666,7 @@ func (c *channel) sendResponseStreamed(msg *envelope.HTTPMessage, env *envelope.
 		// USK-1409 D4: only an HTTP/1.x upstream produces BodyStream today.
 		return errors.New("http1: send response: body stream was not produced by an HTTP/1.x upstream")
 	}
-	head, d := opaqueResponseHead(msg, opaque)
+	head, d, written := opaqueResponseHead(msg, opaque)
 	bw := bufio.NewWriterSize(c.layer.conn, streamCopyBufSize)
 	if _, err := bw.Write(head); err != nil {
 		return fmt.Errorf("http1: send response: %w", err)
@@ -693,6 +698,6 @@ func (c *channel) sendResponseStreamed(msg *envelope.HTTPMessage, env *envelope.
 		}
 		return fmt.Errorf("http1: send response body: %w", rerr)
 	}
-	c.noteResponseWritten(msg, false)
+	c.noteResponseWritten(msg, false, written)
 	return nil
 }

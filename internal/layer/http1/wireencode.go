@@ -97,7 +97,7 @@ func encodeRequestOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte
 
 // encodeResponseOpaque is the response-side twin of encodeRequestOpaque.
 func encodeResponseOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, error) {
-	head, d := opaqueResponseHead(msg, opaque)
+	head, d, _ := opaqueResponseHead(msg, opaque)
 	if d.zeroCopy {
 		head = bytes.Clone(head)
 	}
@@ -116,7 +116,7 @@ func encodeHeadOnly(dir envelope.Direction, msg *envelope.HTTPMessage, opaque *o
 	var err error
 	switch {
 	case dir == envelope.Receive && opaque != nil && opaque.rawResp != nil:
-		h, _ := opaqueResponseHead(msg, opaque)
+		h, _, _ := opaqueResponseHead(msg, opaque)
 		head = bytes.Clone(h)
 	case dir == envelope.Send && opaque != nil && opaque.rawReq != nil:
 		h, _ := opaqueRequestHead(msg, opaque)

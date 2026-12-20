@@ -538,6 +538,13 @@ type channel struct {
 	requestDelivered   atomic.Bool
 	finalResponseSent  atomic.Bool
 	responseIncomplete atomic.Bool
+	// closeAfterResponse is set with finalResponseSent when the head of
+	// the final response written makes the connection non-reusable
+	// (USK-1470): a Connection: close token, HTTP/1.0 without keep-alive,
+	// or a body delimited by the connection close. The spawn goroutine
+	// then half-closes the client connection and parses no further
+	// request (RFC 9112 §9.3, §9.6).
+	closeAfterResponse atomic.Bool
 
 	// Receive direction (upstream-facing): requestSent is set by
 	// sendRequest before appendPending, so the parser knows a peer close
@@ -546,6 +553,11 @@ type channel struct {
 	// that response's body was cut by the upstream closing (USK-1229).
 	requestSent  atomic.Bool
 	postFinalErr atomic.Pointer[layer.StreamError]
+
+	// respCloseDelimited is set by parseResponse when it buffered a final
+	// response whose body ended with the upstream connection (RFC 9112
+	// §6.3 rule 8, USK-1470). Written and read on the receive goroutine.
+	respCloseDelimited bool
 
 	// requestMethod is the method sendRequest wrote, read by the response
 	// parser once the response head is in (USK-1229 review F-1: HEAD
@@ -1390,6 +1402,8 @@ func (c *channel) parseResponse() (env *envelope.Envelope, isInformational, trun
 	if isInformational {
 		// 1xx responses have no body (RFC 9112 §6.3); never truncated.
 		truncated = false
+	} else {
+		c.respCloseDelimited = c.responseFraming(rawResp).CloseDelimited
 	}
 
 	opaque := &opaqueHTTP1{
@@ -1461,11 +1475,10 @@ func (c *channel) unbufferedResponse(rawResp *parser.RawResponse) (out *streamed
 // hex-length prefix at the start of small events.
 //
 // For the open-ended HTTP/1.1 SSE case (no Content-Length, no chunked
-// TE, no Connection: close), the parser returns a zero-length identity
-// reader (the spec-strict reading is "no body"). In practice servers
-// stream events on such a connection indefinitely, so we keep using the
-// raw bufio.Reader there — same behaviour as before the fix for that
-// specific shape. For Content-Length / Connection: close streamed
+// TE, no Connection: close) the body is delimited by the connection
+// close (RFC 9112 §6.3 rule 8); servers stream events on such a
+// connection indefinitely, and the raw bufio.Reader is used there — the
+// same bytes the parser's close-delimited reader would yield. For Content-Length / Connection: close streamed
 // responses, rawResp.Body is also the correct reader.
 func (c *channel) buildStreamingResponseEnvelope(rawResp *parser.RawResponse) *envelope.Envelope {
 	statusReason := extractStatusReason(rawResp.Status)
@@ -1527,10 +1540,10 @@ func (c *channel) buildStreamingResponseEnvelope(rawResp *parser.RawResponse) *e
 //   - Content-Length → rawResp.Body (LimitReader-wrapped). In practice
 //     streaming responses do not use Content-Length, but if a peer does,
 //     we honor the framing.
-//   - HTTP/1.1 with no length indicators (the legacy open-ended SSE
-//     case) → fallback raw bufio.Reader, because the parser returns a
-//     zero-length identity reader there (RFC-strict "no body") and we
-//     need to keep consuming the open stream.
+//   - HTTP/1.1 with no length indicators (the open-ended SSE case) →
+//     the raw bufio.Reader. The parser's reader is close-delimited there
+//     too (RFC 9112 §6.3 rule 8, USK-1470) and would read the same bytes;
+//     the raw reader is kept so this long-lived path is unchanged.
 func pickStreamingBody(rawResp *parser.RawResponse, rawReader io.Reader) io.Reader {
 	if rawResp == nil {
 		return rawReader
@@ -1551,9 +1564,8 @@ func pickStreamingBody(rawResp *parser.RawResponse, rawReader io.Reader) io.Read
 		return rawResp.Body
 	}
 	// HTTP/1.1, no chunked TE, no Content-Length, no Connection: close.
-	// Legacy open-ended SSE: keep using the raw bufio.Reader so the
-	// stream continues indefinitely. (The parser would hand us a
-	// zero-length identity reader here.)
+	// Open-ended SSE: keep using the raw bufio.Reader so the stream
+	// continues until the upstream closes.
 	return rawReader
 }
 
@@ -1661,19 +1673,44 @@ func (c *channel) sendResponse(msg *envelope.HTTPMessage, env *envelope.Envelope
 	opaque, _ := env.Opaque.(*opaqueHTTP1)
 
 	var err error
+	var written writtenHead
 	rawWins := env.RawWins()
 	switch {
 	case rawWins:
 		err = c.sendRawWins(env.Raw, "response")
 	case opaque != nil && opaque.rawResp != nil:
-		err = c.sendResponseOpaque(msg, opaque)
+		written, err = c.sendResponseOpaque(msg, opaque)
 	default:
-		err = c.sendResponseSynthetic(msg)
+		written, err = c.sendResponseSynthetic(msg)
 	}
 	if err == nil {
-		c.noteResponseWritten(msg, rawWins)
+		c.noteResponseWritten(msg, rawWins, written)
 	}
 	return err
+}
+
+// writtenHead is the status-line protocol and header section a response
+// was written with — what the client sees, so what decides whether the
+// connection is reusable after it (USK-1470).
+type writtenHead struct {
+	proto   string
+	headers parser.RawHeaders
+}
+
+// endsConnection reports whether a complete final response with status,
+// written with head h to a request with method, makes the connection
+// non-reusable: the head carries a Connection: close token or is HTTP/1.0
+// without keep-alive (RFC 9112 §9.3), or the body it frames is delimited
+// by the connection close (RFC 9112 §6.3 rule 8). A zero head (nothing
+// evaluated) never does.
+func (h writtenHead) endsConnection(status int, method string) bool {
+	if h.proto == "" {
+		return false
+	}
+	if parser.ShouldClose(h.headers, h.proto) {
+		return true
+	}
+	return parser.ResponseFraming(h.headers, h.proto, status, method).CloseDelimited
 }
 
 // pairedRequestMethod returns the method of the request this Receive
@@ -1687,13 +1724,19 @@ func (c *channel) pairedRequestMethod() string {
 
 // noteResponseWritten records, for the USK-1229 keep-alive rule, what a
 // successfully written response did for this exchange. A raw-authoritative
-// response is treated as final: the plugin owns its bytes.
-func (c *channel) noteResponseWritten(msg *envelope.HTTPMessage, rawWins bool) {
+// response is treated as final: the plugin owns its bytes, so its head is
+// not evaluated (written is zero). For any other final response (101
+// excluded), written — the head as sent — decides whether the connection ends
+// after it (USK-1470).
+func (c *channel) noteResponseWritten(msg *envelope.HTTPMessage, rawWins bool, written writtenHead) {
 	if hasAnomalyType(msg.Anomalies, envelope.AnomalyTruncatedBody) {
 		c.responseIncomplete.Store(true)
 	}
 	if rawWins || msg.Status >= 200 || msg.Status == 101 {
 		c.finalResponseSent.Store(true)
+	}
+	if !rawWins && msg.Status >= 200 && written.endsConnection(msg.Status, c.ctxTmpl.RequestMethod) {
+		c.closeAfterResponse.Store(true)
 	}
 }
 
@@ -1894,23 +1937,26 @@ func opaqueRequestHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, 
 	return serializeRequestHeader(&head), d
 }
 
-// opaqueResponseHead is the response-side twin of opaqueRequestHead.
-func opaqueResponseHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, opaqueSendDecision) {
+// opaqueResponseHead is the response-side twin of opaqueRequestHead. It
+// also returns the protocol and headers the head carries (the wire headers
+// unless they were patched).
+func opaqueResponseHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, opaqueSendDecision, writtenHead) {
 	rawResp := opaque.rawResp
 	status, lineChanged := opaque.statusLine(msg)
 	d := classifyOpaqueSend(rawResp.Headers, rawResp.RawBody, rawResp.RawBodyBuffer != nil, rawResp.RawBodyTruncated,
 		!kvEqual(msg.Headers, opaque.origKV), isBodyChanged(msg, opaque))
 	d.lineChanged = lineChanged
+	wire := writtenHead{proto: rawResp.Proto, headers: rawResp.Headers}
 	if d.canZeroCopy(rawResp.WireHead) {
 		d.zeroCopy = true
-		return rawResp.WireHead, d
+		return rawResp.WireHead, d, wire
 	}
 	if d.lineOnly() {
 		if tail, ok := headerSectionAfterStartLine(rawResp.WireHead); ok {
 			var buf bytes.Buffer
 			_ = serializeStatusLine(&buf, rawResp.Proto, status, msg.Status)
 			buf.Write(tail)
-			return buf.Bytes(), d
+			return buf.Bytes(), d, wire
 		}
 	}
 	head := parser.RawResponse{
@@ -1919,7 +1965,7 @@ func opaqueResponseHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte,
 		Status:     status,
 		Headers:    patchOpaqueHeaders(msg, opaque, rawResp.Headers, d),
 	}
-	return serializeResponseHeader(&head), d
+	return serializeResponseHeader(&head), d, writtenHead{proto: head.Proto, headers: head.Headers}
 }
 
 // patchOpaqueHeaders returns a copy of the wire headers with the header
@@ -1996,17 +2042,17 @@ func (c *channel) sendRequestOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTT
 	return nil
 }
 
-func (c *channel) sendResponseOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) error {
+func (c *channel) sendResponseOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) (writtenHead, error) {
 	rawResp := opaque.rawResp
-	head, d := opaqueResponseHead(msg, opaque)
+	head, d, written := opaqueResponseHead(msg, opaque)
 	if _, err := c.layer.conn.Write(head); err != nil {
 		what := "send response"
 		if d.zeroCopy {
 			what = "send response raw"
 		}
-		return fmt.Errorf("http1: %s: %w", what, err)
+		return writtenHead{}, fmt.Errorf("http1: %s: %w", what, err)
 	}
-	return c.writeOpaqueBody(msg, rawResp.RawBody, rawResp.RawBodyBuffer, d.useRawBody, "response")
+	return written, c.writeOpaqueBody(msg, rawResp.RawBody, rawResp.RawBodyBuffer, d.useRawBody, "response")
 }
 
 // writeOpaqueBody writes either the on-wire RawBody (preserving chunk
@@ -2088,7 +2134,7 @@ func (c *channel) sendRequestSynthetic(msg *envelope.HTTPMessage) error {
 	return nil
 }
 
-func (c *channel) sendResponseSynthetic(msg *envelope.HTTPMessage) error {
+func (c *channel) sendResponseSynthetic(msg *envelope.HTTPMessage) (writtenHead, error) {
 	var buf bytes.Buffer
 
 	status := fmt.Sprintf("%d %s", msg.Status, msg.StatusReason)
@@ -2100,7 +2146,7 @@ func (c *channel) sendResponseSynthetic(msg *envelope.HTTPMessage) error {
 		status = fmt.Sprintf("%d %s", msg.Status, text)
 	}
 	if err := serializeStatusLine(&buf, "HTTP/1.1", status, msg.Status); err != nil {
-		return fmt.Errorf("http1: send synthetic status line: %w", err)
+		return writtenHead{}, fmt.Errorf("http1: send synthetic status line: %w", err)
 	}
 
 	headers := kvToRawHeaders(msg.Headers)
@@ -2114,14 +2160,14 @@ func (c *channel) sendResponseSynthetic(msg *envelope.HTTPMessage) error {
 	}
 
 	if err := serializeHeaders(&buf, headers); err != nil {
-		return fmt.Errorf("http1: send synthetic response headers: %w", err)
+		return writtenHead{}, fmt.Errorf("http1: send synthetic response headers: %w", err)
 	}
 
 	if _, err := c.layer.conn.Write(buf.Bytes()); err != nil {
-		return fmt.Errorf("http1: send synthetic response: %w", err)
+		return writtenHead{}, fmt.Errorf("http1: send synthetic response: %w", err)
 	}
 
-	return c.writeBody(msg)
+	return writtenHead{proto: "HTTP/1.1", headers: headers}, c.writeBody(msg)
 }
 
 // --- Helpers (unchanged from pre-refactor; preserved as channel methods or
