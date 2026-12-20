@@ -788,6 +788,18 @@ func (l *Layer) mayParseNext(ch *channel) bool {
 	if !l.requestBodyEnded(ch) {
 		return false
 	}
+	// USK-1470: the final response written ends the connection (Connection:
+	// close, HTTP/1.0 without keep-alive, or a close-delimited body, whose
+	// end the client sees only as the close). Half-close so the client
+	// reads the whole response before the connection goes.
+	if ch.closeAfterResponse.Load() {
+		slog.Debug("http1: final response makes the connection non-reusable; ending client connection",
+			"stream_id", l.streamID)
+		l.writeMu.Lock()
+		l.halfCloseAndLinger()
+		l.writeMu.Unlock()
+		return false
+	}
 	// connection-close honored from the parsed request: stop spawning
 	// because the peer will close the wire after this response.
 	if ch.connClosed {
@@ -910,11 +922,29 @@ func (l *Layer) receiveOne(head *channel) bool {
 	if stream != nil {
 		return l.receiveStreamed(head, env, stream)
 	}
+	return l.receiveBuffered(head, env, isInformational)
+}
+
+// receiveBuffered delivers a response whose body was read whole (or that
+// has none) and, for a final response, pops head. Returns false when the
+// receive loop must stop.
+func (l *Layer) receiveBuffered(head *channel, env *envelope.Envelope, isInformational bool) bool {
+	if head.respCloseDelimited {
+		// USK-1470: the body ended with the upstream connection (RFC
+		// 9112 §6.3 rule 8). Dead before delivering, like a cut body, so
+		// the conn is never offered for another exchange.
+		l.markDead("close-delimited body ended", nil)
+	}
 	head.deliverResponse(env, nil)
 	if isInformational {
 		return true
 	}
 	_ = l.popPending()
+	if l.dead.Load() {
+		// The close-delimited body consumed the connection.
+		l.failPending(errUpstreamDead)
+		return false
+	}
 	if head.connClosed || l.isDetached() || l.retired.Load() {
 		// Peer signalled connection-close (or the Layer was retired);
 		// remaining pendings are futile.

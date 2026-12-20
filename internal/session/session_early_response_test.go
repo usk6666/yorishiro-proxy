@@ -80,15 +80,21 @@ func streamAllRequests(*envelope.Envelope, *envelope.HTTPMessage) layer.BodyMode
 // TestRunSession_EarlyResponseAfterBodyWriteReset (T3): the response the
 // upstream sent before resetting the connection reaches the client and the
 // session ends without error. A streamed request then ends the client
-// connection (its body is unfinished); a buffered one keeps it usable.
+// connection (its body is unfinished); a buffered one keeps it usable
+// unless the response itself ends the connection (Connection: close,
+// USK-1470).
 func TestRunSession_EarlyResponseAfterBodyWriteReset(t *testing.T) {
-	const resp413 = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbig!"
+	const resp413Close = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbig!"
+	const resp413KeepAlive = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 4\r\n\r\nbig!"
 	tests := []struct {
 		name     string
 		streamed bool
+		resp413  string
+		wantEnd  bool // the client connection ends after the 413
 	}{
-		{"buffered", false},
-		{"streamed", true},
+		{"buffered", false, resp413KeepAlive, false},
+		{"buffered Connection: close", false, resp413Close, true},
+		{"streamed", true, resp413Close, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -106,7 +112,7 @@ func TestRunSession_EarlyResponseAfterBodyWriteReset(t *testing.T) {
 				opts = append(opts, http1.WithRequestBodyMode(streamAllRequests))
 			}
 			clientLayer := http1.New(proxyClientSide, "client", envelope.Send, opts...)
-			upConn := &earlyAnswerConn{Conn: proxyUpstreamSide, gate: make(chan struct{}), resp: strings.NewReader(resp413)}
+			upConn := &earlyAnswerConn{Conn: proxyUpstreamSide, gate: make(chan struct{}), resp: strings.NewReader(tt.resp413)}
 			upstreamLayer := http1.New(upConn, "upstream", envelope.Receive)
 			t.Cleanup(func() {
 				upConn.open()
@@ -162,7 +168,7 @@ func TestRunSession_EarlyResponseAfterBodyWriteReset(t *testing.T) {
 				t.Fatal("RunSession did not return")
 			}
 
-			if tt.streamed {
+			if tt.wantEnd {
 				rest, err := io.ReadAll(br)
 				if err != nil {
 					t.Errorf("client read %q, then %v; want its connection ended (EOF)", rest, err)
