@@ -843,6 +843,13 @@ func RequestFraming(headers RawHeaders, proto string) BodyFraming {
 //   - chunked Transfer-Encoding (not on HTTP/1.0), then Content-Length (an
 //     invalid one frames an empty body);
 //   - rule 8: otherwise the body is delimited by the connection close.
+//
+// Deviation: §6.3 rule 4 is not implemented. A response whose
+// Transfer-Encoding does not end in chunked (e.g. "gzip") should be
+// close-delimited, and Transfer-Encoding should override Content-Length;
+// here such a response is framed by Content-Length when one is present,
+// and "chunked" is matched at any position in the coding list
+// (hasChunkedTE), not only as the final coding.
 func ResponseFraming(headers RawHeaders, proto string, statusCode int, method string) BodyFraming {
 	none := BodyFraming{ContentLength: -1}
 	switch {
