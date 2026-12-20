@@ -69,7 +69,14 @@ func TestE2E_ScopePortInference_PortlessHostDenyOnDialPort(t *testing.T) {
 
 	// An authority naming an explicit port other than the dial port is the
 	// same bypass class: the Host leg judges 127.0.0.1:443, which the deny
-	// does not cover, so only the dial-port leg can block it.
+	// does not cover, so only the dial-port leg can block it. The policy
+	// 403 carries Connection: close, which ends the client connection
+	// (USK-1470), so this request goes over a fresh tunnel.
+	raw2, err := dialCONNECTTunnel(proxyAddr, target)
+	if err != nil {
+		t.Fatalf("second CONNECT: %v", err)
+	}
+	c = clientTLSOver(t, raw2)
 	if got, server := keepAliveGetServer(t, c, "127.0.0.1:443", "/admin"); got != http.StatusForbidden || server != "yorishiro-proxy" {
 		t.Errorf("GET /admin (Host 127.0.0.1:443, dial port %s) = %d (Server %q), want the proxy's 403", port, got, server)
 	}

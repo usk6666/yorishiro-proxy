@@ -97,7 +97,7 @@ func encodeRequestOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte
 
 // encodeResponseOpaque is the response-side twin of encodeRequestOpaque.
 func encodeResponseOpaque(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, error) {
-	head, d := opaqueResponseHead(msg, opaque)
+	head, d, _ := opaqueResponseHead(msg, opaque)
 	if d.zeroCopy {
 		head = bytes.Clone(head)
 	}
@@ -116,7 +116,7 @@ func encodeHeadOnly(dir envelope.Direction, msg *envelope.HTTPMessage, opaque *o
 	var err error
 	switch {
 	case dir == envelope.Receive && opaque != nil && opaque.rawResp != nil:
-		h, _ := opaqueResponseHead(msg, opaque)
+		h, _, _ := opaqueResponseHead(msg, opaque)
 		head = bytes.Clone(h)
 	case dir == envelope.Send && opaque != nil && opaque.rawReq != nil:
 		h, _ := opaqueRequestHead(msg, opaque)
@@ -157,32 +157,13 @@ func appendRawBody(headerBytes, rawBody []byte, rawBodyBuffer *bodybuf.BodyBuffe
 // encodeRequestSynthetic renders a request without reference to any original
 // parser output. This path runs when env.Opaque is nil (e.g. Resend).
 func encodeRequestSynthetic(msg *envelope.HTTPMessage) ([]byte, error) {
-	var buf bytes.Buffer
-
-	requestURI := msg.Path
-	if msg.RawQuery != "" {
-		requestURI += "?" + msg.RawQuery
+	// USK-1454: share the head with sendRequestSynthetic so the bytes the
+	// MCP resend / fuzz producers record are the bytes the channel writes.
+	head, err := syntheticRequestHead(msg)
+	if err != nil {
+		return nil, err
 	}
-	if requestURI == "" {
-		requestURI = "/"
-	}
-	method := msg.Method
-	if method == "" {
-		method = "GET"
-	}
-	_ = serializeRequestLine(&buf, method, requestURI, syntheticRequestProto(msg))
-
-	headers := kvToRawHeaders(msg.Headers)
-	if headers.Get("Content-Length") == "" {
-		switch {
-		case msg.Body != nil:
-			headers.Set("Content-Length", strconv.Itoa(len(msg.Body)))
-		case msg.BodyBuffer != nil:
-			headers.Set("Content-Length", strconv.FormatInt(msg.BodyBuffer.Len(), 10))
-		}
-	}
-	_ = serializeHeaders(&buf, headers)
-	return appendBody(buf.Bytes(), msg)
+	return appendBody(head, msg)
 }
 
 // encodeResponseSynthetic is the response-side twin of encodeRequestSynthetic.

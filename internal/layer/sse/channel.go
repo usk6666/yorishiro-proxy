@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strconv"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -121,7 +119,7 @@ func (s *sseChannel) Next(ctx context.Context) (*envelope.Envelope, error) {
 		Event:     ev.EventType,
 		Data:      ev.Data,
 		ID:        ev.ID,
-		Retry:     parseRetry(ev.Retry),
+		Retry:     RetryDuration(ev.Retry),
 		Anomalies: ev.Anomalies,
 	}
 
@@ -171,20 +169,6 @@ func (s *sseChannel) terminate(err error) {
 		s.mu.Unlock()
 		close(s.recvDone)
 	})
-}
-
-// parseRetry converts the SSE "retry:" string field into a time.Duration.
-// Per RFC 8895 the value is in milliseconds. Empty / non-numeric values
-// yield zero (the caller is expected to interpret zero as "unset").
-func parseRetry(s string) time.Duration {
-	if s == "" {
-		return 0
-	}
-	ms, err := strconv.Atoi(s)
-	if err != nil || ms < 0 {
-		return 0
-	}
-	return time.Duration(ms) * time.Millisecond
 }
 
 // cloneBytes returns a copy of b, or nil if b is nil.

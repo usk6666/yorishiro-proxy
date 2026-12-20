@@ -53,7 +53,9 @@ func EncodeWireBytes(env *envelope.Envelope) ([]byte, error) {
 	// request-vs-response pseudo-headers. Lowercase header names per
 	// RFC 9113 §8.2.1; anomaly surfacing is on the receive side.
 	headers := buildHeaderFieldsFromMessage(env, msg)
-	trailers := buildTrailerFieldsFromMessage(msg.Trailers)
+	// Same builder as the live trailer write (http2 sendTrailersEvent) so
+	// the recorded variant matches the wire.
+	trailers := http2.BuildTrailerFields(msg.Trailers)
 
 	hasBody := len(bodyBytes) > 0
 	hasTrailers := len(trailers) > 0
@@ -89,6 +91,49 @@ func EncodeWireBytes(env *envelope.Envelope) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
+}
+
+// EncodeUnframedSendRaw renders a request env in the shape a live HTTP/2
+// Send envelope's Raw is recorded in (RFC-001 §9.3): the unframed HPACK
+// header block, then the body (the DATA payloads), then the unframed
+// trailer block when there are trailers. The MCP resend / fuzz producers
+// fill Envelope.Raw with it before the Pipeline runs, because RecordStep
+// records the send row before the Layer encodes (USK-1454).
+//
+// The fields are the ones the HTTP/2 Layer sends: the header block as a
+// ClientRole Layer with fingerprint fp builds it, the trailer block as
+// http2.BuildTrailerFields builds it. Both are encoded with one freshly
+// allocated HPACK encoder (4096-byte dynamic table), so the bytes match
+// the wire exactly only for the first header block on a fresh connection
+// whose peer keeps the default SETTINGS_HEADER_TABLE_SIZE of 4096 and
+// whose Layer starts at that size too (the default fingerprint; a Firefox
+// shaped Layer starts at 65536 and prefixes a table size update). Every
+// resend dials its own connection. Otherwise the blocks still decode to
+// the same fields but may differ in representation.
+//
+// A BodyStream body is not available here: the result is nil, no error.
+func EncodeUnframedSendRaw(env *envelope.Envelope, fp http2.H2Fingerprint) ([]byte, error) {
+	if env == nil {
+		return nil, fmt.Errorf("httpaggregator: EncodeUnframedSendRaw: nil envelope")
+	}
+	msg, ok := env.Message.(*envelope.HTTPMessage)
+	if !ok {
+		return nil, fmt.Errorf("httpaggregator: EncodeUnframedSendRaw: requires *HTTPMessage, got %T", env.Message)
+	}
+	if msg.BodyStream != nil {
+		return nil, nil
+	}
+	body, err := resolveBodyForEncode(msg)
+	if err != nil {
+		return nil, err
+	}
+	enc := hpack.NewEncoder(defaultEncoderTableSize, true)
+	out := append([]byte(nil), enc.Encode(http2.BuildHeaderFieldsFromEventWithFingerprint(env, headersEventFromMessage(msg), fp))...)
+	out = append(out, body...)
+	if len(msg.Trailers) > 0 {
+		out = append(out, enc.Encode(http2.BuildTrailerFields(msg.Trailers))...)
+	}
+	return out, nil
 }
 
 // encodeStreamedHead encodes the head of a message whose body is a
@@ -128,7 +173,13 @@ func resolveBodyForEncode(msg *envelope.HTTPMessage) ([]byte, error) {
 // buildHeaderFieldsFromMessage re-uses the Layer's event-based encoder via
 // a synthetic H2HeadersEvent so pseudo-header selection stays in one place.
 func buildHeaderFieldsFromMessage(env *envelope.Envelope, msg *envelope.HTTPMessage) []hpack.HeaderField {
-	evt := &http2.H2HeadersEvent{
+	return http2.BuildHeaderFieldsFromEvent(env, headersEventFromMessage(msg))
+}
+
+// headersEventFromMessage is the H2HeadersEvent carrying msg's head, as
+// Send builds it (minus EndStream).
+func headersEventFromMessage(msg *envelope.HTTPMessage) *http2.H2HeadersEvent {
+	return &http2.H2HeadersEvent{
 		Method:          msg.Method,
 		Scheme:          msg.Scheme,
 		Authority:       msg.Authority,
@@ -139,28 +190,6 @@ func buildHeaderFieldsFromMessage(env *envelope.Envelope, msg *envelope.HTTPMess
 		StatusReason:    msg.StatusReason,
 		Headers:         msg.Headers,
 	}
-	return http2.BuildHeaderFieldsFromEvent(env, evt)
-}
-
-// buildTrailerFieldsFromMessage converts HTTPMessage.Trailers to lowercase
-// hpack.HeaderField entries. Pseudo-headers in trailers are invalid per
-// RFC 9113 §8.1 and are dropped (anomaly surfacing is the receive-side
-// responsibility).
-func buildTrailerFieldsFromMessage(trailers []envelope.KeyValue) []hpack.HeaderField {
-	if len(trailers) == 0 {
-		return nil
-	}
-	out := make([]hpack.HeaderField, 0, len(trailers))
-	for _, kv := range trailers {
-		if len(kv.Name) > 0 && kv.Name[0] == ':' {
-			continue
-		}
-		out = append(out, hpack.HeaderField{
-			Name:  lowerASCII(kv.Name),
-			Value: kv.Value,
-		})
-	}
-	return out
 }
 
 // writeHeaderBlockEncoded splits a pre-encoded HPACK block across HEADERS
@@ -205,28 +234,4 @@ func writeBodyBuffered(wr *frame.Writer, streamID uint32, body []byte, endStream
 		}
 	}
 	return nil
-}
-
-// lowerASCII returns s with ASCII uppercase letters lowered.
-func lowerASCII(s string) string {
-	// Fast path: already lowercase.
-	needs := false
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 'A' && s[i] <= 'Z' {
-			needs = true
-			break
-		}
-	}
-	if !needs {
-		return s
-	}
-	b := make([]byte, len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		b[i] = c
-	}
-	return string(b)
 }

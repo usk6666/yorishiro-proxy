@@ -3,6 +3,7 @@ package mcptest
 import (
 	"bytes"
 	"fmt"
+	"sort"
 )
 
 // differentialHTTP1Observation is the input of compareDifferentialHTTP1.
@@ -56,7 +57,8 @@ func compareDifferentialHTTP1(obs differentialHTTP1Observation) []DifferentialMi
 	add("(ii)", "client received via proxy (got) vs direct (want)", r.ClientViaProxy, r.ClientViaDirect)
 
 	add("(iii)", "query(flow) raw_request (got) vs bytes the client wrote (want)", r.RecordedRequest, obs.ProxyRequest)
-	add("(iii)", "query(flow) raw_response (got) vs bytes the upstream wrote (want)", r.RecordedResponse, obs.Response)
+	add("(iii)", "query(flow) raw_response (got) vs the final response the upstream wrote (want)",
+		r.RecordedResponse, differentialFinalResponse(obs.Response))
 	out = append(out, compareDifferentialRecording(obs)...)
 
 	if obs.ResendChecked {
@@ -92,15 +94,38 @@ func compareDifferentialRecording(obs differentialHTTP1Observation) []Differenti
 			addIf(true, "message with unknown direction %q", m.Direction)
 		}
 	}
-	addIf(len(sends) != 1 || len(receives) != 1,
-		"query(messages) has %d send and %d receive rows, want 1 and 1", len(sends), len(receives))
+	// Each 1xx interim response is its own receive row before the final
+	// response's, in wire order by Sequence.
+	segs := differentialResponseSegments(obs.Response)
+	addIf(len(sends) != 1 || len(receives) != len(segs),
+		"query(messages) has %d send and %d receive rows, want 1 and %d", len(sends), len(receives), len(segs))
 	if len(sends) == 1 {
 		out = append(out, compareBodylessRaw("send", sends[0], obs.ProxyRequest)...)
 	}
-	if len(receives) == 1 {
-		out = append(out, compareBodylessRaw("receive", receives[0], obs.Response)...)
+	if len(receives) == len(segs) {
+		sort.SliceStable(receives, func(i, j int) bool { return receives[i].Sequence < receives[j].Sequence })
+		for i, seg := range segs {
+			out = append(out, compareBodylessRaw("receive", receives[i], seg)...)
+		}
 	}
 	return out
+}
+
+// differentialResponseSegments splits the upstream's response bytes into
+// its 1xx interim responses followed by the final response.
+func differentialResponseSegments(resp []byte) [][]byte {
+	interims, final, err := splitHTTP1Interims(resp)
+	if err != nil {
+		return [][]byte{resp}
+	}
+	return append(interims, final)
+}
+
+// differentialFinalResponse returns the final response of resp, after any
+// 1xx interim responses: what query(flow) raw_response reconstructs.
+func differentialFinalResponse(resp []byte) []byte {
+	segs := differentialResponseSegments(resp)
+	return segs[len(segs)-1]
 }
 
 // compareBodylessRaw checks a bodyless message's raw_bytes against the

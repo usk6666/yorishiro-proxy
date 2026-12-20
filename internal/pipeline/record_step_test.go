@@ -2109,6 +2109,41 @@ func TestRecordStep_FlowFieldsSSEOptionalsOmitted(t *testing.T) {
 	}
 }
 
+// TestRecordStep_SSEWHATWGIgnoredFieldAnomalies pins the USK-1458
+// projection of the two WHATWG ignored-field anomalies.
+func TestRecordStep_SSEWHATWGIgnoredFieldAnomalies(t *testing.T) {
+	tests := []struct {
+		typ     envelope.AnomalyType
+		detail  string
+		wantKey string
+	}{
+		{envelope.AnomalySSEIgnoredID, "id value contains U+0000; field ignored", "sse_anomaly_ignored_id"},
+		{envelope.AnomalySSEInvalidRetry, `retry value "+5" is not ASCII digits; field ignored`, "sse_anomaly_invalid_retry"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.typ), func(t *testing.T) {
+			w := &mockWriter{}
+			step := NewRecordStep(w, nil)
+			env := &envelope.Envelope{
+				StreamID:  "sse-1",
+				FlowID:    "sse-1-evt",
+				Direction: envelope.Receive,
+				Sequence:  1,
+				Protocol:  envelope.ProtocolSSE,
+				Raw:       []byte("data: x\n\n"),
+				Message: &envelope.SSEMessage{
+					Data:      "x",
+					Anomalies: []envelope.Anomaly{{Type: tt.typ, Detail: tt.detail}},
+				},
+			}
+			step.Process(context.Background(), env)
+			if got := w.flows[0].Metadata[tt.wantKey]; got != tt.detail {
+				t.Errorf("metadata[%s] = %q, want %q", tt.wantKey, got, tt.detail)
+			}
+		})
+	}
+}
+
 // --- USK-646: messageModified for new types ------------------------------
 
 func TestEnvelopeModified_WSPayload(t *testing.T) {

@@ -21,7 +21,7 @@ A fresh TCP (+ TLS for `grpcs` / `scheme=https`) dial -> HTTP/2 Layer in `Client
 
 ### Mode A: replay a recorded flow (`flow_id` set)
 
-The original RPC's send-direction GRPCStart Flow supplies `service` / `method` / `metadata` / `encoding`; the receive-direction GRPCStart Flow supplies the negotiated upstream encoding hint for `accept_encoding` defaulting. User-supplied fields override on a per-field basis.
+The original RPC's send-direction GRPCStart Flow supplies `service` / `method` / `metadata`, and its flow metadata (`grpc_encoding` / `grpc_accept_encoding`) supplies `encoding` / `accept_encoding` — the request's own `grpc-encoding` / `grpc-accept-encoding`, forwarded verbatim. When that flow had no such header, none is sent. Its flow metadata `grpc_content_type` likewise supplies `content_type`, forwarded verbatim; when it is absent, `application/grpc+proto` is sent. User-supplied fields override on a per-field basis.
 
 ### Mode B: from-scratch (`flow_id` empty)
 
@@ -41,7 +41,7 @@ The original RPC's send-direction GRPCStart Flow supplies `service` / `method` /
 ## Parameters
 
 ### flow_id (string, optional)
-Recorded gRPC stream id. When set, omitted Start fields and the encoding hint are inherited.
+Recorded gRPC stream id. When set, omitted Start fields, `encoding`, `accept_encoding` and `content_type` are inherited from the recorded send-direction Start flow.
 
 ### target_addr (string, conditional)
 Upstream `host:port`. REQUIRED when `flow_id` is empty. When supplied with `flow_id`, redirects the dial target while preserving the recovered `:authority`. When omitted in Mode A the dial follows the recorded, **client-declared** `:authority` — see "What decides the dial in Mode A".
@@ -59,16 +59,19 @@ gRPC method name (e.g. `"SayHello"`). Required when `flow_id` is empty.
 Ordered metadata list. Preserves wire case, order, and duplicates per RFC-001 §3.1 wire-fidelity.
 
 ### encoding (string, optional)
-`grpc-encoding` for outgoing messages. One of `"identity"` or `"gzip"`.
+`grpc-encoding` for outgoing messages. One of `"identity"` or `"gzip"`. In Mode A, omitting it inherits the recorded value verbatim (which may name another codec).
 
 ### accept_encoding (array of strings, optional)
 `grpc-accept-encoding` list (e.g. `["gzip","identity"]`).
+
+### content_type (string, optional)
+`content-type` header for the request (e.g. `"application/grpc"`, `"application/grpc+json"`), sent verbatim — no allow-list, only CR/LF is rejected. Precedence: this field, then (Mode A) the recorded send-direction Start's content-type, then `"application/grpc+proto"`. A `content-type` entry in `metadata` is sent in addition, not instead.
 
 ### messages (array, REQUIRED)
 Request-side LPM (length-prefixed message) list. At least one element required, in both modes: the recorded request messages are not inherited from `flow_id`. Each element has:
 - **payload** (string, REQUIRED): LPM payload interpreted per `body_encoding`.
 - **body_encoding** (string, optional): `"text"` (default), `"base64"`, `"proto-schemaless-json"`, or `"proto-json"`.
-- **compressed** (boolean, optional): Set the LPM compression flag. Requires `encoding` to be set (recovered from flow or user-supplied).
+- **compressed** (boolean, optional): Set the LPM compression flag. Requires `encoding` to be set (recovered from flow or user-supplied), so `compressed=true` works without `encoding` when the recorded flow carried one. The resolved encoding must be `"identity"` or `"gzip"`; a recovered other codec is rejected before anything is sent (pass `encoding` to override it).
 
 An RPC with zero DATA frames is not well-formed and is rejected.
 

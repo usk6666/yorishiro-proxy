@@ -381,26 +381,33 @@ func TestSSEChannel_CloseIdempotentAndCascade(t *testing.T) {
 
 func TestSSEChannel_RetryMalformed(t *testing.T) {
 	t.Parallel()
-	body := strings.NewReader("retry: garbage\ndata: x\n\n")
-	stub := newStubChannel("stream-1")
-	first := makeFirstResponse("stream-1", 0)
+	// USK-1458: "+5" is not all ASCII digits, so WHATWG ignores it;
+	// strconv.Atoi would accept it as 5.
+	for _, value := range []string{"garbage", "+5"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			body := strings.NewReader("retry: " + value + "\ndata: x\n\n")
+			stub := newStubChannel("stream-1")
+			first := makeFirstResponse("stream-1", 0)
 
-	ch := Wrap(stub, first, body)
-	defer ch.Close()
+			ch := Wrap(stub, first, body)
+			defer ch.Close()
 
-	if _, err := ch.Next(context.Background()); err != nil {
-		t.Fatalf("first Next: %v", err)
-	}
-	env, err := ch.Next(context.Background())
-	if err != nil {
-		t.Fatalf("event Next: %v", err)
-	}
-	msg := env.Message.(*envelope.SSEMessage)
-	if msg.Retry != 0 {
-		t.Errorf("Retry = %v, want 0 for malformed input", msg.Retry)
-	}
-	if msg.Data != "x" {
-		t.Errorf("Data = %q, want %q", msg.Data, "x")
+			if _, err := ch.Next(context.Background()); err != nil {
+				t.Fatalf("first Next: %v", err)
+			}
+			env, err := ch.Next(context.Background())
+			if err != nil {
+				t.Fatalf("event Next: %v", err)
+			}
+			msg := env.Message.(*envelope.SSEMessage)
+			if msg.Retry != 0 {
+				t.Errorf("Retry = %v, want 0 for malformed input", msg.Retry)
+			}
+			if msg.Data != "x" {
+				t.Errorf("Data = %q, want %q", msg.Data, "x")
+			}
+		})
 	}
 }
 

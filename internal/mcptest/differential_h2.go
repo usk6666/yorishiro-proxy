@@ -156,6 +156,76 @@ func (h *Harness) DifferentialH2Legs(t *testing.T, proxyAddr string, spec Differ
 	return direct, viaProxy
 }
 
+// DifferentialH2InterceptResult is what DifferentialH2InterceptLegs
+// observed.
+type DifferentialH2InterceptResult struct {
+	// FlowID is the stream id of the recorded proxied request.
+	FlowID string
+
+	// Request is what both clients sent (Spec.Request).
+	Request H2Message
+
+	UpstreamViaDirect H2Message
+	UpstreamViaProxy  H2Message
+
+	ClientViaDirect H2Message
+	ClientViaProxy  H2Message
+}
+
+// DifferentialH2InterceptLegs runs the two legs of the oracle against a
+// proxy whose intercept rules hold the proxied request: the direct leg
+// first, then the proxy leg in the background while release resolves the
+// held entries through the intercept tool. release runs on the test
+// goroutine (so it may use t.Fatalf) and must return once legDone is
+// closed, which happens when the proxy leg's client finished. It compares nothing and returns what the
+// upstream and the client decoded on each leg, and the proxied flow once
+// it is recorded complete. The call must be the only proxy traffic on h
+// while it runs.
+func (h *Harness) DifferentialH2InterceptLegs(t *testing.T, proxyAddr string, spec DifferentialH2Spec, release func(legDone <-chan struct{})) DifferentialH2InterceptResult {
+	t.Helper()
+	if spec.Request == nil {
+		t.Fatalf("mcptest: DifferentialH2Spec.Request is nil")
+	}
+	if release == nil {
+		t.Fatalf("mcptest: DifferentialH2InterceptLegs: release is nil")
+	}
+	up := startDifferentialH2Upstream(t, spec.Response)
+	res := DifferentialH2InterceptResult{Request: spec.Request(up.addr())}
+	if err := validateDifferentialH2Spec(res.Request, spec.Response); err != nil {
+		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
+	}
+
+	var err error
+	if res.ClientViaDirect, err = differentialH2Leg(up.roots, "", up.addr(), res.Request); err != nil {
+		t.Fatalf("mcptest: direct leg: %v", err)
+	}
+	res.UpstreamViaDirect = differentialH2WaitHit(t, up, 1)
+
+	seen := h.differentialFlowIDs(t)
+	roots := h.differentialProxyCAPool(t)
+	type legResult struct {
+		msg H2Message
+		err error
+	}
+	done := make(chan legResult, 1)
+	legDone := make(chan struct{})
+	go func() {
+		defer close(legDone)
+		m, err := differentialH2Leg(roots, proxyAddr, up.addr(), res.Request)
+		done <- legResult{m, err}
+	}()
+	release(legDone)
+	// The leg's connection deadline (h2ConnDeadline) bounds this wait.
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("mcptest: proxy leg: %v", r.err)
+	}
+	res.ClientViaProxy = r.msg
+	res.UpstreamViaProxy = differentialH2WaitHit(t, up, 2)
+	res.FlowID = h.waitDifferentialFlowState(t, seen, wantH2FlowState(spec.Response))
+	return res
+}
+
 // wantH2FlowState is the state the proxied flow must reach: a stream the
 // upstream reset is recorded as "error", any other as "complete".
 func wantH2FlowState(resp H2Message) string {

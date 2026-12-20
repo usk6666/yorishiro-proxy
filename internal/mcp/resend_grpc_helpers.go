@@ -122,8 +122,8 @@ func validateResendGRPCStringFields(input *resendGRPCInput) error {
 	return validateResendGRPCNoCRLF("target_addr", input.TargetAddr)
 }
 
-// validateResendGRPCMetadataAndEncoding runs the per-list header guards
-// and the encoding allowlist check.
+// validateResendGRPCMetadataAndEncoding runs the per-list header guards,
+// the encoding allowlist check and the content_type CR/LF check.
 func validateResendGRPCMetadataAndEncoding(input *resendGRPCInput) error {
 	if err := validateHeaderKVList(input.Metadata, "metadata"); err != nil {
 		return err
@@ -134,7 +134,10 @@ func validateResendGRPCMetadataAndEncoding(input *resendGRPCInput) error {
 	if input.Encoding != "" && input.Encoding != "identity" && input.Encoding != "gzip" {
 		return fmt.Errorf("unsupported encoding %q: must be identity or gzip", input.Encoding)
 	}
-	return nil
+	// content_type is sent verbatim as a header value (no allow-list:
+	// unusual values are a diagnostic use case), so only header injection
+	// is rejected.
+	return validateResendGRPCNoCRLF("content_type", input.ContentType)
 }
 
 // validateResendGRPCMessagesShape rejects an empty messages list and any
@@ -266,6 +269,11 @@ type resendGRPCPlan struct {
 	encoding       string
 	acceptEncoding []string
 
+	// contentType feeds GRPCStartMessage.ContentType: the user input, else
+	// the recorded Send Start's grpc_content_type. Empty means "use the
+	// default", which buildResendGRPCStartEnvelope applies.
+	contentType string
+
 	// messages are the per-LPM payloads ready for envelope construction.
 	messages []resendGRPCDataPlan
 
@@ -296,10 +304,10 @@ type resendGRPCDataPlan struct {
 
 // buildResendGRPCPlan resolves the input into a fully-specified plan.
 // When flow_id is set, the original RPC's send-direction GRPCStart Flow
-// supplies Service / Method / Metadata / Encoding when not user-overridden;
-// the receive-direction GRPCStart Flow supplies the negotiated upstream
-// AcceptEncoding default. When flow_id is empty, every Start field comes
-// from the user.
+// supplies Service / Method / Metadata / Encoding / AcceptEncoding /
+// ContentType when not user-overridden (the two encodings and the
+// content-type from its Flow.Metadata, USK-1462 / USK-1455).
+// When flow_id is empty, every Start field comes from the user.
 //
 // USK-1056: the recovered authority / scheme are client-declared values and
 // must not decide the socket on their own. applyResendGRPCDialGroundTruth
@@ -513,7 +521,7 @@ func (s *Server) resolveResendGRPCStart(ctx context.Context, input *resendGRPCIn
 }
 
 // applyResendGRPCUserStartFields copies user-supplied Service / Method /
-// Metadata / Encoding / AcceptEncoding into the plan. Empty user fields
+// Metadata / Encoding / AcceptEncoding / ContentType into the plan. Empty user fields
 // stay zero so the recovery step can fill them.
 func applyResendGRPCUserStartFields(input *resendGRPCInput, plan *resendGRPCPlan) {
 	plan.service = input.Service
@@ -522,6 +530,7 @@ func applyResendGRPCUserStartFields(input *resendGRPCInput, plan *resendGRPCPlan
 		plan.metadata = headerKVsToKeyValues(input.Metadata)
 	}
 	plan.encoding = input.Encoding
+	plan.contentType = input.ContentType
 	if len(input.AcceptEncoding) > 0 {
 		plan.acceptEncoding = append([]string(nil), input.AcceptEncoding...)
 	}
@@ -531,7 +540,8 @@ func applyResendGRPCUserStartFields(input *resendGRPCInput, plan *resendGRPCPlan
 // GRPCStart Flows and returns the recovered (authority, scheme,
 // metadata, encoding, accept-encoding) values. Side-effects: fills empty
 // plan.service / plan.method from the recovered URL.Path (or Metadata
-// fallback for legacy flows that pre-date USK-920), and stamps
+// fallback for legacy flows that pre-date USK-920), fills an empty
+// plan.contentType from the recorded content-type (USK-1455), and stamps
 // plan.observedUpstreamTLSVersion from Stream.ConnInfo (USK-1056).
 //
 // USK-920: Stream.Scheme is consulted as a secondary scheme source so
@@ -539,7 +549,7 @@ func applyResendGRPCUserStartFields(input *resendGRPCInput, plan *resendGRPCPlan
 // did not carry pseudo-headers until USK-920) still resolve to a valid
 // scheme without forcing the operator to pass one in by hand.
 func (s *Server) recoverResendGRPCStartFromFlow(ctx context.Context, flowID string, plan *resendGRPCPlan) (authority, scheme string, meta []envelope.KeyValue, encoding string, accept []string, err error) {
-	stream, sendStart, recvStart, lerr := s.loadResendGRPCFlows(ctx, flowID)
+	stream, sendStart, _, lerr := s.loadResendGRPCFlows(ctx, flowID)
 	if lerr != nil {
 		return "", "", nil, "", nil, lerr
 	}
@@ -578,11 +588,18 @@ func (s *Server) recoverResendGRPCStartFromFlow(ctx context.Context, flowID stri
 		}
 	}
 	meta = flowMapToKeyValues(sendStart.Headers)
-	encoding = firstFlowHeaderValue(sendStart.Headers, "Grpc-Encoding")
-	if recvStart != nil {
-		if v := firstFlowHeaderValue(recvStart.Headers, "Grpc-Accept-Encoding"); v != "" {
-			accept = splitAndTrimComma(v)
-		}
+	// USK-1462: the Layers strip grpc-encoding / grpc-accept-encoding from
+	// the Start metadata, so Flow.Headers never carries them. RecordStep
+	// (projectGRPCStart, USK-1452) keeps them in Flow.Metadata instead.
+	// Both come from the Send Start: they are the request's own headers.
+	encoding = sendStart.Metadata["grpc_encoding"]
+	accept = splitAndTrimComma(sendStart.Metadata["grpc_accept_encoding"])
+	// USK-1455: the content-type is likewise kept out of Flow.Headers and
+	// recorded as grpc_content_type. Taken verbatim from the Send Start
+	// (the request's own header, not the response's); absent → the
+	// default applied by buildResendGRPCStartEnvelope.
+	if plan.contentType == "" {
+		plan.contentType = sendStart.Metadata["grpc_content_type"]
 	}
 	return authority, scheme, meta, encoding, accept, nil
 }
@@ -705,8 +722,10 @@ func pickGRPCStartFlow(flows []*flow.Flow) *flow.Flow {
 }
 
 // splitAndTrimComma splits on commas and trims whitespace from each
-// element, dropping empty strings. Used to round-trip
-// grpc-accept-encoding from the recorded HEADERS multimap.
+// element, dropping empty strings. Used to parse the recorded
+// grpc_accept_encoding value from the Send Start Flow.Metadata (the raw
+// wire header value, or the parsed list joined with ","). Returns nil for
+// an empty input.
 func splitAndTrimComma(s string) []string {
 	parts := strings.Split(s, ",")
 	out := parts[:0]
@@ -778,6 +797,15 @@ func (s *Server) populateResendGRPCMessages(input *resendGRPCInput, plan *resend
 		}
 		if m.Compressed && plan.encoding == "" {
 			return fmt.Errorf("messages[%d]: compressed=true requires encoding to be set (identity or gzip)", i)
+		}
+		// USK-1462: an encoding recovered from the recorded flow is
+		// forwarded verbatim, so it may name a codec the gRPC Layer
+		// cannot compress with. Reject that here, before the Start
+		// HEADERS go upstream, instead of failing inside the Layer.
+		// The Layer lowercases and trims the value before picking a
+		// codec, so compare the same way; the value sent stays verbatim.
+		if codec := strings.ToLower(strings.TrimSpace(plan.encoding)); m.Compressed && codec != "identity" && codec != "gzip" {
+			return fmt.Errorf("messages[%d]: compressed=true is not supported with grpc-encoding %q (only identity or gzip); pass encoding to override the recorded value, or set compressed=false", i, plan.encoding)
 		}
 		entry := resendGRPCDataPlan{
 			payload:      decoded,
@@ -1033,6 +1061,10 @@ func (s *Server) runResendGRPCDispatch(ctx context.Context, plan *resendGRPCPlan
 	// (recorded inside recordBudgetBlockedStream on Drop) lines up with
 	// the streamID the rest of the resend run would have used.
 	startEnv.StreamID = plan.streamID
+	// USK-1454: the send rows record what goes on the wire; one encoder
+	// carries the call's HPACK state from the Start to the End.
+	sendRaw := grpclayer.NewSendRawEncoder()
+	fillResendGRPCSendRaw(ctx, sendRaw, startEnv)
 	postStart, action, custom, blockedBy := p.RunWithBlockedBy(ctx, startEnv)
 	switch action {
 	case pipeline.Drop:
@@ -1047,13 +1079,13 @@ func (s *Server) runResendGRPCDispatch(ctx context.Context, plan *resendGRPCPlan
 		return custom, nil, nil, nil
 	}
 
-	return s.exchangeResendGRPC(ctx, plan, p, postStart)
+	return s.exchangeResendGRPC(ctx, plan, p, postStart, sendRaw)
 }
 
 // exchangeResendGRPC is the wire half of runResendGRPCDispatch: it dials,
 // sends the pipeline-processed Start envelope and the request Data / End
 // envelopes, and reads the response envelopes.
-func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p *pipeline.Pipeline, postStart *envelope.Envelope) (*envelope.Envelope, []*envelope.Envelope, []envelope.KeyValue, error) {
+func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p *pipeline.Pipeline, postStart *envelope.Envelope, sendRaw *grpclayer.SendRawEncoder) (*envelope.Envelope, []*envelope.Envelope, []envelope.KeyValue, error) {
 	conn, err := dialResendGRPCUpstream(ctx, s.connector.tlsTransport, plan.dialAddr, plan.useTLS, plan.sni)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1096,7 +1128,7 @@ func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p
 		return nil, nil, nil, fmt.Errorf("upstream send Start: %w", err)
 	}
 
-	if err := sendResendGRPCDataAndEnd(ctx, plan, ch, p); err != nil {
+	if err := sendResendGRPCDataAndEnd(ctx, plan, ch, p, sendRaw); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1111,13 +1143,14 @@ func (s *Server) exchangeResendGRPC(ctx context.Context, plan *resendGRPCPlan, p
 // the last when no trailer is supplied) and the optional End envelope.
 // Each envelope is run through the pipeline first (so PluginStepPost
 // fires per envelope and RecordStep records each Send Flow).
-func sendResendGRPCDataAndEnd(ctx context.Context, plan *resendGRPCPlan, ch layer.Channel, p *pipeline.Pipeline) error {
+func sendResendGRPCDataAndEnd(ctx context.Context, plan *resendGRPCPlan, ch layer.Channel, p *pipeline.Pipeline, sendRaw *grpclayer.SendRawEncoder) error {
 	wantTrailer := plan.trailerMetadata != nil
 	for i, m := range plan.messages {
 		envData := buildResendGRPCDataEnvelope(plan, i, m)
 		if !wantTrailer && i == len(plan.messages)-1 {
 			envData.Message.(*envelope.GRPCDataMessage).EndStream = true
 		}
+		fillResendGRPCSendRaw(ctx, sendRaw, envData)
 		postData, action, _ := p.Run(ctx, envData)
 		// Drop / Respond on mid-stream Data: the surface table rejects
 		// these on ("grpc","on_data") so PluginStepPost's dispatcher
@@ -1136,6 +1169,7 @@ func sendResendGRPCDataAndEnd(ctx context.Context, plan *resendGRPCPlan, ch laye
 		return nil
 	}
 	envEnd := buildResendGRPCEndEnvelope(plan)
+	fillResendGRPCSendRaw(ctx, sendRaw, envEnd)
 	postEnd, action, _ := p.Run(ctx, envEnd)
 	if action == pipeline.Drop {
 		return errors.New("trailer envelope dropped by pipeline")
@@ -1197,12 +1231,18 @@ func receiveResendGRPCResponses(ctx context.Context, plan *resendGRPCPlan, ch la
 	}
 }
 
+// defaultResendGRPCContentType is the content-type sent when neither the
+// caller nor the recorded flow supplies one.
+const defaultResendGRPCContentType = "application/grpc+proto"
+
 // buildResendGRPCStartEnvelope synthesises the Send-side GRPCStart
-// envelope. Service / Method / Metadata / Encoding / AcceptEncoding are
-// resolved from the plan; ContentType defaults to application/grpc+proto
-// (the gRPC Layer's sendStart consults this for the content-type pseudo-
-// header and for downstream content-type detection on the upstream side
-// via DispatchH2Stream).
+// envelope. Service / Method / Metadata / Encoding / AcceptEncoding /
+// ContentType are resolved from the plan (the gRPC Layer's sendStart emits
+// ContentType as the content-type header). plan.contentType carries the
+// user input or the recorded value verbatim (USK-1455); only when both are
+// absent does it fall back to defaultResendGRPCContentType. The default
+// lives here, not in plan resolution, so every plan — including the
+// fuzz_grpc variant clones — gets it.
 //
 // USK-1051: Authority / Scheme must be set on the message, not left to the
 // Layer. The gRPC Layer derives the :authority / :scheme pseudo-headers
@@ -1223,7 +1263,10 @@ func buildResendGRPCStartEnvelope(plan *resendGRPCPlan) *envelope.Envelope {
 		Metadata:       plan.metadata,
 		Encoding:       plan.encoding,
 		AcceptEncoding: plan.acceptEncoding,
-		ContentType:    "application/grpc+proto",
+		ContentType:    plan.contentType,
+	}
+	if msg.ContentType == "" {
+		msg.ContentType = defaultResendGRPCContentType
 	}
 	return &envelope.Envelope{
 		StreamID:  plan.streamID,

@@ -3000,6 +3000,51 @@ func TestExtractAnomaliesFromFlows(t *testing.T) {
 			wantDetail: map[string]string{"WSDecompressedTooLarge": "decompressed payload exceeds 16777216 bytes"},
 		},
 		{
+			// USK-1458: WHATWG ignored-field anomalies map to their
+			// canonical types instead of the verbatim-key fallback.
+			name: "SSE ignored id and invalid retry anomalies",
+			flows: []*flow.Flow{
+				{Direction: "receive", Metadata: map[string]string{
+					"sse_anomaly_ignored_id":    "id value contains U+0000; field ignored",
+					"sse_anomaly_invalid_retry": `retry value "+5" is not ASCII digits; field ignored`,
+				}},
+			},
+			wantTypes: []string{"SSEIgnoredID", "SSEInvalidRetry"},
+			wantDetail: map[string]string{
+				"SSEIgnoredID":    "id value contains U+0000; field ignored",
+				"SSEInvalidRetry": `retry value "+5" is not ASCII digits; field ignored`,
+			},
+		},
+		{
+			// USK-1463: duplicated gRPC control header on a Start.
+			name: "gRPC duplicate control header anomaly",
+			flows: []*flow.Flow{
+				{Direction: "send", Metadata: map[string]string{
+					"grpc_anomaly_duplicate_control_header": `grpc-timeout=["5S","7S"]`,
+				}},
+			},
+			wantTypes:  []string{"GRPCDuplicateControlHeader"},
+			wantDetail: map[string]string{"GRPCDuplicateControlHeader": `grpc-timeout=["5S","7S"]`},
+		},
+		{
+			// USK-1459: native gRPC End without / with a non-numeric
+			// grpc-status.
+			name: "gRPC missing and invalid status anomalies",
+			flows: []*flow.Flow{
+				{Direction: "receive", Metadata: map[string]string{
+					"grpc_anomaly_missing_status": "response trailers carried no grpc-status",
+				}},
+				{Direction: "receive", Metadata: map[string]string{
+					"grpc_anomaly_invalid_status": `grpc-status="thirteen"`,
+				}},
+			},
+			wantTypes: []string{"GRPCInvalidStatus", "GRPCMissingStatus"},
+			wantDetail: map[string]string{
+				"GRPCInvalidStatus": `grpc-status="thirteen"`,
+				"GRPCMissingStatus": "response trailers carried no grpc-status",
+			},
+		},
+		{
 			name: "unknown anomaly key surfaces verbatim",
 			flows: []*flow.Flow{
 				{Direction: "send", Metadata: map[string]string{

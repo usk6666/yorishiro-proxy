@@ -91,6 +91,26 @@ func TestRecordStep_GRPCStartControlHeaders(t *testing.T) {
 			},
 			wantTimeout: "2000m",
 		},
+		{
+			// The recording equals what the native Layer sends: coarsened
+			// (rounded up) to stay within the spec's 8 digits.
+			name:  "native_rendered_within_8_digits",
+			proto: envelope.ProtocolGRPC,
+			dir:   envelope.Send,
+			msg: &envelope.GRPCStartMessage{
+				Service: "s.S", Method: "M", Timeout: 123456789 * time.Nanosecond,
+			},
+			wantTimeout: "123457u",
+		},
+		{
+			name:  "grpcweb_rendered_within_8_digits",
+			proto: envelope.ProtocolGRPCWeb,
+			dir:   envelope.Send,
+			msg: &envelope.GRPCStartMessage{
+				Service: "s.S", Method: "M", Timeout: 100000000 * time.Millisecond,
+			},
+			wantTimeout: "100000S",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

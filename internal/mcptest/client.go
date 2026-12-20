@@ -30,6 +30,9 @@ type Client struct {
 	// instead of waiting for the per-call deadline.
 	parentCtx context.Context
 
+	// callTimeout is the per-call deadline of CallTool / ListTools.
+	callTimeout time.Duration
+
 	mu      sync.Mutex
 	session *gomcp.ClientSession
 	closed  bool
@@ -69,10 +72,15 @@ type ToolResult struct {
 // newClient builds a Streamable HTTP MCP client and runs the
 // initialize handshake. It mirrors the connection construction at
 // cmd/yorishiro-proxy/client.go:runClientTool — same RoundTripper,
-// same Bearer-Authorization header, same per-call deadlines.
-func newClient(ctx context.Context, endpoint, token string) (*Client, error) {
+// same Bearer-Authorization header, same per-call deadlines. A positive
+// callTimeout replaces the default 30 s per-call deadline
+// (HarnessOptions.ToolCallTimeout).
+func newClient(ctx context.Context, endpoint, token string, callTimeout time.Duration) (*Client, error) {
+	if callTimeout <= 0 {
+		callTimeout = defaultToolCallTimeout
+	}
 	httpClient := &http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: callTimeout,
 		Transport: &bearerRoundTripper{
 			token: token,
 			base:  http.DefaultTransport,
@@ -98,12 +106,17 @@ func newClient(ctx context.Context, endpoint, token string) (*Client, error) {
 	}
 
 	return &Client{
-		endpoint:  endpoint,
-		token:     token,
-		parentCtx: ctx,
-		session:   session,
+		endpoint:    endpoint,
+		token:       token,
+		parentCtx:   ctx,
+		callTimeout: callTimeout,
+		session:     session,
 	}, nil
 }
+
+// defaultToolCallTimeout is the per-call deadline of the production CLI
+// client, which the harness mirrors unless a test raises it.
+const defaultToolCallTimeout = 30 * time.Second
 
 // CallTool invokes the named tool with args (typically a map[string]any
 // or a JSON-tagged struct) and decodes the result. Errors are caught
@@ -124,7 +137,7 @@ func (c *Client) CallTool(t *testing.T, name string, args any) ToolResult {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, c.callTimeout)
 	defer cancel()
 
 	result, err := session.CallTool(ctx, &gomcp.CallToolParams{
@@ -192,7 +205,7 @@ func (c *Client) ListTools(t *testing.T) []string {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, c.callTimeout)
 	defer cancel()
 
 	res, err := session.ListTools(ctx, &gomcp.ListToolsParams{})

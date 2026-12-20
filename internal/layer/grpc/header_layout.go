@@ -82,8 +82,9 @@ func (o *observedTrailers) trailerKVsFor(m *envelope.GRPCEndMessage) []envelope.
 }
 
 // opaqueFromEnv returns env's opaqueGRPC, or nil when env is nil or
-// carries none (a fresh or Clone()d Envelope — intercept
-// modify_and_forward Clone()s — or a synthetic producer's).
+// carries none (a fresh or Clone()d Envelope, or a synthetic producer's).
+// An intercept modify_and_forward Start gets the held Start's Opaque back
+// from InterceptStep (USK-1461).
 func opaqueFromEnv(env *envelope.Envelope) *opaqueGRPC {
 	if env == nil {
 		return nil
@@ -361,9 +362,10 @@ func setHeaderValues(kvs []envelope.KeyValue, name, value string) []envelope.Key
 	return out
 }
 
-// hasPlaceholderStatus reports whether m is the End this Layer synthesizes
-// for a response without any grpc-status (AnomalyGRPCMissingStatus) with
-// its status fields still untouched (Status 0, no message, no details).
+// hasPlaceholderStatus reports whether m is an End this Layer emits for a
+// response without any grpc-status (AnomalyGRPCMissingStatus: the
+// END_STREAM HEADERS placeholder, or a trailer block without one, USK-1459)
+// with its status fields still untouched (Status 0, no message, no details).
 // Its Trailers may have been edited. Sending it must not fabricate a
 // grpc-status the upstream never sent: Status 0 here means "absent", not
 // OK.

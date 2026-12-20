@@ -154,20 +154,29 @@
 // grpc-encoding, grpc-accept-encoding, grpc-timeout. The stripped values
 // populate ContentType, Encoding, AcceptEncoding, Timeout respectively.
 // Order and casing of remaining Metadata entries are preserved. The raw
-// grpc-timeout / grpc-accept-encoding values of the parsed (first)
+// grpc-timeout / grpc-accept-encoding values of the parsed (last)
 // occurrence are also kept on RawTimeout / RawAcceptEncoding, so the
-// recording shows them verbatim (USK-1452).
+// recording shows them verbatim (USK-1452). A duplicated control header
+// resolves like the native gRPC Layer (USK-1463): content-type to its
+// first occurrence (which also selects base64 vs binary), the grpc-* ones
+// to their last; the Start then carries one
+// AnomalyGRPCDuplicateControlHeader (envelope.GRPCDuplicateControlHeaders).
 //
 // The stripped entries' observed names, raw values and positions are
 // recorded on the per-RPC Opaque, and the opposite-side Send restores them
 // (rebuildStartHeaders): verbatim while the structured field is unchanged,
 // rewritten in place when edited, dropped when cleared, synthesized
 // lowercase at the front only when never observed. An Envelope that lost
-// its Opaque (Envelope.Clone) gets the synthesized layout.
+// its Opaque (Envelope.Clone) gets the synthesized layout; an intercept
+// modify_and_forward Start does not, because InterceptStep restores the
+// held Start's Opaque (USK-1461).
 //
 // On Receive, GRPCEndMessage.Trailers excludes grpc-status, grpc-message,
 // and grpc-status-details-bin per RFC §3.2.3; those values populate Status,
-// Message, StatusDetails respectively.
+// Message (raw text), StatusDetails (decoded from base64) respectively. The
+// rest stay in wire order with duplicates, and an edited End's trailer
+// frame is the observed one with the edit projected in place
+// (trailer_layout.go, USK-1460).
 //
 // # Envelope.Protocol asymmetry (D8)
 //

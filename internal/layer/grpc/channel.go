@@ -1109,6 +1109,15 @@ func (c *grpcChannel) buildDataEnvelopeLocked(ev *envelope.Envelope, dir *direct
 func (c *grpcChannel) absorbTrailers(ev *envelope.Envelope, evt *http2.H2TrailersEvent) error {
 	c.mu.Lock()
 	endMsg := buildEndMessage(evt.Trailers)
+	// USK-1459: a response trailer block without grpc-status carries no
+	// RPC status; Status 0 here means "absent", not OK. Request trailers
+	// are exempt: grpc-status is response-only.
+	if ev.Direction == envelope.Receive && !hasGRPCStatus(evt.Trailers) {
+		endMsg.Anomalies = append(endMsg.Anomalies, envelope.Anomaly{
+			Type:   envelope.AnomalyGRPCMissingStatus,
+			Detail: "response trailers carried no grpc-status",
+		})
+	}
 	opaque := &opaqueGRPC{trailers: &observedTrailers{
 		kvs:      slices.Clone(evt.Trailers),
 		baseline: snapshotEnd(endMsg),
@@ -1210,41 +1219,8 @@ func (c *grpcChannel) sendStart(ctx context.Context, env *envelope.Envelope, m *
 	if m == nil {
 		return errors.New("grpc: Send: nil GRPCStartMessage")
 	}
-	// USK-1251: a Start this Layer absorbed carries the observed control
-	// header layout on its Opaque; restore it. Without one (Envelope.Clone
-	// — intercept modify_and_forward — or a synthetic producer such as
-	// resend_grpc / fuzz_grpc / RESPOND_GRPC) the synthesized layout is
-	// kept exactly as before.
 	opaque := opaqueFromEnv(env)
-	var headers []envelope.KeyValue
-	if opaque != nil && opaque.layout != nil {
-		headers = rebuildStartHeaders(m, opaque.layout)
-	} else {
-		headers = buildStartHeaderKVs(env, m)
-	}
-
-	// Compute :path from the derived Service/Method view, falling back to
-	// the wire overlay when that view cannot represent the observed :path
-	// (USK-1053). The query component rides along on RawQuery and is
-	// rejoined by the HTTP/2 Layer's appendRequestPseudoHeaders — do not
-	// join it here, or parseGRPCPath would later read it as part of the
-	// method name. See pathForStart for the precedence rule.
-	pathPseudo := pathForStart(m)
-
-	// EndStream on a Send-side Start is unusual (gRPC clients always
-	// follow with at least one DATA), but if no body or trailers will
-	// follow, the next Send call may be an End. We never set EndStream
-	// here on Start: gRPC requires DATA + trailer HEADERS minimum.
-	hdrEvt := &http2.H2HeadersEvent{
-		Method:    methodOr(m, env, "POST"),
-		Scheme:    schemeForStart(env, m, "https"),
-		Authority: authorityForStart(m),
-		Path:      pathPseudo,
-		RawQuery:  m.RawQuery,
-		Status:    statusFor(env, m),
-		Headers:   headers,
-		EndStream: false,
-	}
+	hdrEvt := startHeadersEvent(env, m)
 
 	// Cache the encoding for re-compression of subsequent LPMs in this
 	// direction.
@@ -1278,6 +1254,46 @@ func (c *grpcChannel) sendStart(ctx context.Context, env *envelope.Envelope, m *
 		return nil
 	}
 	return c.inner.Send(ctx, innerEnv)
+}
+
+// startHeadersEvent is the HEADERS event sendStart writes for the Start m
+// (non-nil) carried by env.
+func startHeadersEvent(env *envelope.Envelope, m *envelope.GRPCStartMessage) *http2.H2HeadersEvent {
+	// USK-1251: a Start this Layer absorbed carries the observed control
+	// header layout on its Opaque; restore it (an intercept
+	// modify_and_forward Start gets the held Start's Opaque back from
+	// InterceptStep, USK-1461). Without one (a synthetic producer such as
+	// resend_grpc / fuzz_grpc / RESPOND_GRPC) the synthesized layout is
+	// kept exactly as before.
+	opaque := opaqueFromEnv(env)
+	var headers []envelope.KeyValue
+	if opaque != nil && opaque.layout != nil {
+		headers = rebuildStartHeaders(m, opaque.layout)
+	} else {
+		headers = buildStartHeaderKVs(env, m)
+	}
+
+	// Compute :path from the derived Service/Method view, falling back to
+	// the wire overlay when that view cannot represent the observed :path
+	// (USK-1053). The query component rides along on RawQuery and is
+	// rejoined by the HTTP/2 Layer's appendRequestPseudoHeaders — do not
+	// join it here, or parseGRPCPath would later read it as part of the
+	// method name. See pathForStart for the precedence rule.
+	//
+	// EndStream on a Send-side Start is unusual (gRPC clients always
+	// follow with at least one DATA), but if no body or trailers will
+	// follow, the next Send call may be an End. We never set EndStream
+	// here on Start: gRPC requires DATA + trailer HEADERS minimum.
+	return &http2.H2HeadersEvent{
+		Method:    methodOr(m, env, "POST"),
+		Scheme:    schemeForStart(env, m, "https"),
+		Authority: authorityForStart(m),
+		Path:      pathForStart(m),
+		RawQuery:  m.RawQuery,
+		Status:    statusFor(env, m),
+		Headers:   headers,
+		EndStream: false,
+	}
 }
 
 // flushPendingResponseHeaders sends a deferred response HEADERS frame
@@ -1479,8 +1495,9 @@ func (c *grpcChannel) sendData(ctx context.Context, env *envelope.Envelope, m *e
 //     HEADERS never went out (a Step dropped the Start) still takes the
 //     Trailers-Only rebuild below: a bare trailer block there would be
 //     malformed.
-//   - (USK-1251) an AnomalyGRPCMissingStatus placeholder End goes through
-//     sendPlaceholderEnd, which never fabricates a grpc-status.
+//   - (USK-1251) an AnomalyGRPCMissingStatus End (the placeholder, or a
+//     Clone()d End of a trailer block without grpc-status, USK-1459) goes
+//     through sendPlaceholderEnd, which never fabricates a grpc-status.
 //
 // Everything else (a synthetic or Clone()d End) is rebuilt from the End
 // by buildEndTrailerKVs.
@@ -1502,6 +1519,8 @@ func (c *grpcChannel) sendEnd(ctx context.Context, env *envelope.Envelope, m *en
 	if env.Direction == envelope.Receive && hasPlaceholderStatus(m) {
 		return c.sendPlaceholderEnd(ctx, env, m)
 	}
+	// Keep this rebuild in step with sendEndTrailerKVs, which pre-encodes
+	// the Send-direction trailer block for the MCP producers (USK-1454).
 	statusKVs := buildEndTrailerKVs(m)
 
 	c.mu.Lock()
@@ -1581,11 +1600,20 @@ func (c *grpcChannel) sendObservedTrailers(ctx context.Context, env *envelope.En
 // caller can cache it for subsequent LPM re-encoding.
 func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*envelope.GRPCStartMessage, string) {
 	msg := &envelope.GRPCStartMessage{}
+	// USK-1463: a duplicated control header resolves the same way as on
+	// the gRPC-Web Layer — content-type to the FIRST occurrence (the one
+	// dispatch routed on), the grpc-* headers to the LAST (what grpc-go
+	// acts on) — and the duplicate is kept as one anomaly. Every entry is
+	// still forwarded verbatim (headerLayout).
+	contentTypeSeen := false
 	for _, kv := range evt.Headers {
 		name := strings.ToLower(kv.Name)
 		switch name {
 		case "content-type":
-			msg.ContentType = kv.Value
+			if !contentTypeSeen {
+				msg.ContentType = kv.Value
+				contentTypeSeen = true
+			}
 			continue
 		case "grpc-encoding":
 			msg.Encoding = kv.Value
@@ -1611,6 +1639,9 @@ func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*enve
 			Name:  kv.Name,
 			Value: kv.Value,
 		})
+	}
+	if a, ok := envelope.GRPCDuplicateControlHeaders(evt.Headers); ok {
+		msg.Anomalies = append(msg.Anomalies, a)
 	}
 
 	// Service / Method on the request side derive from :path; on the
@@ -1642,14 +1673,22 @@ func buildStartMessage(evt *http2.H2HeadersEvent, dir envelope.Direction) (*enve
 // buildEndMessage parses a trailer (or trailers-only header) list into a
 // GRPCEndMessage. grpc-status / grpc-message / grpc-status-details-bin
 // are extracted; remaining metadata is preserved on Trailers in wire
-// order/case.
+// order/case. When the grpc-status occurrence it parses (the last) is not
+// a decimal uint32, Status stays 0 and the End carries
+// AnomalyGRPCInvalidStatus (USK-1459), so the recording does not read it
+// as OK.
 func buildEndMessage(kvs []envelope.KeyValue) *envelope.GRPCEndMessage {
 	msg := &envelope.GRPCEndMessage{}
+	var (
+		statusValue string
+		statusValid = true
+	)
 	for _, kv := range kvs {
 		name := strings.ToLower(kv.Name)
 		switch name {
 		case "grpc-status":
-			msg.Status = parseGRPCStatus(kv.Value)
+			msg.Status, statusValid = parseGRPCStatus(kv.Value)
+			statusValue = kv.Value
 			continue
 		case "grpc-message":
 			msg.Message = percentDecode(kv.Value)
@@ -1667,6 +1706,9 @@ func buildEndMessage(kvs []envelope.KeyValue) *envelope.GRPCEndMessage {
 			Name:  kv.Name,
 			Value: kv.Value,
 		})
+	}
+	if !statusValid {
+		msg.Anomalies = append(msg.Anomalies, envelope.GRPCInvalidStatusAnomaly(statusValue))
 	}
 	return msg
 }
@@ -1704,18 +1746,16 @@ func parseGRPCPath(path string) (string, string) {
 	return rest[:idx], rest[idx+1:]
 }
 
-// parseGRPCStatus parses a uint32 status code; defaults to 0 (OK) on
-// parse failure (gRPC compatibility — peers MAY send malformed values).
-func parseGRPCStatus(v string) uint32 {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0
-	}
-	n, err := strconv.ParseUint(v, 10, 32)
+// parseGRPCStatus parses a decimal uint32 status code, ignoring
+// surrounding whitespace. ok is false — and the code 0 — when v is empty
+// or not a decimal uint32 (a word, a sign, an overflow); peers MAY send
+// such values, and the caller flags them rather than reading them as OK.
+func parseGRPCStatus(v string) (code uint32, ok bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
 	if err != nil {
-		return 0
+		return 0, false
 	}
-	return uint32(n)
+	return uint32(n), true
 }
 
 // parseGRPCTimeout parses a "grpc-timeout" value of the form <n><unit>
@@ -1750,8 +1790,9 @@ func parseGRPCTimeout(v string) time.Duration {
 
 // formatGRPCTimeout serializes a time.Duration to "<n><unit>". Picks the
 // largest unit that yields a non-fractional integer, with a fallback to
-// nanoseconds for sub-microsecond values. Empty for zero/negative. The
-// shared envelope formatter is also what RecordStep renders an edited
+// nanoseconds for sub-microsecond values; a value longer than 8 digits is
+// coarsened (rounded up) to stay within the spec's 8 digits. Empty for
+// zero/negative. The shared envelope formatter is also what RecordStep renders an edited
 // native Timeout with, so the recording matches what this Layer sends
 // (USK-1452).
 func formatGRPCTimeout(d time.Duration) string {

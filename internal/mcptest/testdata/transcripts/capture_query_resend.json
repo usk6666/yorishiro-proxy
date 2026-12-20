@@ -545,6 +545,9 @@
                 "message_count": 2,
                 "method": "GET",
                 "protocol": "http",
+                "raw_request": {
+                  "base64_text": "GET /transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+                },
                 "raw_response": {
                   "base64_text": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
                 },
@@ -602,6 +605,9 @@
             "message_count": 2,
             "method": "GET",
             "protocol": "http",
+            "raw_request": {
+              "base64_text": "GET /transcript/capture HTTP/1.1\r\nHost: <upstream>\r\n\r\n"
+            },
             "raw_response": {
               "base64_text": "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nDate: Tue, 01 Dec 2026 00:00:00 GMT\r\nX-Pad:  v \t\r\nX-Dup: one\r\nServer: fixture\r\nx-dup: two\r\nX-DUP: three\r\ncontent-type: text/plain\r\n\r\nhello"
             },

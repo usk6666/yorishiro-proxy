@@ -218,6 +218,7 @@ func fuzzGRPCInputToResendGRPC(input *fuzzGRPCInput) resendGRPCInput {
 		Metadata:        input.Metadata,
 		Encoding:        input.Encoding,
 		AcceptEncoding:  input.AcceptEncoding,
+		ContentType:     input.ContentType,
 		Messages:        input.Messages,
 		TrailerMetadata: input.TrailerMetadata,
 		TimeoutMs:       input.TimeoutMs,

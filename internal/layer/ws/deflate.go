@@ -114,9 +114,15 @@ type inflateResult struct {
 	// windowBefore / windowAfter are copies of the LZ77 window before and
 	// after this message. Populated only for a truncated message under
 	// context takeover; the Send side uses them to forward the received
-	// frame verbatim while keeping its compressor window in step.
+	// frame verbatim while keeping its compressor window in step. The
+	// receiving Channel also sets windowBefore for the FIN of a fragmented
+	// message under context takeover (USK-1272).
 	windowBefore []byte
 	windowAfter  []byte
+
+	// fragmented reports that the message arrived as several frames and
+	// was inflated on its FIN frame. Set by the receiving Channel.
+	fragmented bool
 }
 
 // decompress decompresses a permessage-deflate payload and returns at most
@@ -198,7 +204,7 @@ func (ds *deflateState) decompressFresh(src []byte, maxSize int64) (inflateResul
 	reader := flate.NewReader(bytes.NewReader(src))
 	defer reader.Close()
 
-	decoded, truncated, err := ds.readDecompressed(reader, maxSize)
+	decoded, truncated, err := ds.readDecompressed(reader, maxSize, src, nil)
 	if err != nil {
 		return inflateResult{}, err
 	}
@@ -228,7 +234,7 @@ func (ds *deflateState) decompressWithContext(src []byte, maxSize int64) (inflat
 	}
 	defer reader.Close()
 
-	decoded, truncated, err := ds.readDecompressed(reader, maxSize)
+	decoded, truncated, err := ds.readDecompressed(reader, maxSize, src, ds.dict)
 	if err != nil {
 		return inflateResult{}, err
 	}
@@ -256,20 +262,49 @@ func (ds *deflateState) decompressWithContext(src []byte, maxSize int64) (inflat
 // readDecompressed reads decompressed data from a flate reader up to
 // maxSize+1 bytes. permessage-deflate streams lack a BFINAL block, so
 // io.ErrUnexpectedEOF is expected and treated as success when data was read.
+// When nothing was read, the message is accepted as empty only if src (the
+// payload plus trailer the reader was built over) ends on a block boundary
+// under dict, the dictionary the reader used (endsOnBlockBoundary): the
+// empty message 0x00 of RFC 7692 §7.2.3.6 passes, truncated or corrupt
+// input that decodes to nothing is still an error (USK-1440).
 // truncated reports that more than maxSize bytes were available; decoded
 // then holds maxSize+1 bytes and the reader is positioned after them.
-func (ds *deflateState) readDecompressed(reader io.Reader, maxSize int64) (decoded []byte, truncated bool, err error) {
+func (ds *deflateState) readDecompressed(reader io.Reader, maxSize int64, src, dict []byte) (decoded []byte, truncated bool, err error) {
 	decoded, err = io.ReadAll(io.LimitReader(reader, maxSize+1))
 	if err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-			if len(decoded) == 0 {
-				return nil, false, fmt.Errorf("deflate decompress: %w", err)
-			}
-		} else {
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, false, fmt.Errorf("deflate decompress: %w", err)
+		}
+		if len(decoded) == 0 && !endsOnBlockBoundary(src, dict) {
 			return nil, false, fmt.Errorf("deflate decompress: %w", err)
 		}
 	}
 	return decoded, int64(len(decoded)) > maxSize, nil
+}
+
+// finalEmptyBlock is an empty stored block with BFINAL=1, byte-aligned
+// (3 header bits, padding, LEN=0, NLEN=0xffff).
+var finalEmptyBlock = []byte{0x01, 0x00, 0x00, 0xff, 0xff}
+
+// endsOnBlockBoundary reports whether src, a message that inflated to zero
+// bytes before an unexpected EOF, ended exactly after a complete block. It
+// decodes src again followed by finalEmptyBlock under the same dictionary:
+// a stream that stopped between blocks now ends cleanly with no output,
+// while input cut inside a block fails or mis-decodes the sentinel bytes.
+// Only for zero-output messages: applying it to a message with output
+// would change the result of one truncated inside a stored block. src is
+// read in place (not copied) and at most one output byte is read.
+func endsOnBlockBoundary(src, dict []byte) bool {
+	probe := io.MultiReader(bytes.NewReader(src), bytes.NewReader(finalEmptyBlock))
+	var reader io.ReadCloser
+	if len(dict) > 0 {
+		reader = flate.NewReaderDict(probe, dict)
+	} else {
+		reader = flate.NewReader(probe)
+	}
+	defer reader.Close()
+	out, err := io.ReadAll(io.LimitReader(reader, 1))
+	return err == nil && len(out) == 0
 }
 
 // drainIntoWindow inflates the rest of a message from reader, discarding
@@ -343,6 +378,65 @@ func windowSuffix(b []byte, span int) []byte {
 		return b[len(b)-span:]
 	}
 	return b
+}
+
+// window returns a copy of this state's LZ77 window.
+func (ds *deflateState) window() []byte {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	return cloneBytes(ds.dict)
+}
+
+// advanceWindow inflates one whole compressed message under context
+// takeover only to advance this state's LZ77 window, as inflate does,
+// without retaining the plaintext: the send side needs the window the
+// peer's inflater ends with, not the message. The output streams through
+// drainIntoWindow's fixed buffer, so a fragmented deflate bomb relayed
+// through the sending Layer costs inflate CPU but no allocation sized by
+// the decompression cap. Acceptance mirrors inflate: an empty payload is
+// a no-op, an over-inCap payload or a message that decodes to nothing
+// without ending on a block boundary (truncated or corrupt input; see
+// readDecompressed) is an error, and the window is left unchanged on
+// error. An empty compressed message (0x00) leaves the window unchanged.
+func (ds *deflateState) advanceWindow(payload []byte, inCap int64) error {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if len(payload) == 0 {
+		return nil
+	}
+	if inCap <= 0 {
+		inCap = maxCompressedPayloadSize
+	}
+	if int64(len(payload)) > inCap {
+		return fmt.Errorf("deflate decompress: compressed payload too large: %d > %d", len(payload), inCap)
+	}
+	if err := checkAllocationOverflow(len(payload), len(flateTrailer)); err != nil {
+		return err
+	}
+	src := make([]byte, len(payload)+len(flateTrailer))
+	copy(src, payload)
+	copy(src[len(payload):], flateTrailer)
+
+	var reader io.ReadCloser
+	if len(ds.dict) > 0 {
+		reader = flate.NewReaderDict(bytes.NewReader(src), ds.dict)
+	} else {
+		reader = flate.NewReader(bytes.NewReader(src))
+	}
+	defer reader.Close()
+
+	// Read at most one byte the way inflate's readDecompressed does, so a
+	// message inflate rejects is rejected here too, then drain the rest.
+	head, _, err := ds.readDecompressed(reader, 0, src, ds.dict)
+	if err != nil {
+		return err
+	}
+	window, _, err := drainIntoWindow(reader, appendWindow(ds.dict, head))
+	if err != nil {
+		return err
+	}
+	ds.dict = window
+	return nil
 }
 
 // setWindow replaces this state's LZ77 window with a copy of window. Used

@@ -49,6 +49,14 @@
 // Single-frame compressed messages (Fin=true on the start frame) carry
 // the decompressed Payload directly.
 //
+// On Send (USK-1272) the non-final fragments are written with their
+// Payload as the frame payload, RSV1 on the start frame only; the FIN
+// envelope is forwarded as the received frame when unchanged and refused
+// (StreamError ErrorAborted) otherwise, because its peer has already
+// consumed the earlier fragments and it cannot be re-compressed. Under
+// context takeover the compressed fragments written are inflated at the
+// FIN to keep the send window in step with the peer.
+//
 // # Limitations
 //
 //   - No background watcher goroutine for post-EOF RST observation. If

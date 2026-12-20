@@ -20,6 +20,11 @@ var diffCorpusRequiredNames = []string{
 	"set-cookie-casing", "header-variance",
 	"redirect-301-absolute", "redirect-302-relative", "redirect-307-relative-query", "redirect-308-absolute",
 	"status-404", "status-503", "status-204", "status-304",
+	// Framing shapes (USK-1453).
+	"interim-100-continue", "interim-103-early-hints", "eof-delimited", "eof-delimited-connection-close",
+	"obs-fold", "duplicate-content-length", "te-and-cl",
+	"request-head", "request-chunked", "request-obs-fold",
+	"request-duplicate-content-length", "request-te-and-cl",
 }
 
 func TestDifferentialHTTP1Corpus_HasRequiredCases(t *testing.T) {
@@ -40,26 +45,45 @@ func TestDifferentialHTTP1Corpus_HasRequiredCases(t *testing.T) {
 func TestDifferentialHTTP1Corpus_CasesAreSelfConsistent(t *testing.T) {
 	for _, c := range DifferentialHTTP1Corpus() {
 		t.Run(c.Name, func(t *testing.T) {
-			if err := validateDifferentialResponse(c.Response); err != nil {
-				t.Errorf("validateDifferentialResponse: %v", err)
-			}
-			got, err := readHTTP1Response(bufio.NewReader(bytes.NewReader(c.Response)))
-			if err != nil || len(got) != len(c.Response) {
-				t.Errorf("readHTTP1Response consumed %d of %d bytes (err %v)", len(got), len(c.Response), err)
-			}
 			spec := c.Spec()
 			if spec.Request == nil {
 				t.Fatalf("Spec().Request is nil")
 			}
 			const up = "127.0.0.1:1"
-			wantReq := "GET http://" + up + "/differential/" + c.Name + " HTTP/1.1\r\nHost: " + up + "\r\n\r\n"
-			if got := string(spec.Request(up)); got != wantReq {
-				t.Errorf("Spec().Request = %q, want %q", got, wantReq)
+			req := spec.Request(up)
+			if err := validateDifferentialHTTP1Spec(req, c.Response); err != nil {
+				t.Errorf("validateDifferentialHTTP1Spec: %v", err)
+			}
+			got, err := readHTTP1Response(bufio.NewReader(bytes.NewReader(c.Response)), differentialRequestMethod(req))
+			if err != nil || len(got) != len(c.Response) {
+				t.Errorf("readHTTP1Response consumed %d of %d bytes (err %v)", len(got), len(c.Response), err)
+			}
+			if !bytes.Contains(req, []byte(" http://"+up+"/differential/"+c.Name+" HTTP/1.1\r\n")) {
+				t.Errorf("Spec().Request %q does not target /differential/%s", req, c.Name)
+			}
+			if c.Request == nil {
+				wantReq := "GET http://" + up + "/differential/" + c.Name + " HTTP/1.1\r\nHost: " + up + "\r\n\r\n"
+				if string(req) != wantReq {
+					t.Errorf("Spec().Request = %q, want %q", req, wantReq)
+				}
 			}
 			if !bytes.Equal(spec.Response, c.Response) || spec.SkipResend != c.SkipResend {
 				t.Errorf("Spec() does not carry the case's Response / SkipResend")
 			}
 		})
+	}
+}
+
+// TestDifferentialHTTP1Corpus_SkipsNameTheirIssue keeps every Skip and
+// SkipResend in the "not yet implemented: <Issue>" form the project
+// requires for known gaps.
+func TestDifferentialHTTP1Corpus_SkipsNameTheirIssue(t *testing.T) {
+	for _, c := range DifferentialHTTP1Corpus() {
+		for field, msg := range map[string]string{"Skip": c.Skip, "SkipResend": c.SkipResend} {
+			if msg != "" && !strings.HasPrefix(msg, "not yet implemented: ") {
+				t.Errorf("case %q: %s %q must start with \"not yet implemented: \"", c.Name, field, msg)
+			}
+		}
 	}
 }
 
@@ -115,6 +139,7 @@ func TestDifferentialHTTP1Corpus_CasesHaveTheirProperty(t *testing.T) {
 				}
 			case strings.HasPrefix(c.Name, "status-"):
 				diffWantStatus(t, strings.TrimPrefix(c.Name, "status-"), code, m)
+			case diffWantFramingProperty(t, c):
 			default:
 				t.Errorf("no property check for case %q; add one", c.Name)
 			}

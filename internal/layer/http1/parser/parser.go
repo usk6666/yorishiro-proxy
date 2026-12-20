@@ -133,10 +133,11 @@ type ParseOptions struct {
 	// response's header section has been read — so a caller whose parse
 	// starts before its request is written still sees the method. A
 	// response to HEAD has no body whatever its Content-Length /
-	// Transfer-Encoding declare (RFC 9112 §6.3 rule 1), so its body is
-	// read as empty and the bytes that follow are left for the next
-	// response. Nil, or an empty result, means unknown and keeps the
-	// header-framed body rules.
+	// Transfer-Encoding declare (RFC 9112 §6.3 rule 1), and neither has a
+	// 2xx response to CONNECT (rule 2), so such a body is read as empty
+	// and the bytes that follow are left unread. Nil, or an empty result,
+	// means unknown and keeps the header-framed body rules (see
+	// ResponseFraming).
 	RequestMethod func() string
 }
 
@@ -341,14 +342,12 @@ func ParseResponseWithOptions(r *bufio.Reader, opts ParseOptions) (*RawResponse,
 	// Detect smuggling anomalies.
 	detectSmugglingAnomalies(resp.Headers, &resp.Anomalies)
 
-	// Determine body reader.
-	if opts.RequestMethod != nil && opts.RequestMethod() == "HEAD" {
-		// RFC 9112 §6.3 rule 1: a response to HEAD ends after its header
-		// section; the framing headers describe the GET body it omits.
-		resp.Body = newIdentityBodyReaderWithCap(io.LimitReader(r, 0), opts.MaxRawCapture)
-	} else {
-		resp.Body = resolveResponseBody(r, resp.Headers, resp.Proto, resp.StatusCode, opts.MaxRawCapture)
+	// Determine body reader (RFC 9112 §6.3).
+	var method string
+	if opts.RequestMethod != nil {
+		method = opts.RequestMethod()
 	}
+	resp.Body = resolveResponseBody(r, ResponseFraming(resp.Headers, resp.Proto, resp.StatusCode, method), opts.MaxRawCapture)
 
 	// Finalize raw bytes capture (see ParseRequestWithOptions).
 	resp.WireHead, resp.RawBytes, resp.Truncated = cw.finalize()
@@ -782,8 +781,10 @@ func resolveRequestBody(r *bufio.Reader, headers RawHeaders, proto string, memor
 	}
 }
 
-// BodyFraming is how a request frames its body on the wire (RFC 9112
-// §6.3), as resolveRequestBody reads it.
+// BodyFraming is how a message frames its body on the wire (RFC 9112
+// §6.3), as resolveRequestBody / resolveResponseBody read it. A framing
+// with none of Chunked, CloseDelimited or a non-negative ContentLength
+// frames an empty body.
 type BodyFraming struct {
 	// Chunked reports a Transfer-Encoding header carrying the chunked
 	// token (any TE header; never on HTTP/1.0).
@@ -792,12 +793,15 @@ type BodyFraming struct {
 	// when the header is absent or does not parse (an invalid
 	// Content-Length frames an empty body).
 	ContentLength int64
+	// CloseDelimited reports a response body that ends when the
+	// connection closes (RFC 9112 §6.3 rule 8). Never set for a request.
+	CloseDelimited bool
 }
 
-// HasBody reports whether the framing can carry body bytes: chunked, or a
-// valid Content-Length greater than zero.
+// HasBody reports whether the framing can carry body bytes: chunked, a
+// valid Content-Length greater than zero, or close-delimited.
 func (f BodyFraming) HasBody() bool {
-	return f.Chunked || f.ContentLength > 0
+	return f.Chunked || f.ContentLength > 0 || f.CloseDelimited
 }
 
 // RequestFraming returns how a request with headers and proto frames its
@@ -825,49 +829,77 @@ func RequestFraming(headers RawHeaders, proto string) BodyFraming {
 	return BodyFraming{ContentLength: n}
 }
 
-// resolveResponseBody creates an appropriate body reader for a response.
-// Chunked encoding is decoded (chunk markers stripped) so the caller receives
-// plain body data ready for forwarding.
+// ResponseFraming returns how a response with headers, proto and status,
+// answering a request with method, frames its body (RFC 9112 §6.3). It is
+// the decision resolveResponseBody makes, exported so the Layer reads the
+// same rule when it decides whether a response can carry a body and
+// whether writing it ends the connection. method is compared exactly (RFC
+// 9110 §9.1); "" means unknown and applies only the header and status
+// rules.
+//
+//   - rule 1: a response to HEAD, and any 1xx / 204 / 304, has no body;
+//   - rule 2: a 2xx response to CONNECT has no body (the connection
+//     becomes a tunnel after the header section);
+//   - chunked Transfer-Encoding (not on HTTP/1.0), then Content-Length (an
+//     invalid one frames an empty body);
+//   - rule 8: otherwise the body is delimited by the connection close.
+//
+// Deviation: §6.3 rule 4 is not implemented. A response whose
+// Transfer-Encoding does not end in chunked (e.g. "gzip") should be
+// close-delimited, and Transfer-Encoding should override Content-Length;
+// here such a response is framed by Content-Length when one is present,
+// and "chunked" is matched at any position in the coding list
+// (hasChunkedTE), not only as the final coding.
+func ResponseFraming(headers RawHeaders, proto string, statusCode int, method string) BodyFraming {
+	none := BodyFraming{ContentLength: -1}
+	switch {
+	case method == "HEAD":
+		return none
+	case method == "CONNECT" && statusCode >= 200 && statusCode < 300:
+		return none
+	case (statusCode >= 100 && statusCode < 200) || statusCode == 204 || statusCode == 304:
+		return none
+	}
+	f := RequestFraming(headers, proto)
+	if f.Chunked || f.ContentLength >= 0 {
+		return f
+	}
+	if headers.Get("Content-Length") != "" {
+		// Present but invalid: an empty body, as for a request.
+		return none
+	}
+	return BodyFraming{ContentLength: -1, CloseDelimited: true}
+}
+
+// ShouldClose reports whether a message with headers and proto ends its
+// connection: a Connection: close token, or HTTP/1.0 without keep-alive.
+func ShouldClose(headers RawHeaders, proto string) bool {
+	return shouldClose(headers, proto)
+}
+
+// resolveResponseBody creates the body reader for a response framed as f.
+// Chunked encoding is decoded (chunk markers stripped) so the caller
+// receives plain body data ready for forwarding.
 //
 // memoryCap mirrors resolveRequestBody.
-func resolveResponseBody(r *bufio.Reader, headers RawHeaders, proto string, statusCode int, memoryCap int64) io.Reader {
-	// 1xx, 204, 304 responses have no body.
-	if (statusCode >= 100 && statusCode < 200) || statusCode == 204 || statusCode == 304 {
+func resolveResponseBody(r *bufio.Reader, f BodyFraming, memoryCap int64) io.Reader {
+	switch {
+	case f.Chunked:
+		return newDechunkedReaderWithCap(r, memoryCap)
+	case f.ContentLength >= 0:
+		return newContentLengthBodyReaderWithCap(r, f.ContentLength, memoryCap)
+	case f.CloseDelimited:
+		// Body ends at EOF (the connection close).
+		return newIdentityBodyReaderWithCap(r, memoryCap)
+	default:
 		return newIdentityBodyReaderWithCap(io.LimitReader(r, 0), memoryCap)
 	}
-
-	// chunked Transfer-Encoding: decode to plain data.
-	// Check ALL TE header values to avoid smuggling via multiple TE headers.
-	if proto != "HTTP/1.0" {
-		for _, te := range headers.Values("Transfer-Encoding") {
-			if hasChunkedTE(te) {
-				return newDechunkedReaderWithCap(r, memoryCap)
-			}
-		}
-	}
-
-	// Content-Length.
-	if cl := headers.Get("Content-Length"); cl != "" {
-		n, err := strconv.ParseInt(strings.TrimSpace(cl), 10, 64)
-		if err != nil || n < 0 {
-			return newIdentityBodyReaderWithCap(io.LimitReader(r, 0), memoryCap)
-		}
-		return newContentLengthBodyReaderWithCap(r, n, memoryCap)
-	}
-
-	// HTTP/1.0 or Connection: close: body ends at EOF.
-	if proto == "HTTP/1.0" || shouldClose(headers, proto) {
-		return newIdentityBodyReaderWithCap(r, memoryCap)
-	}
-
-	// HTTP/1.1 with no Content-Length and no chunked TE: no body.
-	return newIdentityBodyReaderWithCap(io.LimitReader(r, 0), memoryCap)
 }
 
 // identityBodyReader wraps a body io.Reader and tees the bytes it produces
 // into a bodyCaptureSink so the consumer can retrieve the on-wire body bytes
 // after the body has been fully drained. Used for Content-Length and
-// EOF-delimited (HTTP/1.0 / Connection: close) bodies.
+// close-delimited (RFC 9112 §6.3 rule 8) bodies.
 //
 // For identity bodies the dechunked semantic body and the on-wire RawBody are
 // identical, but the tee preserves the property that RawBody is always

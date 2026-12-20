@@ -78,7 +78,7 @@ type fuzzGRPCInput struct {
 	// Inherits resend_grpc fields verbatim. Documented inline rather than
 	// embedded so the JSON schema stays explicit at the boundary.
 
-	FlowID          string           `json:"flow_id,omitempty" jsonschema:"recorded gRPC stream id; when set, omitted Start fields and the encoding hint are inherited from the original RPC"`
+	FlowID          string           `json:"flow_id,omitempty" jsonschema:"recorded gRPC stream id; when set, omitted Start fields, the encoding hint and content_type are inherited from the original RPC"`
 	TargetAddr      string           `json:"target_addr,omitempty" jsonschema:"upstream host:port. Required when flow_id is empty"`
 	Scheme          string           `json:"scheme,omitempty" jsonschema:"http or https; defaults to https. http selects plaintext h2c. With flow_id the recorded (client-declared) :scheme is used, except that a recovered http is dialled over TLS when the proxy observed a TLS upstream for that stream; an explicit http here always forces cleartext"`
 	Service         string           `json:"service,omitempty" jsonschema:"gRPC service name (e.g. pkg.Greeter); required when flow_id is empty"`
@@ -86,6 +86,7 @@ type fuzzGRPCInput struct {
 	Metadata        []headerKV       `json:"metadata,omitempty" jsonschema:"ordered metadata list; preserves wire case, order and duplicates"`
 	Encoding        string           `json:"encoding,omitempty" jsonschema:"grpc-encoding for outgoing messages (identity or gzip)"`
 	AcceptEncoding  []string         `json:"accept_encoding,omitempty" jsonschema:"grpc-accept-encoding list (e.g. [\"gzip\",\"identity\"])"`
+	ContentType     string           `json:"content_type,omitempty" jsonschema:"content-type header sent verbatim on every variant (e.g. application/grpc+json). With flow_id the recorded value is inherited; defaults to application/grpc+proto. Not a fuzz position"`
 	Messages        []resendGRPCData `json:"messages" jsonschema:"request-side LPM list; at least one element required, also with flow_id (recorded messages are not inherited; positions can target messages[N].payload)"`
 	TrailerMetadata []headerKV       `json:"trailer_metadata,omitempty" jsonschema:"optional Send-direction trailer HEADERS; when supplied, the request terminates via a trailer frame instead of END_STREAM on the last DATA"`
 	TimeoutMs       *int             `json:"timeout_ms,omitempty" jsonschema:"per-variant timeout in milliseconds covering dial+handshake+send+receive; default 30000"`
@@ -183,7 +184,7 @@ func (s *Server) registerFuzzGRPC() {
 			"messages[N].payload | messages[N].payload.<FFFF:OOOO:type>) with payloads[]. The JSON-path form " +
 			"mutates one scalar field inside a proto-schemaless-json payload (USK-925). The cartesian product " +
 			"of positions yields the variant sequence (capped at 1000 per call). Each variant runs on an " +
-			"independent stream. stop_on_non_ok aborts on the first non-OK gRPC status. Full reference: call docs(topic=\"fuzz_grpc\").",
+			"independent stream; content_type (inherited with flow_id, default application/grpc+proto) is a base field, not a position. stop_on_non_ok aborts on the first non-OK gRPC status. Full reference: call docs(topic=\"fuzz_grpc\").",
 	}, s.handleFuzzGRPC)
 }
 

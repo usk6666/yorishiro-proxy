@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,15 +29,158 @@ const (
 	AnomalyGRPCLPMTruncated AnomalyType = "GRPCLPMTruncated"
 )
 
-// AnomalyGRPCMissingStatus marks the GRPCEndMessage the native gRPC Layer
-// synthesizes for a response that ended without any grpc-status (USK-1251):
-// a Receive HEADERS frame carrying END_STREAM but no grpc-status, e.g. a
-// load balancer's bare "HEADERS(:status 503, server: lb, END_STREAM)".
-// There is no RPC status anywhere on the wire, so the End is a Status=0
-// placeholder with Raw=nil, and the opposite-side Send fabricates no
-// grpc-status for it. The native twin of the gRPC-Web
+// AnomalyGRPCMissingStatus marks a Receive GRPCEndMessage of the native
+// gRPC Layer for a response that ended without any grpc-status. Two
+// shapes produce it:
+//
+//   - (USK-1251) a Receive HEADERS frame carrying END_STREAM but no
+//     grpc-status, e.g. a load balancer's bare
+//     "HEADERS(:status 503, server: lb, END_STREAM)": the End is a
+//     synthesized placeholder with Raw=nil.
+//   - (USK-1459) a response trailer block without grpc-status: the End
+//     is the trailer block's (Raw = its HPACK bytes).
+//
+// There is no RPC status anywhere on the wire, so Status 0 means "absent",
+// not OK: RecordStep records no grpc_status for it, and the opposite-side
+// Send fabricates no grpc-status. Request (Send) trailers never get it —
+// grpc-status is response-only. The native twin of the gRPC-Web
 // AnomalyMissingGRPCWebTrailer.
 const AnomalyGRPCMissingStatus AnomalyType = "GRPCMissingStatus"
+
+// AnomalyGRPCInvalidStatus marks a GRPCEndMessage whose grpc-status value
+// (the occurrence the Layer parses: the last one) is not a decimal uint32 —
+// empty, a word such as "thirteen", a sign, or an overflow (USK-1459).
+// Surrounding whitespace and leading zeros are accepted, and so is any
+// code outside the registered range. The value names no RPC status, so
+// Status stays 0 — meaning "unknown", not OK — and RecordStep records no
+// grpc_status for it unless the Status was edited. The observed value is
+// kept in the Detail (built by GRPCInvalidStatusAnomaly) and relayed on the
+// wire unchanged. The name is protocol-neutral; the native gRPC Layer and
+// the gRPC-Web Layer (trailer frame or trailers-only headers, USK-1460)
+// produce it.
+const AnomalyGRPCInvalidStatus AnomalyType = "GRPCInvalidStatus"
+
+// GRPCInvalidStatusAnomaly returns the AnomalyGRPCInvalidStatus for the
+// observed grpc-status value. Detail is `grpc-status="<value>"` with the
+// value quoted by strconv.Quote (it is attacker-controlled). A Detail that
+// would exceed grpcDuplicateDetailMax drops the value whole and ends with
+// " ...(truncated)"; the full value stays on the wire bytes (Envelope.Raw).
+func GRPCInvalidStatusAnomaly(value string) Anomaly {
+	const prefix = "grpc-status="
+	detail := prefix + strconv.Quote(value)
+	if len(detail) > grpcDuplicateDetailMax {
+		detail = prefix + grpcDuplicateDetailTruncated
+	}
+	return Anomaly{Type: AnomalyGRPCInvalidStatus, Detail: detail}
+}
+
+// AnomalyGRPCDuplicateControlHeader marks a GRPCStartMessage whose header
+// block carried one of the control headers the gRPC / gRPC-Web Layers
+// parse into Start fields (content-type, grpc-encoding,
+// grpc-accept-encoding, grpc-timeout) more than once. Both Layers pick
+// the same occurrence (content-type: first; the grpc-* headers: last) and
+// forward every entry verbatim; the anomaly keeps the values the parsed
+// fields do not show. Detail is built by GRPCDuplicateControlHeaders.
+const AnomalyGRPCDuplicateControlHeader AnomalyType = "GRPCDuplicateControlHeader"
+
+// GRPCDuplicateControlHeaders reports whether headers carry any gRPC
+// control header (content-type, grpc-encoding, grpc-accept-encoding,
+// grpc-timeout; names compared case-insensitively) more than once, and if
+// so returns the single AnomalyGRPCDuplicateControlHeader to attach to the
+// Start. Duplicates are flagged even when their values are equal. Other
+// headers, including duplicated ordinary metadata, are ignored.
+//
+// Detail lists each duplicated header by lowercased name in first-seen
+// wire order, with every observed value quoted by strconv.Quote (values
+// are attacker-controlled), separated by "; ":
+//
+//	grpc-timeout=["5S","7S"]; grpc-encoding=["identity","gzip"]
+//
+// The Detail is capped at grpcDuplicateDetailMax bytes: entries that would
+// cross the cap are dropped whole (a value is never cut mid-quote) and the
+// Detail ends with " ...(truncated)".
+//
+// Both the gRPC and gRPC-Web Layers call it on the same header list, so
+// the same wire yields a byte-identical Detail on either path.
+func GRPCDuplicateControlHeaders(headers []KeyValue) (Anomaly, bool) {
+	var (
+		order  []string
+		values map[string][]string
+	)
+	for _, kv := range headers {
+		name := strings.ToLower(kv.Name)
+		switch name {
+		case "content-type", "grpc-encoding", "grpc-accept-encoding", "grpc-timeout":
+		default:
+			continue
+		}
+		if values == nil {
+			values = make(map[string][]string, 4)
+		}
+		if _, seen := values[name]; !seen {
+			order = append(order, name)
+		}
+		values[name] = append(values[name], kv.Value)
+	}
+	var b strings.Builder
+	for _, name := range order {
+		vs := values[name]
+		if len(vs) < 2 {
+			continue
+		}
+		if !appendDuplicateDetailEntry(&b, name, vs) {
+			b.WriteString(grpcDuplicateDetailTruncated)
+			break
+		}
+	}
+	if b.Len() == 0 {
+		return Anomaly{}, false
+	}
+	return Anomaly{Type: AnomalyGRPCDuplicateControlHeader, Detail: b.String()}, true
+}
+
+// appendDuplicateDetailEntry writes one `name=["v1","v2",...]` entry (with
+// its "; " separator) to b. A piece that would push b past
+// grpcDuplicateDetailMax is dropped whole and the function reports false,
+// so the caller stops and marks the Detail truncated.
+func appendDuplicateDetailEntry(b *strings.Builder, name string, vs []string) bool {
+	put := func(s string) bool {
+		if b.Len()+len(s) > grpcDuplicateDetailMax {
+			return false
+		}
+		b.WriteString(s)
+		return true
+	}
+	sep := ""
+	if b.Len() > 0 {
+		sep = "; "
+	}
+	if !put(sep + name + "=[") {
+		return false
+	}
+	for i, v := range vs {
+		q := strconv.Quote(v)
+		if i > 0 {
+			q = "," + q
+		}
+		if !put(q) {
+			return false
+		}
+	}
+	return put("]")
+}
+
+// grpcDuplicateDetailMax bounds the AnomalyGRPCDuplicateControlHeader
+// Detail (before the truncation marker). The values are attacker-supplied
+// and strconv.Quote can quadruple non-printable bytes, so an h2 header list
+// at the hpack cap could otherwise yield a multi-megabyte Detail on one
+// Start. The full values stay on the wire bytes (Envelope.Raw).
+const grpcDuplicateDetailMax = 4096
+
+// grpcDuplicateDetailTruncated is appended to a Detail cut at
+// grpcDuplicateDetailMax, so the recording is visibly — not silently —
+// incomplete.
+const grpcDuplicateDetailTruncated = " ...(truncated)"
 
 // GRPCStartMessage carries the gRPC metadata (HEADERS frame) that opens
 // one direction of a gRPC RPC. See RFC-001 section 3.2.3.
@@ -149,24 +293,31 @@ type GRPCStartMessage struct {
 	// USK-1251).
 	Metadata []KeyValue
 
-	// Timeout is the parsed grpc-timeout value. Zero when unset.
+	// Timeout is the parsed grpc-timeout value. Zero when unset. When the
+	// header was duplicated, both Layers parse the LAST occurrence and
+	// flag the duplicate with AnomalyGRPCDuplicateControlHeader (USK-1463).
 	Timeout time.Duration
 
 	// ContentType is the application/grpc[+proto|+json|...] content-type.
+	// When duplicated, both Layers keep the FIRST occurrence — the value
+	// the connector dispatch routed on (USK-1463).
 	ContentType string
 
 	// Encoding is the parsed grpc-encoding value (identity, gzip, deflate,
-	// ...).
+	// ...). When duplicated, the LAST occurrence, which also selects the
+	// decompression codec (USK-1463).
 	Encoding string
 
-	// AcceptEncoding is the parsed grpc-accept-encoding list.
+	// AcceptEncoding is the parsed grpc-accept-encoding list, from the
+	// LAST occurrence when duplicated (not merged across entries; the
+	// anomaly Detail keeps every value — USK-1463).
 	AcceptEncoding []string
 
 	// RawTimeout is the grpc-timeout header value exactly as observed on
 	// the wire (e.g. "1000m", or an unparseable "soon" for which Timeout
 	// stays zero). It is a read-only L7 overlay filled by the gRPC and
-	// gRPC-Web Layers from the same occurrence they parse into Timeout, so
-	// the two always agree; empty when the header was absent (or for
+	// gRPC-Web Layers from the same occurrence they parse into Timeout (the
+	// last one, USK-1463), so the two always agree; empty when the header was absent (or for
 	// synthetic producers). RecordStep records it as the grpc_timeout
 	// Flow metadata key. A plugin that changes Timeout clears it, and the
 	// recording then renders Timeout instead. USK-1452.
@@ -174,7 +325,8 @@ type GRPCStartMessage struct {
 
 	// RawAcceptEncoding is the grpc-accept-encoding header value exactly
 	// as observed on the wire (e.g. "gzip, identity"), the source of
-	// AcceptEncoding. Same overlay rules as RawTimeout; recorded as the
+	// AcceptEncoding (the last occurrence, never a joined value). Same
+	// overlay rules as RawTimeout; recorded as the
 	// grpc_accept_encoding Flow metadata key. USK-1452.
 	RawAcceptEncoding string
 
@@ -192,6 +344,9 @@ type GRPCStartMessage struct {
 	// Wire-format failures (malformed base64, malformed LPM framing,
 	// malformed trailer text) populate this slice so an analyst sees the
 	// bad bytes (preserved on Envelope.Raw) alongside a structured tag.
+	// Both the gRPC and gRPC-Web Layers also add at most one
+	// AnomalyGRPCDuplicateControlHeader for a duplicated control header
+	// (USK-1463).
 	// Stream-terminating problems (oversize LPM cap, gzip-bomb cap)
 	// surface as *layer.StreamError instead and never reach this slice.
 	Anomalies []Anomaly
@@ -226,34 +381,85 @@ func (m *GRPCStartMessage) CloneMessage() Message {
 	}
 }
 
+// grpcTimeoutMaxValue is the largest TimeoutValue the gRPC over HTTP/2
+// spec allows: at most 8 ASCII digits.
+const grpcTimeoutMaxValue = 99999999
+
+// grpcTimeoutUnit is one grpc-timeout TimeoutUnit.
+type grpcTimeoutUnit struct {
+	d    time.Duration
+	name string
+}
+
+// grpcTimeoutUnitsFineToCoarse lists the units the formatters coarsen
+// into, finest first. Nanoseconds is absent: every unit coarser than it is
+// tried only after the exact rendering did not fit.
+var grpcTimeoutUnitsFineToCoarse = []grpcTimeoutUnit{
+	{time.Microsecond, "u"},
+	{time.Millisecond, "m"},
+	{time.Second, "S"},
+	{time.Minute, "M"},
+	{time.Hour, "H"},
+}
+
+// formatGRPCTimeoutCeil renders d (> 0) in the finest of units whose
+// rounded-up value fits in 8 digits. Rounding up never shortens the
+// deadline. time.Duration tops out near 2,562,048 hours, so the hour unit
+// always fits.
+func formatGRPCTimeoutCeil(d time.Duration, units []grpcTimeoutUnit) string {
+	for _, u := range units {
+		v := int64(d / u.d)
+		if d%u.d != 0 {
+			v++
+		}
+		if v <= grpcTimeoutMaxValue {
+			return strconv.FormatInt(v, 10) + u.name
+		}
+	}
+	// Unreachable for the unit lists above: d/time.Hour < 2,562,048.
+	return strconv.FormatInt(int64(d/time.Hour)+1, 10) + "H"
+}
+
 // FormatGRPCTimeoutLargestUnit renders d as a grpc-timeout value in the
 // largest unit that divides it exactly ("1S", "1500m", "250u", ...), the
 // form the native gRPC Layer sends for an edited or synthetic Timeout.
-// Returns "" for d <= 0. USK-1452.
+// A value longer than 8 digits is coarsened (rounded up) to stay within
+// the spec's 8 digits, in the finest unit whose rounded-up value fits ("123456789n" becomes "123457u"). Returns "" for
+// d <= 0. USK-1452, USK-1464.
 func FormatGRPCTimeoutLargestUnit(d time.Duration) string {
 	if d <= 0 {
 		return ""
 	}
+	var v int64
+	var unit string
 	switch {
 	case d%time.Hour == 0:
-		return strconv.FormatInt(int64(d/time.Hour), 10) + "H"
+		v, unit = int64(d/time.Hour), "H"
 	case d%time.Minute == 0:
-		return strconv.FormatInt(int64(d/time.Minute), 10) + "M"
+		v, unit = int64(d/time.Minute), "M"
 	case d%time.Second == 0:
-		return strconv.FormatInt(int64(d/time.Second), 10) + "S"
+		v, unit = int64(d/time.Second), "S"
 	case d%time.Millisecond == 0:
-		return strconv.FormatInt(int64(d/time.Millisecond), 10) + "m"
+		v, unit = int64(d/time.Millisecond), "m"
 	case d%time.Microsecond == 0:
-		return strconv.FormatInt(int64(d/time.Microsecond), 10) + "u"
+		v, unit = int64(d/time.Microsecond), "u"
 	default:
-		return strconv.FormatInt(int64(d), 10) + "n"
+		v, unit = int64(d), "n"
 	}
+	if v <= grpcTimeoutMaxValue {
+		return strconv.FormatInt(v, 10) + unit
+	}
+	return formatGRPCTimeoutCeil(d, grpcTimeoutUnitsFineToCoarse)
 }
 
 // FormatGRPCTimeoutMillis renders d as a grpc-timeout value in whole
 // milliseconds ("1000m"; sub-millisecond rounds up to "1m"), the form the
-// gRPC-Web Layer sends for an edited or synthetic Timeout. Returns "" for
-// d <= 0. USK-1452.
+// gRPC-Web Layer sends for an edited or synthetic Timeout. A sub-ms
+// remainder above 1ms is truncated. A millisecond count longer than 8
+// digits is coarsened (rounded up) to stay within the spec's 8 digits, in
+// the finest of seconds, minutes, hours whose rounded-up value fits ("100000000m" becomes "100000S"). Note the
+// asymmetry: the millisecond form truncates, the coarser forms round up.
+// Returns "" for d <= 0. USK-1452, USK-1464.
 func FormatGRPCTimeoutMillis(d time.Duration) string {
 	if d <= 0 {
 		return ""
@@ -262,7 +468,10 @@ func FormatGRPCTimeoutMillis(d time.Duration) string {
 	if ms <= 0 {
 		ms = 1
 	}
-	return strconv.FormatInt(ms, 10) + "m"
+	if ms <= grpcTimeoutMaxValue {
+		return strconv.FormatInt(ms, 10) + "m"
+	}
+	return formatGRPCTimeoutCeil(d, grpcTimeoutUnitsFineToCoarse[2:])
 }
 
 // GRPCDataMessage carries one length-prefixed gRPC message (LPM),
@@ -340,10 +549,10 @@ type GRPCEndMessage struct {
 
 	// StatusDetails carries the raw protobuf bytes of the
 	// grpc-status-details-bin trailer, if present. Decoding is schema-
-	// dependent; left as bytes. The native gRPC Layer decodes the header
-	// from standard or URL-alphabet base64, padded or not; a value none
-	// of those decodes leaves StatusDetails nil, and the observed value is
-	// still relayed on the wire (USK-1447).
+	// dependent; left as bytes. The native gRPC and gRPC-Web Layers decode
+	// the header from standard or URL-alphabet base64, padded or not; a
+	// value none of those decodes leaves StatusDetails nil, and the
+	// observed value is still relayed on the wire (USK-1447, USK-1460).
 	StatusDetails []byte
 
 	// Trailers holds the remaining trailer metadata after removing
@@ -357,9 +566,15 @@ type GRPCEndMessage struct {
 	// that parsed but lacked a terminating trailer LPM, and (2) a real
 	// End attached to a Send-direction request body whose presence of a
 	// trailer LPM is itself anomalous. The native gRPC Layer stamps
-	// AnomalyGRPCMissingStatus on the placeholder End it synthesizes for a
-	// response HEADERS frame that carried END_STREAM without grpc-status
-	// (USK-1251). Variant-recording comparisons
+	// AnomalyGRPCMissingStatus on a response End without any grpc-status —
+	// the placeholder End it synthesizes for a response HEADERS frame that
+	// carried END_STREAM without grpc-status (USK-1251), or the End of a
+	// response trailer block without one (USK-1459) — and
+	// AnomalyGRPCInvalidStatus on an End whose grpc-status is not a
+	// decimal uint32 (USK-1459); the gRPC-Web Layer stamps the latter too,
+	// for a trailer frame or trailers-only headers (USK-1460). With either,
+	// Status 0 means "no valid
+	// status on the wire", not OK. Variant-recording comparisons
 	// must NOT inspect this field — parser-derived state is wire-derived,
 	// not user-mutated.
 	Anomalies []Anomaly

@@ -17,9 +17,10 @@ import (
 //	(ii)  the client receives the same response bytes via the proxy as
 //	      directly, both equal to Spec.Response;
 //	(iii) the recorded flow reconstructs the wire: query(flow) raw_request
-//	      is the bytes the client wrote, raw_response the bytes the
-//	      upstream sent, with no variant and exactly one send and one
-//	      receive message;
+//	      is the bytes the client wrote, raw_response the final response
+//	      the upstream sent, with no variant, exactly one send message
+//	      and one receive message per response (each 1xx interim
+//	      response, then the final one, in Sequence order);
 //	(iv)  resend_http of the recorded flow reproduces the direct upstream
 //	      hit byte-for-byte.
 //
@@ -36,10 +37,13 @@ type DifferentialHTTP1Spec struct {
 	Request func(upstreamAddr string) []byte
 
 	// Response is written verbatim by the capture upstream for every
-	// request it reads. It must be framed by one Content-Length, by
-	// Transfer-Encoding: chunked alone, or be a bodyless 204 / 304
-	// (validateDifferentialResponse). DifferentialHTTP1Corpus provides a
-	// diverse set.
+	// request it reads. Zero or more 1xx interim responses (not 101) may
+	// precede the final response, which must be framed by Content-Length
+	// (identical duplicates allowed), by Transfer-Encoding: chunked alone
+	// (a Content-Length beside it is ignored), by closing the connection
+	// (the upstream then closes after writing it), or be bodyless: a
+	// 204 / 304 or the response to HEAD (validateDifferentialResponse).
+	// DifferentialHTTP1Corpus provides a diverse set.
 	Response []byte
 
 	// SkipResend, when non-empty, skips invariant (iv) with this message.

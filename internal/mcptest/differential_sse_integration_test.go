@@ -34,11 +34,8 @@ type diffSSECase struct {
 	skip string
 }
 
-// diffSSECorpus is the event-stream corpus. Deliberately left out, as
-// known recording gaps not yet filed against this oracle: "\r\r\n" at the
-// very end of the stream (the lone "\n" is not recorded), a leading UTF-8
-// BOM, "retry: +5", and an id containing NUL. A lone stray blank line
-// between events is also left out: the boundary reader folds it into the
+// diffSSECorpus is the event-stream corpus. A lone stray blank line
+// between events is left out: the boundary reader folds it into the
 // next event's raw bytes, which the chunked check (event blocks only)
 // would count against that event; stray blank lines come in pairs here.
 func diffSSECorpus() []diffSSECase {
@@ -88,6 +85,16 @@ func diffSSECorpus() []diffSSECase {
 			body: "data: a\r\r\ndata: b\n\n",
 		},
 		{
+			// The CRLF blank line ends the stream: its "\n" must be
+			// recorded with the event, not dropped after a "\r\r" cut.
+			name: "CR CR LF at end of stream", maxWrite: 4, chunkSizes: []int{8, 1},
+			body: "data: a\r\r\n",
+		},
+		{
+			name: "CR CR LF at end of stream every byte its own write", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+			body: "data: a\r\r\n",
+		},
+		{
 			name: "UTF-8 data", maxWrite: 7, chunkSizes: []int{8},
 			body: "data: 日本語 ✓\nid: ü\n\n",
 		},
@@ -116,11 +123,59 @@ func diffSSECorpus() []diffSSECase {
 		},
 		{
 			name: "LF CR blank line", body: "data: a\n\rdata: b\n\n",
-			skip: "not yet implemented: USK-1442",
 		},
 		{
 			name: "CRLF CR blank line", body: "data: a\r\n\rdata: b\n\n",
-			skip: "not yet implemented: USK-1442",
+		},
+		{
+			name: "LF CR blank line every byte its own write", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+			body: "data: a\n\rdata: b\n\n",
+		},
+		{
+			// Chunks cut between "\n" and the CR blank line, then
+			// between the CR and the next line.
+			name: "LF CR blank line split around the CR", maxWrite: 8, chunkSizes: []int{8, 1},
+			body: "data: a\n\rdata: b\n\n",
+		},
+		{
+			name: "CRLF CR blank line every byte its own write", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+			body: "data: a\r\n\rdata: b\n\n",
+		},
+		{
+			// Chunks cut inside the CRLF, between the CRLF and the CR
+			// blank line, then between the CR and the next line.
+			name: "CRLF CR blank line split around the CR", maxWrite: 9, chunkSizes: []int{8, 1, 1},
+			body: "data: a\r\n\rdata: b\n\n",
+		},
+		{
+			// WHATWG ignores a retry value that is not ASCII digits, per
+			// field (an earlier valid value survives).
+			name: "retry not all ASCII digits", maxWrite: 7, chunkSizes: []int{11, 3},
+			body: "retry: +5\ndata: plus\n\nretry:+7\ndata: nospace\n\nretry: 5\nretry: -1\ndata: earlier kept\n\nretry: 1e3\ndata: e\n\nretry: 0x10\ndata: hex\n\n",
+		},
+		{
+			// WHATWG ignores an id value containing U+0000; the block is
+			// still recorded (an ignored id is still a directive).
+			name: "id containing NUL", maxWrite: 5, chunkSizes: []int{9, 2},
+			body: "id: a\x00b\ndata: x\n\nid: 1\nid: z\x00\ndata: y\n\nid: \x00\n\ndata: tail\n\n",
+		},
+		{
+			// WHATWG skips one UTF-8 BOM at the start of the stream; the
+			// recorded raw bytes keep it (USK-1457).
+			name: "leading BOM", maxWrite: 4, chunkSizes: []int{5, 4},
+			body: "\xef\xbb\xbfdata: a\n\ndata: b\nid: 2\n\n",
+		},
+		{
+			name: "leading BOM split inside the BOM", maxWrite: 1, chunkSizes: []int{1, 1, 1, 1, 1, 1, 1, 1},
+			body: "\xef\xbb\xbfdata: a\nid: 1\n\ndata: b\n\n",
+		},
+		{
+			name: "BOM at a later event is not skipped", maxWrite: 5, chunkSizes: []int{9, 2},
+			body: "data: a\n\n\xef\xbb\xbfdata: b\nid: 2\n\n",
+		},
+		{
+			name: "double BOM at the start skips one", maxWrite: 2, chunkSizes: []int{2, 2},
+			body: "\xef\xbb\xbf\xef\xbb\xbfdata: a\nid: 1\n\ndata: b\n\n",
 		},
 	}
 }

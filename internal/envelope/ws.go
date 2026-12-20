@@ -51,8 +51,11 @@ type WSMessage struct {
 	// CloseReason carries the optional UTF-8 reason for Close frames.
 	CloseReason string
 
-	// Compressed indicates the frame was sent with the per-message-deflate
-	// extension RSV1 bit (RFC 7692).
+	// Compressed indicates the frame belongs to a message sent with the
+	// per-message-deflate extension RSV1 bit (RFC 7692). On a non-final
+	// fragment of such a message Payload is the fragment's compressed
+	// bytes; on its FIN frame (or a single-frame message) Payload is the
+	// whole decompressed message.
 	Compressed bool
 
 	// Anomalies records Layer-detected deviations for this frame, e.g.

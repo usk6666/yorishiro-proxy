@@ -448,6 +448,20 @@ func TestRelay_PluginEditOfControlFieldRewrittenInPlace(t *testing.T) {
 			},
 		},
 		{
+			// 123456789ns has no exact unit wider than n, and "123456789n"
+			// is 9 digits — over the spec's 8. It is coarsened, rounded
+			// up, to microseconds.
+			name:   "timeout_edited_beyond_8_digits",
+			plugin: "    msg[\"timeout\"] = 123456789",
+			want: []envelope.KeyValue{
+				{Name: "user-agent", Value: "grpc-go/1.70"},
+				{Name: "content-type", Value: "application/grpc"},
+				{Name: "grpc-accept-encoding", Value: "identity, gzip"},
+				{Name: "grpc-timeout", Value: "123457u"},
+				{Name: "x-md", Value: "v"},
+			},
+		},
+		{
 			name:   "content_type_edited",
 			plugin: "    msg[\"content_type\"] = \"application/grpc+json\"",
 			want: []envelope.KeyValue{

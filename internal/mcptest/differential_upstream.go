@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,7 +67,8 @@ func (u *differentialUpstream) acceptLoop() {
 
 // serve reads Content-Length framed requests and writes the response
 // verbatim after each, until a read error (EOF, deadline, or close on
-// cleanup).
+// cleanup), or until differentialUpstreamCloses says the exchange ends
+// the connection.
 func (u *differentialUpstream) serve(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
@@ -86,7 +88,37 @@ func (u *differentialUpstream) serve(c net.Conn) {
 		if _, err := c.Write(u.response); err != nil {
 			return
 		}
+		if differentialUpstreamCloses(req, u.response) {
+			return
+		}
 	}
+}
+
+// differentialUpstreamCloses reports whether the upstream closes the
+// connection after answering req with resp: when the final response is
+// close-delimited for req's method (no Transfer-Encoding or
+// Content-Length, not 1xx / 204 / 304, not to HEAD; RFC 9112 §6.3 item 8),
+// and after a request carrying both Transfer-Encoding and Content-Length
+// (RFC 9112 §6.3 item 3 lets a server answer and then close it).
+func differentialUpstreamCloses(req, resp []byte) bool {
+	rq, err := splitHTTP1Message(req)
+	if err == nil && len(rq.header("Transfer-Encoding")) > 0 && len(rq.header("Content-Length")) > 0 {
+		return true
+	}
+	_, final, err := splitHTTP1Interims(resp)
+	if err != nil {
+		return false
+	}
+	rs, err := splitHTTP1Message(final)
+	if err != nil {
+		return false
+	}
+	status := strings.SplitN(rs.StartLine, " ", 3)
+	if len(status) < 2 || status[1] == "204" || status[1] == "304" || strings.HasPrefix(status[1], "1") ||
+		differentialRequestMethod(req) == "HEAD" {
+		return false
+	}
+	return len(rs.header("Transfer-Encoding")) == 0 && len(rs.header("Content-Length")) == 0
 }
 
 // waitHit returns the n-th (1-based) request the upstream read.
@@ -140,16 +172,17 @@ func differentialRoundTrip(addr string, req []byte) ([]byte, error) {
 	if _, err := conn.Write(req); err != nil {
 		return nil, fmt.Errorf("write request to %s: %w", addr, err)
 	}
-	resp, err := readHTTP1Response(bufio.NewReader(conn))
+	resp, err := readHTTP1Response(bufio.NewReader(conn), differentialRequestMethod(req))
 	if err != nil {
 		return resp, fmt.Errorf("read response from %s: %w", addr, err)
 	}
 	return resp, nil
 }
 
-// readHTTP1Message reads one Content-Length framed request (head up to the
-// blank line, then exactly Content-Length body bytes) and returns its exact
-// wire bytes.
+// readHTTP1Message reads one request and returns its exact wire bytes. The
+// body follows RFC 9112 §6.3: Transfer-Encoding (chunked) wins over any
+// Content-Length, else the Content-Length (one, or several with the
+// identical value), else no body.
 func readHTTP1Message(br *bufio.Reader) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := readHTTP1Head(br, &buf); err != nil {
@@ -157,6 +190,10 @@ func readHTTP1Message(br *bufio.Reader) ([]byte, error) {
 	}
 	m, err := splitHTTP1Message(buf.Bytes())
 	if err != nil {
+		return buf.Bytes(), err
+	}
+	if len(m.header("Transfer-Encoding")) > 0 {
+		err := readChunkedBody(br, &buf)
 		return buf.Bytes(), err
 	}
 	n, err := m.declaredLength()

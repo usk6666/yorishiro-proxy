@@ -106,15 +106,35 @@ func TestParseDifferentialSSE_ReferenceModel(t *testing.T) {
 			blocks: []string{"id: 7\n\n", "event: ping\n\n", "retry: x\n\n", ": keepalive\n\n", "foo: bar\n\n", "\n", "\n", "data: z\n\n"},
 		},
 		{
-			name:   "id containing NUL is ignored",
-			stream: "id: a\x00b\ndata: x\n\n",
-			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "")},
+			name:   "id containing NUL is ignored, an earlier valid id survives",
+			stream: "id: a\x00b\ndata: x\n\nid: 1\nid: z\x00\ndata: y\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "x", "", ""), diffSSEEv("", "y", "1", "")},
 		},
 		{
-			name:   "leading BOM is skipped",
+			// The ignored id still counts as a directive: the proxy
+			// records the block, with an empty id.
+			name:   "NUL-only id block emits an empty event",
+			stream: "id: \x00\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "", "", "")},
+		},
+		{
+			name:   "invalid retry is ignored per field, the last valid one is kept",
+			stream: "retry: 5\nretry: -1\ndata: x\n\nretry: x\nretry: 9\ndata: y\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "5"), diffSSEEv("", "y", "", "9")},
+		},
+		{
+			// The BOM is skipped for fields only: the first block's raw
+			// bytes start at stream offset 0, BOM included (USK-1457).
+			name:   "leading BOM is skipped for fields, kept in the first block",
 			stream: "\xef\xbb\xbfdata: x\n\n",
 			want:   []differentialSSEEvent{diffSSEEv("", "x", "", "")},
-			blocks: []string{"data: x\n\n"},
+			blocks: []string{"\xef\xbb\xbfdata: x\n\n"},
+		},
+		{
+			name:   "BOM at a later block is not skipped, double BOM skips one",
+			stream: "\xef\xbb\xbf\xef\xbb\xbfdata: x\nid: 1\n\n\xef\xbb\xbfdata: y\nid: 2\n\n",
+			want:   []differentialSSEEvent{diffSSEEv("", "", "1", ""), diffSSEEv("", "", "2", "")},
+			blocks: []string{"\xef\xbb\xbf\xef\xbb\xbfdata: x\nid: 1\n\n", "\xef\xbb\xbfdata: y\nid: 2\n\n"},
 		},
 		{
 			name:   "incomplete trailing block is rest, not an event",

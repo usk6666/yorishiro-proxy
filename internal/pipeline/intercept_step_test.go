@@ -188,32 +188,48 @@ func TestInterceptStep_ModifyAndForward(t *testing.T) {
 // HTTP/1.x Layer needs that state to patch the modification onto the held
 // wire bytes (re-frame a changed body, keep the held body on a header-only
 // change); without it the request is serialized synthetically under the
-// held framing headers (USK-1258). The step restores the held envelope's
-// Opaque when the forwarded message is still an HTTPMessage, and leaves a
-// message-type change (raw override on an HTTP hold) alone.
+// held framing headers (USK-1258). The gRPC / gRPC-Web Layers need it to
+// Send a Start with the observed control-header layout instead of
+// re-synthesizing it (USK-1461). The step restores the held envelope's
+// Opaque when the forwarded message keeps the held message type, and
+// leaves a message-type change (raw override on an HTTP hold) alone.
 func TestInterceptStep_ModifyAndForward_KeepsLayerOpaque(t *testing.T) {
 	type layerState struct{ id int }
 
+	httpHeld := func() envelope.Message {
+		return &envelope.HTTPMessage{Method: "POST", Path: "/", Body: []byte("orig")}
+	}
+	grpcHeld := func() envelope.Message {
+		return &envelope.GRPCStartMessage{Service: "Greeter", Method: "SayHello"}
+	}
 	tests := []struct {
 		name       string
+		protocol   envelope.Protocol
+		held       func() envelope.Message
 		modified   envelope.Message
 		wantOpaque bool
 	}{
-		{"http_message", &envelope.HTTPMessage{Method: "POST", Path: "/", Body: []byte("changed")}, true},
-		{"raw_override", &envelope.RawMessage{Bytes: []byte("RAW")}, false},
+		{"http_message", envelope.ProtocolHTTP, httpHeld, &envelope.HTTPMessage{Method: "POST", Path: "/", Body: []byte("changed")}, true},
+		{"raw_override", envelope.ProtocolHTTP, httpHeld, &envelope.RawMessage{Bytes: []byte("RAW")}, false},
+		{"grpc_start", envelope.ProtocolGRPC, grpcHeld, &envelope.GRPCStartMessage{Service: "Greeter", Method: "SayHello", Metadata: []envelope.KeyValue{{Name: "x-edited", Value: "1"}}}, true},
+		{"grpcweb_start", envelope.ProtocolGRPCWeb, grpcHeld, &envelope.GRPCStartMessage{Service: "Greeter", Method: "SayHello", Encoding: "gzip"}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := newTestInterceptEngine(newCatchAllRequestRule())
 			queue := common.NewHoldQueue()
-			step := NewInterceptStep(engine, nil, nil, nil, queue, nil, nil)
+			var step *InterceptStep
+			if _, ok := tc.modified.(*envelope.GRPCStartMessage); ok {
+				step = NewInterceptStep(nil, nil, newTestGRPCInterceptEngine(newCatchAllGRPCRule()), nil, queue, nil, nil)
+			} else {
+				step = NewInterceptStep(newTestInterceptEngine(newCatchAllRequestRule()), nil, nil, nil, queue, nil, nil)
+			}
 
 			opaque := &layerState{id: 1}
 			env := &envelope.Envelope{
 				Direction: envelope.Send,
-				Protocol:  envelope.ProtocolHTTP,
+				Protocol:  tc.protocol,
 				Opaque:    opaque,
-				Message:   &envelope.HTTPMessage{Method: "POST", Path: "/", Body: []byte("orig")},
+				Message:   tc.held(),
 			}
 
 			go func() {
