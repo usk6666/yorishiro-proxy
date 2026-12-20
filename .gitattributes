@@ -2,5 +2,6 @@
 # tag; a CRLF checkout would append a stray \r and fail the shape check.
 .golangci-lint-version text eol=lf
 
-# Same reason: tools/lint-workflows/install.sh validates this pin file's shape.
+# Same reason: tools/lint-workflows/install.sh validates this pin file's shape
+# (it also pins gitleaks for `make secrets-scan` and the pre-commit hook).
 .workflow-lint-tools text eol=lf
