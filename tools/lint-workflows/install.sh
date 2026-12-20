@@ -1,7 +1,8 @@
 #!/bin/sh
-# install.sh <tool> -- download (or re-verify) one workflow-lint tool at the
+# install.sh <tool> -- download (or re-verify) one pinned build-time tool at the
 # version pinned in .workflow-lint-tools and print the path of its binary on
-# stdout. Used only by `make lint-workflows`, from the repository root.
+# stdout. Used by `make lint-workflows`, `make secrets-scan` and the gitleaks
+# pre-commit hook (tools/gitleaks/pre-commit), always from a worktree root.
 #
 # Integrity. The pin file carries, per tool, either
 #   checksums=<sha256>       the sha256 of the release's *_checksums.txt; the
@@ -17,6 +18,9 @@
 #
 # Layout: bin/tools/<tool>-<version>/ (gitignored via bin/, removed by
 # `make clean`). The version is in the path, so a bump downloads afresh.
+# TOOLS_DIR overrides bin/tools: the pre-commit hook points it at a directory
+# inside the shared git dir so that every worktree reuses one download instead
+# of fetching gitleaks into each new worktree's bin/.
 #
 # No `curl | sh`, no third-party installer, no GitHub Action: CI runs exactly
 # this script through `make`, so local and CI binaries are identical.
@@ -24,7 +28,7 @@ set -eu
 set -f # no globbing: pin-file fields are split on purpose, never expanded
 
 PIN_FILE=.workflow-lint-tools
-TOOLS="pinact ghalint actionlint shellcheck yq"
+TOOLS="pinact ghalint actionlint shellcheck yq gitleaks"
 GH=https://github.com
 
 die() {
@@ -130,9 +134,16 @@ yq)
 	member=
 	repo=mikefarah/yq
 	;;
+gitleaks)
+	case "$arch" in amd64) garch=x64 ;; arm64) garch=arm64 ;; esac
+	asset="gitleaks_${v}_${os}_${garch}.tar.gz"
+	sumfile="gitleaks_${v}_checksums.txt"
+	member=gitleaks
+	repo=gitleaks/gitleaks
+	;;
 esac
 base="$GH/$repo/releases/download/$version"
-dir="bin/tools/$tool-$version"
+dir="${TOOLS_DIR:-bin/tools}/$tool-$version"
 mkdir -p "$dir"
 
 # fetch_verified <file> <expected sha256>: reuse the cached file if it matches,

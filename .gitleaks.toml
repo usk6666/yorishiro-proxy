@@ -1,0 +1,33 @@
+# gitleaks configuration: gitleaks' built-in rule set plus narrow allowlists.
+#
+# Used by `make secrets-scan` (CI: ci.yml's `secrets-scan` job, which scans the
+# commits a PR adds) and by the pre-commit hook (`make install-hooks`, which
+# scans the staged diff). Both scan only ADDED lines, so findings that already
+# sit in the tree or in history do not block anything; a full-history scan on
+# 2026-12-20 found only false positives (WebSocket handshake keys, the npm
+# registry's anonymous token, and test-fixture constants).
+#
+# Keep allowlists narrow. Never allowlist a whole path such as *_test.go: a
+# real token pasted into a test fixture is exactly what this is here to catch.
+# For a one-off false positive, put `gitleaks:allow` in a comment on that line.
+
+title = "yorishiro-proxy"
+
+[extend]
+useDefault = true
+
+# Sec-WebSocket-Key is a random base64 nonce (RFC 6455 §4.1), not a credential,
+# but generic-api-key matches it. The proxy's tests and fixtures are full of
+# handshakes, so this is the single largest source of false positives.
+[[allowlists]]
+description = "WebSocket handshake nonce (Sec-WebSocket-Key)"
+regexTarget = "line"
+regexes = ['''(?i)sec-websocket-key''']
+
+# web/.npmrc points pnpm at Takumi Guard with its published anonymous token
+# (tg_anon_ prefix), which is the same for everyone and is meant to be committed.
+[[allowlists]]
+description = "Takumi Guard anonymous registry token in web/.npmrc"
+condition = "AND"
+paths = ['''^web/\.npmrc$''']
+regexes = ['''^tg_anon_[0-9A-Za-z_-]+$''']
