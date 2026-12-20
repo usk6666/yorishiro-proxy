@@ -150,12 +150,6 @@ func TestE2E_Metamorphic_ResendGRPCIdempotent(t *testing.T) {
 	mcptest.AssertGRPCStartEqual(t, start[0], origStart[0])
 	mcptest.AssertGRPCDataEqual(t, data[0], origData[0])
 	t.Run("content_type", func(t *testing.T) {
-		// Unconditional so a regression cannot hide behind the skip once
-		// the gap is closed: the fix deletes the t.Skip line.
-		t.Skip("not yet implemented: USK-1455: resend_grpc (and fuzz_grpc, which shares the builder) does not inherit " +
-			"the recorded gRPC content-type: buildResendGRPCStartEnvelope in internal/mcp/resend_grpc_helpers.go " +
-			"hard-codes ContentType: \"application/grpc+proto\", so a flow recorded with any other content-type " +
-			"(e.g. application/grpc) is resent with a different content-type header")
 		mcptest.AssertGRPCContentTypeEqual(t, start[0], origStart[0])
 	})
 	// USK-1454: the resend's send rows record the bytes it put on the

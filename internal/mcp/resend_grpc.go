@@ -66,7 +66,7 @@ import (
 // of END_STREAM on the last DATA. Useful for diagnostic round-tripping
 // of unusual server-style trailer behaviour from a client position.
 type resendGRPCInput struct {
-	FlowID          string           `json:"flow_id,omitempty" jsonschema:"recorded gRPC stream id; when set, omitted Start fields and the encoding hint are inherited from the original RPC"`
+	FlowID          string           `json:"flow_id,omitempty" jsonschema:"recorded gRPC stream id; when set, omitted Start fields, the encoding hint and content_type are inherited from the original RPC"`
 	TargetAddr      string           `json:"target_addr,omitempty" jsonschema:"upstream host:port. Required when flow_id is empty. When supplied with flow_id, redirects the dial target while preserving the recovered :authority. Without it the dial follows the recorded flow's client-declared :authority, which is untrusted input — pass target_addr to pin the destination"`
 	Scheme          string           `json:"scheme,omitempty" jsonschema:"http or https; defaults to https. http selects plaintext h2c. With flow_id the recorded (client-declared) :scheme is used, except that a recovered http is dialled over TLS when the proxy observed a TLS upstream for that stream; an explicit http here always forces cleartext"`
 	Service         string           `json:"service,omitempty" jsonschema:"gRPC service name (e.g. pkg.Greeter); required when flow_id is empty"`
@@ -74,6 +74,7 @@ type resendGRPCInput struct {
 	Metadata        []headerKV       `json:"metadata,omitempty" jsonschema:"ordered metadata list; preserves wire case, order and duplicates"`
 	Encoding        string           `json:"encoding,omitempty" jsonschema:"grpc-encoding for outgoing messages (identity or gzip)"`
 	AcceptEncoding  []string         `json:"accept_encoding,omitempty" jsonschema:"grpc-accept-encoding list (e.g. [\"gzip\",\"identity\"])"`
+	ContentType     string           `json:"content_type,omitempty" jsonschema:"content-type header sent verbatim (e.g. application/grpc+json). With flow_id the recorded value is inherited; defaults to application/grpc+proto"`
 	Messages        []resendGRPCData `json:"messages" jsonschema:"request-side LPM list; at least one element required, also with flow_id (recorded messages are not inherited)"`
 	TrailerMetadata []headerKV       `json:"trailer_metadata,omitempty" jsonschema:"optional Send-direction trailer HEADERS; when supplied, the request terminates via a trailer frame instead of END_STREAM on the last DATA"`
 	TimeoutMs       *int             `json:"timeout_ms,omitempty" jsonschema:"per-call timeout in milliseconds covering dial+handshake+send+receive; default 30000"`
@@ -157,7 +158,7 @@ func (s *Server) registerResendGRPC() {
 		Name: "resend_grpc",
 		Description: "Resend a gRPC unary RPC on a freshly dialled HTTP/2 upstream. messages[] is the " +
 			"request-side length-prefixed message list (at least one entry required). With flow_id, " +
-			"service/method/metadata/encoding inherit from the recorded send and are overridden by user fields; " +
+			"service/method/metadata/encoding/content_type inherit from the recorded send and are overridden by user fields; " +
 			"otherwise target_addr + service + method are required. metadata is an ordered [{name, value}] list " +
 			"preserving wire case/order/duplicates. trailer_metadata is optional — when set, the request " +
 			"terminates via a trailer HEADERS frame instead of END_STREAM on the last DATA. With flow_id the " +
