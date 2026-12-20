@@ -370,6 +370,35 @@ jobs:
           PINACT_GITHUB_TOKEN: ${{ github.token }}
         run: make lint-workflows
 
+  # gitleaks over the commits this PR adds (base..head), through
+  # `make secrets-scan` so CI and a local run use the same pinned binary and
+  # .gitleaks.toml. Only added lines are scanned. The repository is public, so
+  # by the time this runs a pushed secret is already published: this job is the
+  # backstop for commits that skipped the pre-commit hook (`make install-hooks`),
+  # which is what actually prevents a leak. Rotate anything it finds.
+  #
+  # pull_request only: on push to main the commits were already scanned in
+  # their PR. Skipped here counts as passing for status-check.
+  # fetch-depth 0 so the range's commits exist; the SHAs are passed through
+  # env, never interpolated into the script.
+  secrets-scan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Scan PR commits with gitleaks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: make secrets-scan GITLEAKS_RANGE="$BASE_SHA..$HEAD_SHA"
+
   # The ONE check the branch ruleset needs from this workflow (besides CodeQL,
   # which is not in ci.yml). Required checks are listed by name, so before this
   # job every new job had to be added to the ruleset by hand, and a job left out
@@ -406,5 +435,6 @@ jobs:
       - lint-ui
       - depsec-tool
       - lint-workflows
+      - secrets-scan
     steps:
       - run: exit 1

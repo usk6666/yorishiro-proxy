@@ -19,7 +19,7 @@ LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DA
 # `make clean` still works when the file is broken.
 GOLANGCI_LINT_VERSION := $(shell cat .golangci-lint-version 2>/dev/null)
 
-.PHONY: build build-ui ensure-ui dev-ui test test-fast test-pkg test-depsec test-ui lint-ui test-e2e test-e2e-smoke test-cover vet lint lint-workflows fmt clean bench bench-compare
+.PHONY: build build-ui ensure-ui dev-ui test test-fast test-pkg test-depsec test-ui lint-ui test-e2e test-e2e-smoke test-cover vet lint lint-workflows secrets-scan install-hooks fmt clean bench bench-compare
 
 build: build-ui vet
 	go build -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(BINARY) ./cmd/yorishiro-proxy
@@ -199,7 +199,7 @@ lint: ensure-ui
 #                `[ -x ]` first, failing loudly instead of losing the shell
 #                check. -pyflakes= disables the python check for the same
 #                determinism reason (no workflow has a python `run:` step).
-#   shellcheck   the helper scripts in tools/lint-workflows/.
+#   shellcheck   the helper scripts in tools/lint-workflows/ and tools/gitleaks/.
 lint-workflows:
 	@set -e; i=tools/lint-workflows/install.sh; \
 	 yq=$$(sh $$i yq); pinact=$$(sh $$i pinact); ghalint=$$(sh $$i ghalint); \
@@ -212,9 +212,36 @@ lint-workflows:
 	 echo "==> ghalint run"; "$$ghalint" run || rc=1; \
 	 echo "==> actionlint (shellcheck $$("$$shellcheck" --version | sed -n 's/^version: //p'))"; \
 	 "$$actionlint" -shellcheck="$$shellcheck" -pyflakes= || rc=1; \
-	 echo "==> shellcheck tools/lint-workflows"; "$$shellcheck" tools/lint-workflows/*.sh || rc=1; \
+	 echo "==> shellcheck tools/lint-workflows tools/gitleaks"; "$$shellcheck" tools/lint-workflows/*.sh tools/gitleaks/*.sh || rc=1; \
 	 [ "$$rc" -eq 0 ] || echo "lint-workflows: one or more checks failed (see above)" >&2; \
 	 exit $$rc
+
+# secrets-scan = gitleaks over the commits in GITLEAKS_RANGE (a `git log`
+# range; default: what this branch adds on top of origin/main), with the rules
+# in .gitleaks.toml. Only lines those commits ADD are scanned, so findings
+# already on main never fail it. CI runs it as ci.yml's `secrets-scan` job with
+# the PR's base..head. gitleaks is pinned in .workflow-lint-tools and fetched
+# by tools/lint-workflows/install.sh, like the workflow-lint tools.
+GITLEAKS_RANGE ?= origin/main..HEAD
+secrets-scan:
+	@set -e; gitleaks=$$(sh tools/lint-workflows/install.sh gitleaks); \
+	 echo "==> gitleaks git --log-opts=$(GITLEAKS_RANGE)"; \
+	 "$$gitleaks" git --no-banner --redact -v -c .gitleaks.toml --log-opts="$(GITLEAKS_RANGE)" .
+
+# install-hooks = put the gitleaks pre-commit hook (tools/gitleaks/hook-wrapper.sh)
+# into the hooks dir that `git commit` uses. That dir is shared by the main
+# clone and every worktree, so one run covers all of them, /autopilot's
+# included; run it once per clone. An existing pre-commit hook that is not
+# ours is left alone and the target fails, rather than being overwritten.
+install-hooks:
+	@set -e; hooks=$$(git rev-parse --path-format=absolute --git-path hooks); f="$$hooks/pre-commit"; \
+	 if [ -e "$$f" ] && ! grep -q 'yorishiro-proxy: gitleaks pre-commit hook' "$$f"; then \
+		echo "install-hooks: $$f exists and is not the gitleaks hook; not overwriting it." >&2; \
+		echo "install-hooks: call tools/gitleaks/pre-commit.sh from it by hand instead." >&2; \
+		exit 1; \
+	 fi; \
+	 mkdir -p "$$hooks"; install -m 0755 tools/gitleaks/hook-wrapper.sh "$$f"; \
+	 echo "install-hooks: installed $$f"
 
 bench: ensure-ui
 	go test -bench=. -benchmem -run=^$$ ./...

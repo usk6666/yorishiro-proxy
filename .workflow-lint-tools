@@ -1,5 +1,6 @@
-# Tools run by `make lint-workflows`. Single source of truth for their versions
-# and integrity pins: CI runs the same `make` target, so local == CI.
+# Tools run by `make lint-workflows` and `make secrets-scan` (and the gitleaks
+# pre-commit hook). Single source of truth for their versions and integrity
+# pins: CI runs the same `make` targets, so local == CI.
 # tools/lint-workflows/install.sh validates this file's shape on every run.
 #
 #   <tool> <vX.Y.Z> <pin>...
@@ -9,7 +10,8 @@
 # Bumping: pick a release at least 7 days old (the repo's release-age rule),
 # take the hashes from the release assets themselves, and re-run the target.
 # All are build-time tools run as separate executables and never shipped, so
-# they are outside the Dependency License Policy (CLAUDE.md); shellcheck is GPL-3.0.
+# they are outside the Dependency License Policy (CLAUDE.md); shellcheck is GPL-3.0,
+# gitleaks is MIT.
 pinact     v5.0.0  checksums=ea650a629b9b2aaceb98b9b421ae302aca3087a3bc8aeadd777e8b6f16b5c2c6
 ghalint    v1.5.6  checksums=3f64dc66a4aa379ab7361bab31cbb5e3a591aa0f38ae2575b94a48129e161e21
 actionlint v1.7.12 checksums=433028cf0ba3c42163ea1a668dedce30fcdbe84fe912b1a5e288c006eab8a4f5
@@ -18,3 +20,4 @@ shellcheck v0.11.0 linux_amd64=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d3
 # yq's `checksums` file is multi-column and needs checksums_hashes_order to
 # read; per-platform binary hashes instead (cross-checked against that file).
 yq         v4.54.1 linux_amd64=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f linux_arm64=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b darwin_amd64=3a812fce205a4d67014fb71b7fa297092210e580df3d8f52dddc2cf3a599c22b darwin_arm64=fee511a181bd8b3e6b7da98842b41973bfac8cd3bcd341ed29a584620b5b2844
+gitleaks   v8.30.1 checksums=061476c21adaf5441516f96f185c1a4706a83cd6329b9b38762271b3d4a52fae
