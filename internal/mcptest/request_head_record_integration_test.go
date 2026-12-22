@@ -78,3 +78,50 @@ func TestE2E_KeepAliveZeroByteClose_NotRecorded(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// USK-1181 (414 via MCP): a request line over the parser limit is answered
+// 414; the agent sees the proxy-returned response and a prefix of the bytes
+// sent. Full tier only: the proxy records up to the raw-capture cap (~2 MiB)
+// of the 4 MiB line, so every query(flow) returns megabytes of base64 and the
+// test runs several times slower than its smoke siblings (USK-1226).
+func TestE2E_RequestLineTooLong_RecordedWithResponse(t *testing.T) {
+	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
+	upstream := startHoldingUpstream(t)
+
+	startRes := h.MustOK(t, "proxy_start", map[string]any{"listen_addr": "127.0.0.1:0"})
+	proxyAddr, _ := startRes.Decoded["listen_addr"].(string)
+	if proxyAddr == "" {
+		t.Fatalf("proxy_start: missing listen_addr: %s", startRes.Text)
+	}
+
+	conn, err := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+	payload := "GET http://" + upstream + "/" + strings.Repeat("x", 4<<20) + " HTTP/1.1\r\nHost: " + upstream + "\r\n\r\n"
+	// Half-close once the upload is done so the proxy's post-414 drain
+	// ends at EOF instead of waiting out its linger deadline.
+	go func() {
+		_, _ = conn.Write([]byte(payload))
+		_ = conn.(*net.TCPConn).CloseWrite()
+	}()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	got, _ := io.ReadAll(conn)
+	if !strings.HasPrefix(string(got), "HTTP/1.1 414 ") {
+		t.Fatalf("client read %.120q, want HTTP/1.1 414", got)
+	}
+
+	entry := pollErrorFlow(t, h, "request_line_too_long")
+	id, _ := entry["id"].(string)
+	detail := pollFlowDetail(t, h, id, "raw_request", "raw_response")
+	if code, _ := detail.Decoded["response_status_code"].(float64); int(code) != 414 {
+		t.Errorf("response_status_code = %v, want 414", detail.Decoded["response_status_code"])
+	}
+	if resp := decodeB64Field(t, detail.Decoded, "raw_response"); resp != string(got) {
+		t.Errorf("raw_response = %q, want the bytes the client read %q", resp, got)
+	}
+	if req := decodeB64Field(t, detail.Decoded, "raw_request"); req == "" || !strings.HasPrefix(payload, req) {
+		t.Errorf("raw_request is not a non-empty prefix of the rejected request (%d bytes)", len(req))
+	}
+}
