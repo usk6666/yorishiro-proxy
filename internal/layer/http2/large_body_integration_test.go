@@ -416,7 +416,14 @@ func TestLargeBody_HTTP2_BufferedExceedsMaxBodySizeReturnsStreamError(t *testing
 		t.Fatalf("no stream reached error/internal_error; observed: %v", obs)
 	}
 
-	// Bodybuf teardown on ErrMaxSizeExceeded removes the partial temp file.
+	// No partial spill file survives the stream. This is counted after the
+	// session tore down, so it guards the eventual release — the
+	// aggregator's Close (RunSession's deferred upstream Close → closeWith),
+	// which releases the in-flight body buffer and raw capture — and not the
+	// earlier release in httpaggregator's terminateLocked: removing that one
+	// alone still passes here, because Close frees the same buffers a moment
+	// later. The release at termination time is pinned by the unit test
+	// httpaggregator.TestAggregator_MaxBodySizeExceeded_ReleasesSpillAtTermination.
 	time.Sleep(200 * time.Millisecond)
 	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
 		t.Errorf("BodySpillDir has %d leftover files after MaxBodySize error, want 0", sf)

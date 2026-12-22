@@ -329,3 +329,108 @@ func TestAggregator_Send_HeadersBodyTrailers(t *testing.T) {
 		t.Fatalf("sent[2] = %T, want *H2TrailersEvent", inner.sent[2].Message)
 	}
 }
+
+// spillSpyChannel is a fakeChannel that counts the spill files in dir just
+// before it hands out the envelope at index probeAt, so a test can prove the
+// body really spilled before the event that ends the stream is absorbed.
+type spillSpyChannel struct {
+	*fakeChannel
+	t        *testing.T
+	dir      string
+	probeAt  int
+	served   int
+	atProbe  int
+	probeHit bool
+}
+
+func (s *spillSpyChannel) Next(ctx context.Context) (*envelope.Envelope, error) {
+	if s.served == s.probeAt {
+		s.atProbe = spillFiles(s.t, s.dir)
+		s.probeHit = true
+	}
+	s.served++
+	return s.fakeChannel.Next(ctx)
+}
+
+// spillingBodyChannel queues a buffered request (HEADERS + n 2 KiB DATA
+// frames, no END_STREAM) on an aggregator whose body and raw capture both
+// spill past 1 KiB. probeAt is the envelope index at which the spill
+// directory is counted.
+func spillingBodyChannel(t *testing.T, n, probeAt int, maxBody int64) (*spillSpyChannel, layer.Channel, string) {
+	t.Helper()
+	dir := t.TempDir()
+	inner := &spillSpyChannel{fakeChannel: newFakeChannel(), t: t, dir: dir, probeAt: probeAt}
+	inner.queue(&envelope.Envelope{
+		Direction: envelope.Send,
+		Protocol:  envelope.ProtocolHTTP,
+		Message:   &http2.H2HeadersEvent{Method: "POST", Scheme: "https", Authority: "x", Path: "/"},
+	})
+	for i := 0; i < n; i++ {
+		inner.queue(&envelope.Envelope{
+			Direction: envelope.Send,
+			Protocol:  envelope.ProtocolHTTP,
+			Message:   &http2.H2DataEvent{Payload: make([]byte, 2<<10)},
+		})
+	}
+	ch := Wrap(inner, RoleServer, nil, WrapOptions{
+		MaxBodySize:        maxBody,
+		BodySpillDir:       dir,
+		BodySpillThreshold: 1 << 10,
+	})
+	return inner, ch, dir
+}
+
+// TestAggregator_MaxBodySizeExceeded_ReleasesSpillAtTermination pins that
+// the MaxBodySize gate (terminateLocked) removes the partial spill files of
+// the body buffer and of the raw capture the moment Next returns the
+// StreamError — before anyone calls Close.
+//
+// Why this is a unit test: in the live proxy the session closes the
+// aggregator right after the error (RunSession's deferred upstream Close →
+// closeWith, which releases the same buffers), so the h2 e2e test
+// TestLargeBody_HTTP2_BufferedExceedsMaxBodySizeReturnsStreamError, which
+// counts files after session teardown, cannot tell the two paths apart. The
+// release in terminateLocked is redundant for eventual deletion but is what
+// frees the disk at termination time; this test is the one that fails if it
+// is removed.
+func TestAggregator_MaxBodySizeExceeded_ReleasesSpillAtTermination(t *testing.T) {
+	// HEADERS + three 2 KiB DATA frames against a 5 KiB cap: the first two
+	// spill (body and raw capture), the third trips the gate.
+	inner, ch, dir := spillingBodyChannel(t, 3, 3, 5<<10)
+	defer ch.Close()
+
+	_, err := ch.Next(context.Background())
+	var se *layer.StreamError
+	if !errors.As(err, &se) || se.Code != layer.ErrorInternalError {
+		t.Fatalf("Next err = %v, want *layer.StreamError internal_error", err)
+	}
+	if !inner.probeHit || inner.atProbe != 2 {
+		t.Fatalf("precondition: %d spill files before the over-limit DATA (probed=%v), want 2 (body + raw capture)",
+			inner.atProbe, inner.probeHit)
+	}
+	if n := spillFiles(t, dir); n != 0 {
+		t.Errorf("%d spill files remain after MaxBodySize termination (before Close), want 0", n)
+	}
+}
+
+// TestAggregator_CloseReleasesInFlightSpill pins the eventual-cleanup path:
+// an aggregator closed with a spilled body still in flight (the inner
+// channel ended before END_STREAM, so no termination ran) removes both
+// spill files in Close. This is the path that also covers a terminated
+// stream in the live proxy (see the test above).
+func TestAggregator_CloseReleasesInFlightSpill(t *testing.T) {
+	_, ch, dir := spillingBodyChannel(t, 2, -1, 0)
+
+	if _, err := ch.Next(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("Next err = %v, want io.EOF from the drained inner channel", err)
+	}
+	if n := spillFiles(t, dir); n != 2 {
+		t.Fatalf("precondition: %d spill files with the body in flight, want 2 (body + raw capture)", n)
+	}
+	if err := ch.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if n := spillFiles(t, dir); n != 0 {
+		t.Errorf("%d spill files remain after Close, want 0", n)
+	}
+}
