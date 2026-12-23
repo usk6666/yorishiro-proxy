@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 func testEnvelope() *envelope.Envelope {
@@ -36,10 +37,7 @@ func TestHoldQueue_HoldRelease(t *testing.T) {
 		close(done)
 	}()
 
-	// Wait for item to appear in queue.
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the held envelope to appear in the queue", func() bool { return q.Len() > 0 })
 
 	// Release.
 	entries := q.List()
@@ -71,9 +69,7 @@ func TestHoldQueue_HoldDrop(t *testing.T) {
 		close(done)
 	}()
 
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the held envelope to appear in the queue", func() bool { return q.Len() > 0 })
 
 	entries := q.List()
 	if err := q.Release(entries[0].ID, &HoldAction{Type: ActionDrop}); err != nil {
@@ -98,9 +94,7 @@ func TestHoldQueue_ModifyAndForward(t *testing.T) {
 		close(done)
 	}()
 
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the held envelope to appear in the queue", func() bool { return q.Len() > 0 })
 
 	modified := testEnvelope()
 	modified.Message.(*envelope.HTTPMessage).Method = "POST"
@@ -173,9 +167,7 @@ func TestHoldQueue_ContextCancel(t *testing.T) {
 		close(done)
 	}()
 
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the held envelope to appear in the queue before cancelling its context", func() bool { return q.Len() > 0 })
 
 	cancel()
 	<-done
@@ -200,9 +192,7 @@ func TestHoldQueue_MaxItems_AutoRelease(t *testing.T) {
 		q.Hold(context.Background(), env, nil) //nolint:errcheck
 	}()
 
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the first envelope to occupy the single queue slot", func() bool { return q.Len() > 0 })
 
 	// Second item should be auto-released.
 	action, err := q.Hold(context.Background(), env, nil)
@@ -322,9 +312,7 @@ func TestHoldQueue_Clear_UnblocksHeldGoroutines_AutoDrop(t *testing.T) {
 		results <- result{action: a, err: err}
 	}()
 
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the held envelope to appear in the queue before Clear", func() bool { return q.Len() > 0 })
 
 	q.Clear()
 
@@ -355,9 +343,7 @@ func TestHoldQueue_List_ReturnsClones(t *testing.T) {
 		q.Hold(ctx, env, []string{"r1"}) //nolint:errcheck
 	}()
 
-	for q.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the held envelope to appear in the queue before List", func() bool { return q.Len() > 0 })
 
 	entries := q.List()
 	if len(entries) != 1 {
