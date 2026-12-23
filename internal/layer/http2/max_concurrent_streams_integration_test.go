@@ -132,10 +132,12 @@ func TestMaxConcurrentStreams_AdvertisedAndEnforced(t *testing.T) {
 		}
 	}
 
-	// Allow the proxy to process the first two streams. They are
-	// long-running (upstream handler blocks), so the proxy's per-
-	// connection active-stream count should hold steady at 2.
-	time.Sleep(150 * time.Millisecond)
+	// No wait is needed before stream 5: the Layer reads HEADERS on a
+	// single reader goroutine in wire order (reader.go handleStreamHeaders
+	// → assemblerFor registers the stream synchronously), so streams 1 and
+	// 3 are counted as active before stream 5's HEADERS is read. They are
+	// long-running (upstream handler blocks), so the active-stream count
+	// holds at 2.
 
 	// Open stream 5 — the proxy must reject it with REFUSED_STREAM.
 	if err := wr.WriteHeaders(5, false /*endStream*/, true /*endHeaders*/, headerFragment()); err != nil {

@@ -45,6 +45,7 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/rules/common"
 	httprules "github.com/usk6666/yorishiro-proxy/internal/rules/http"
 	"github.com/usk6666/yorishiro-proxy/internal/session"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -1184,35 +1185,39 @@ func TestRSTStream_RecordsAsErrorWithCanceledReason(t *testing.T) {
 		t.Fatal("request did not return after cancel")
 	}
 
-	// Give time for OnComplete to fire.
-	time.Sleep(1 * time.Second)
+	// Wait for the session OnComplete hook to record a terminal update.
+	// The test wires OnComplete to call UpdateStream; a timeout here means
+	// it did not fire.
+	testutil.WaitFor(t, 5*time.Second, "a terminal StreamUpdate (state error or complete) after RST_STREAM(CANCEL) — session OnComplete did not fire", func() bool {
+		for _, st := range store.getStreams() {
+			for _, u := range store.getUpdates(st.ID) {
+				if u.State == "error" || u.State == "complete" {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	streams := store.getStreams()
-	if len(streams) == 0 {
-		t.Fatal("no streams recorded")
-	}
+	var observed []string
 	for _, st := range streams {
 		for _, u := range store.getUpdates(st.ID) {
-			t.Logf("stream=%s update.state=%q", st.ID, u.State)
+			observed = append(observed, fmt.Sprintf("stream=%s state=%q reason=%q", st.ID, u.State, u.FailureReason))
 		}
 	}
 	// The MITM invariant: a canceled stream must be recorded with
 	// State="error" so an analyst can distinguish normal completion from
-	// abnormal termination. The session OnComplete hook is wired in the
-	// test to call UpdateStream; verify it fired.
-	var hasErrorState, sawAny bool
+	// abnormal termination.
+	var hasErrorState bool
 	for _, st := range streams {
 		for _, u := range store.getUpdates(st.ID) {
-			sawAny = true
 			if u.State == "error" {
 				hasErrorState = true
 			}
 		}
 	}
-	if !sawAny {
-		t.Fatalf("no StreamUpdate recorded for any stream — session OnComplete did not fire (streams=%d)", len(streams))
-	}
 	if !hasErrorState {
-		t.Fatalf(`expected at least one StreamUpdate with State=="error" — MITM analyst cannot distinguish normal EOF from RST_STREAM(CANCEL)`)
+		t.Fatalf(`expected at least one StreamUpdate with State=="error" — MITM analyst cannot distinguish normal EOF from RST_STREAM(CANCEL) (observed: %v)`, observed)
 	}
 
 	// USK-620: classification via StreamUpdate.FailureReason (first-class
@@ -1229,7 +1234,7 @@ func TestRSTStream_RecordsAsErrorWithCanceledReason(t *testing.T) {
 		}
 	}
 	if !hasCanceledReason {
-		t.Errorf(`expected FailureReason=="canceled" on the error update (streams=%d)`, len(streams))
+		t.Errorf(`expected FailureReason=="canceled" on the error update (streams=%d, observed: %v)`, len(streams), observed)
 	}
 }
 

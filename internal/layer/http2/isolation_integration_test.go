@@ -16,6 +16,7 @@ import (
 
 	"github.com/usk6666/yorishiro-proxy/internal/rules/common"
 	httprules "github.com/usk6666/yorishiro-proxy/internal/rules/http"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // TestConnectionLevelWindowDecoupledByEventLayer (USK-637 U4 acceptance
@@ -99,10 +100,12 @@ func TestConnectionLevelWindowDecoupledByEventLayer(t *testing.T) {
 		}(name)
 	}
 
-	// Give the held streams time to reach the Intercept step. Their
-	// HEADERS and DATA frames must fully transit upstream before the
+	// Wait for the held streams to reach the Intercept step. Their
+	// HEADERS and DATA frames must fully transit the proxy before the
 	// Intercept queue holds them.
-	time.Sleep(200 * time.Millisecond)
+	testutil.WaitFor(t, 10*time.Second, "the 4 /hold streams to be held at Intercept", func() bool {
+		return queue.Len() == 4
+	})
 
 	// Launch the "fast" stream on the same pooled h2 connection. If
 	// connection-level WINDOW has been stalled by the held streams
