@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // USK-992 — WithGoAwayObserver: the observer registered at Layer
@@ -61,7 +63,7 @@ func TestWithGoAwayObserver_FiresExactlyOnceOnMultipleGoAways(t *testing.T) {
 		atomic.AddInt32(&fires, 1)
 	}
 
-	l, peer, cleanup := startClientLayer(t, WithGoAwayObserver(obs))
+	_, peer, cleanup := startClientLayer(t, WithGoAwayObserver(obs))
 	defer cleanup()
 	peer.consumePeerSettings(t)
 
@@ -74,11 +76,9 @@ func TestWithGoAwayObserver_FiresExactlyOnceOnMultipleGoAways(t *testing.T) {
 		}
 	}
 
-	// Allow the reader to settle.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !l.IsShutdown() && atomic.LoadInt32(&fires) == 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "the GOAWAY observer to fire", func() bool {
+		return atomic.LoadInt32(&fires) >= 1
+	})
 	// At least one fire is required; verify sync.Once kept the count
 	// from increasing past 1 even if multiple GOAWAYs were delivered.
 	if got := atomic.LoadInt32(&fires); got != 1 {
@@ -98,13 +98,7 @@ func TestWithGoAwayObserver_NilObserverIsSafe(t *testing.T) {
 		t.Fatalf("write GOAWAY: %v", err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !l.GoAwayClosed() {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !l.GoAwayClosed() {
-		t.Fatal("GoAwayClosed() did not flip true within 2s — GOAWAY was not consumed")
-	}
+	testutil.WaitFor(t, 2*time.Second, "GoAwayClosed() to flip true (GOAWAY consumed by the reader)", l.GoAwayClosed)
 }
 
 // USK-994 — Layer.RegisterGoAwayObserver runtime API.
@@ -139,20 +133,14 @@ func TestRegisterGoAwayObserver_FiresEachRegistration(t *testing.T) {
 		t.Fatalf("write GOAWAY: %v", err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		all := true
+	testutil.WaitFor(t, 2*time.Second, "all 3 registered observers to fire", func() bool {
 		for i := 0; i < N; i++ {
 			if atomic.LoadInt32(&fires[i]) == 0 {
-				all = false
-				break
+				return false
 			}
 		}
-		if all {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return true
+	})
 	for i := 0; i < N; i++ {
 		if got := atomic.LoadInt32(&fires[i]); got != 1 {
 			t.Errorf("observer #%d fired %d times, want 1", i, got)
@@ -177,13 +165,7 @@ func TestRegisterGoAwayObserver_FiresImmediatelyIfGoAwayAlreadySeen(t *testing.T
 
 	// Wait until the reader has processed the GOAWAY frame (so goAwayHit
 	// flips true).
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !l.GoAwayClosed() {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !l.GoAwayClosed() {
-		t.Fatal("GoAwayClosed did not flip true before late registration")
-	}
+	testutil.WaitFor(t, 2*time.Second, "GoAwayClosed() to flip true before the late registration", l.GoAwayClosed)
 
 	fired := make(chan struct{}, 1)
 	cancel := l.RegisterGoAwayObserver(func() {
@@ -223,10 +205,7 @@ func TestRegisterGoAwayObserver_CancelFuncRemovesFromList(t *testing.T) {
 	}
 
 	// Wait for the reader to settle.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && !l.GoAwayClosed() {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "GoAwayClosed() to flip true (GOAWAY consumed by the reader)", l.GoAwayClosed)
 
 	// Give the readerLoop a moment past the handleGoAwayFrame snapshot.
 	time.Sleep(50 * time.Millisecond)
@@ -303,10 +282,9 @@ func TestRegisterGoAwayObserver_NObserversFireConcurrentlySafe(t *testing.T) {
 	}
 
 	// Each non-cancelled cb fires exactly once.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && atomic.LoadInt32(&fires) < N {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "all 8 registered observers to fire", func() bool {
+		return atomic.LoadInt32(&fires) >= N
+	})
 	if got := atomic.LoadInt32(&fires); got != N {
 		t.Errorf("fan-out observer count = %d, want %d", got, N)
 	}
