@@ -510,9 +510,25 @@ func TestRetire_SharedBorrower_KeepsLayerForRemainingBorrower(t *testing.T) {
 	p.retireLayer(key, fake) // the cut borrower
 	// No wait is needed for this negative: retireLayer's keep path is
 	// synchronous and starts no goroutine. Its only async Close
-	// (dropEntryLocked) also removes the entry, which the synchronous
-	// getFake == fake check below catches; its other Close calls are
-	// synchronous and caught right here.
+	// (dropEntryLocked) also removes the entry, which the entry check
+	// below sees synchronously (the later Put would re-insert the Layer,
+	// so the post-Put Get alone cannot tell); its other Close calls are
+	// synchronous and caught by the closeCount check.
+	p.mu.Lock()
+	var kept *entry
+	for _, e := range p.entries[key] {
+		if e.layer == fake {
+			kept = e
+		}
+	}
+	keptInUse := -1
+	if kept != nil {
+		keptInUse = kept.inUseCount
+	}
+	p.mu.Unlock()
+	if keptInUse != 1 {
+		t.Fatalf("after Retire by one of two borrowers, pooled entry inUseCount = %d, want 1 (-1 = entry dropped)", keptInUse)
+	}
 	if fake.closeCount.Load() != 0 {
 		t.Fatal("Retire closed a Layer another borrower still holds")
 	}
