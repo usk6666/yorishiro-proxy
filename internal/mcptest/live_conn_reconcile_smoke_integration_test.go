@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // startProxyWithPassthrough starts the proxy listener with the given TLS
@@ -117,7 +118,7 @@ func assertConnClosedWithin(t *testing.T, r io.Reader, setDeadline func(time.Tim
 // reloaded policy denies is closed within 5s, and a request sent on it
 // afterwards never reaches the upstream.
 func TestE2E_LiveConnReconcile_ConnectPassthroughCutOnReload(t *testing.T) {
-	upstream, hits := reloadTestUpstream(t)
+	upstream, hits, closed := reloadTestUpstreamConns(t)
 	target := upstream.Listener.Addr().String()
 	policyPath := filepath.Join(t.TempDir(), "policy.json")
 	writePolicyFile(t, policyPath, `{"allows":[{"hostname":"127.0.0.1"}]}`)
@@ -145,7 +146,9 @@ func TestE2E_LiveConnReconcile_ConnectPassthroughCutOnReload(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://"+target+"/after", nil)
 	_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	_ = req.Write(c)
-	time.Sleep(200 * time.Millisecond)
+	testutil.WaitFor(t, 5*time.Second, "the proxy to close the upstream leg of the cut tunnel", func() bool {
+		return closed.Load() >= 1
+	})
 	if got := hits.Load(); got != 1 {
 		t.Errorf("upstream hits after reload = %d, want 1 — the cut tunnel still carried a request", got)
 	}

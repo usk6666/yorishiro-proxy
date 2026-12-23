@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // writeScript writes contents to t.TempDir() and returns the absolute path.
@@ -278,25 +280,32 @@ func TestEngine_LoadPluginCancelsOnContext(t *testing.T) {
 	// is rejected at resolve time, before any step executes.
 	path := writeScript(t, `
 def run():
+    print("yorishiro-test-loop-entered")
     n = 0
     for _ in range(1000000000):
         n = n + 1
 run()
 `)
-	eng := NewEngine(nil)
+	// The script's print() goes to the engine logger, which tells the test
+	// that the script has reached its loop.
+	logs, logger := testutil.NewCaptureLogger()
+	eng := NewEngine(logger)
 	cfg := PluginConfig{Path: path, OnError: string(OnErrorAbort), MaxSteps: 1_000_000_000_000}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Cancel shortly after LoadPlugins begins. The Starlark runtime
-	// observes the cancel and returns from ExecFileOptions.
-	timer := time.AfterFunc(20*time.Millisecond, cancel)
-	defer timer.Stop()
 
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- eng.LoadPlugins(ctx, []PluginConfig{cfg})
 	}()
+
+	// Cancel only once the script is running its loop. The Starlark runtime
+	// observes the cancel and returns from ExecFileOptions.
+	testutil.WaitFor(t, 5*time.Second, "the plugin script to report it entered its loop", func() bool {
+		return logs.Contains("yorishiro-test-loop-entered")
+	})
+	cancel()
 
 	var err error
 	select {

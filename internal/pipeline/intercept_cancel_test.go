@@ -17,23 +17,6 @@ import (
 // intercept_cancelled so the session's OnPipelineDrop records an audit
 // Stream instead of letting the held envelope vanish with no record.
 
-// cancelWhenHeld cancels once the queue holds an entry (the hold is
-// waiting inside HoldQueue.Hold) and fails the test if none appears.
-func cancelWhenHeld(t *testing.T, queue *common.HoldQueue, cancel context.CancelFunc) {
-	t.Helper()
-	go func() {
-		defer cancel()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if queue.Len() == 1 {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		t.Error("timed out waiting for held entry")
-	}()
-}
-
 func newCatchAllSSEEngine(t *testing.T) *ssrules.InterceptEngine {
 	t.Helper()
 	r, err := ssrules.CompileInterceptRule("sse-catch-all", ssrules.DirectionReceive, "", "", "", nil, nil, nil)
@@ -78,9 +61,7 @@ func TestInterceptStep_HoldCtxCancelled_AttributedInterceptCancelled(t *testing.
 				Message:   tc.msg,
 			}
 			ctx, cancel := context.WithCancel(context.Background())
-			cancelWhenHeld(t, queue, cancel)
-
-			r := step.Process(ctx, env)
+			r := processWhileHeld(t, ctx, step, queue, env, func(*common.HeldEntry) { cancel() })
 			if r.Action != Drop {
 				t.Errorf("Action = %v, want Drop (nobody to answer once the hold's ctx ended)", r.Action)
 			}
@@ -128,9 +109,7 @@ func TestInterceptStep_TimeoutAutoDrop_StaysInterceptDrop(t *testing.T) {
 func TestInterceptStep_AgentDropWS_StaysInterceptDrop(t *testing.T) {
 	queue := common.NewHoldQueue()
 	step := NewInterceptStep(nil, newTestWSInterceptEngine(newCatchAllWSRule()), nil, nil, queue, nil, nil)
-	releaseFirst(t, queue, &common.HoldAction{Type: common.ActionDrop})
-
-	r := step.Process(context.Background(), &envelope.Envelope{Direction: envelope.Receive, Protocol: envelope.ProtocolWebSocket, Message: &envelope.WSMessage{Opcode: envelope.WSText}})
+	r := processWhileHeld(t, context.Background(), step, queue, &envelope.Envelope{Direction: envelope.Receive, Protocol: envelope.ProtocolWebSocket, Message: &envelope.WSMessage{Opcode: envelope.WSText}}, releaseWith(t, queue, &common.HoldAction{Type: common.ActionDrop}))
 	if r.Action != Drop || r.BlockedBy != BlockedByInterceptDrop {
 		t.Errorf("Result = (%v, %q), want (Drop, %q)", r.Action, r.BlockedBy, BlockedByInterceptDrop)
 	}
@@ -145,24 +124,14 @@ func TestInterceptStep_HoldCtxCancelled_ReleasesLiveConnPin(t *testing.T) {
 	connCtx, reg := registerLiveConn(t, scope, "http")
 	holdCtx, cancel := context.WithCancel(connCtx)
 
-	go func() {
-		defer cancel()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if queue.Len() == 1 {
-				denyLoopback(scope)
-				reg.Reconcile("test")
-				if connCtx.Err() != nil {
-					t.Errorf("pinned connection cut at Reconcile: %v", context.Cause(connCtx))
-				}
-				return
-			}
-			time.Sleep(time.Millisecond)
+	r := processWhileHeld(t, holdCtx, step, queue, recheckHTTPRequest("/"), func(*common.HeldEntry) {
+		denyLoopback(scope)
+		reg.Reconcile("test")
+		if connCtx.Err() != nil {
+			t.Errorf("pinned connection cut at Reconcile: %v", context.Cause(connCtx))
 		}
-		t.Error("timed out waiting for held entry")
-	}()
-
-	r := step.Process(holdCtx, recheckHTTPRequest("/"))
+		cancel()
+	})
 	if r.Action != Drop || r.BlockedBy != BlockedByInterceptCancelled {
 		t.Errorf("Result = (%v, %q), want (Drop, %q)", r.Action, r.BlockedBy, BlockedByInterceptCancelled)
 	}

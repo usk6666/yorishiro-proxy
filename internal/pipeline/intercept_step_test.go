@@ -11,6 +11,7 @@ import (
 	grpcrules "github.com/usk6666/yorishiro-proxy/internal/rules/grpc"
 	httprules "github.com/usk6666/yorishiro-proxy/internal/rules/http"
 	wsrules "github.com/usk6666/yorishiro-proxy/internal/rules/ws"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 func newTestInterceptEngine(rules ...httprules.InterceptRule) *httprules.InterceptEngine {
@@ -49,22 +50,7 @@ func TestInterceptStep_Release(t *testing.T) {
 		},
 	}
 
-	go func() {
-		// Wait for the entry to appear in the queue.
-		for i := 0; i < 100; i++ {
-			time.Sleep(time.Millisecond)
-			entries := queue.List()
-			if len(entries) > 0 {
-				if err := queue.Release(entries[0].ID, &common.HoldAction{Type: common.ActionRelease}); err != nil {
-					t.Errorf("Release error: %v", err)
-				}
-				return
-			}
-		}
-		t.Error("timed out waiting for held entry")
-	}()
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionRelease}))
 	if result.Action != Continue {
 		t.Errorf("Release: got action %v, want Continue", result.Action)
 	}
@@ -87,21 +73,7 @@ func TestInterceptStep_Drop(t *testing.T) {
 		},
 	}
 
-	go func() {
-		for i := 0; i < 100; i++ {
-			time.Sleep(time.Millisecond)
-			entries := queue.List()
-			if len(entries) > 0 {
-				if err := queue.Release(entries[0].ID, &common.HoldAction{Type: common.ActionDrop}); err != nil {
-					t.Errorf("Release error: %v", err)
-				}
-				return
-			}
-		}
-		t.Error("timed out waiting for held entry")
-	}()
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionDrop}))
 	// USK-829: HTTPMessage Drop is now converted to Respond + synthetic
 	// 403 so the client receives a clean terminator instead of hanging.
 	if result.Action != Respond {
@@ -148,25 +120,10 @@ func TestInterceptStep_ModifyAndForward(t *testing.T) {
 		},
 	}
 
-	go func() {
-		for i := 0; i < 100; i++ {
-			time.Sleep(time.Millisecond)
-			entries := queue.List()
-			if len(entries) > 0 {
-				action := &common.HoldAction{
-					Type:     common.ActionModifyAndForward,
-					Modified: modifiedEnv,
-				}
-				if err := queue.Release(entries[0].ID, action); err != nil {
-					t.Errorf("Release error: %v", err)
-				}
-				return
-			}
-		}
-		t.Error("timed out waiting for held entry")
-	}()
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
+		Type:     common.ActionModifyAndForward,
+		Modified: modifiedEnv,
+	}))
 	if result.Action != Continue {
 		t.Errorf("ModifyAndForward: got action %v, want Continue", result.Action)
 	}
@@ -232,29 +189,18 @@ func TestInterceptStep_ModifyAndForward_KeepsLayerOpaque(t *testing.T) {
 				Message:   tc.held(),
 			}
 
-			go func() {
-				deadline := time.Now().Add(2 * time.Second)
-				for time.Now().Before(deadline) {
-					entries := queue.List()
-					if len(entries) > 0 {
-						// The control plane builds the modification from its
-						// snapshot, exactly as the MCP intercept tool does.
-						modified := entries[0].Envelope.Clone()
-						modified.Message = tc.modified
-						if err := queue.Release(entries[0].ID, &common.HoldAction{
-							Type:     common.ActionModifyAndForward,
-							Modified: modified,
-						}); err != nil {
-							t.Errorf("Release: %v", err)
-						}
-						return
-					}
-					time.Sleep(time.Millisecond)
+			result := processWhileHeld(t, context.Background(), step, queue, env, func(held *common.HeldEntry) {
+				// The control plane builds the modification from its
+				// snapshot, exactly as the MCP intercept tool does.
+				modified := held.Envelope.Clone()
+				modified.Message = tc.modified
+				if err := queue.Release(held.ID, &common.HoldAction{
+					Type:     common.ActionModifyAndForward,
+					Modified: modified,
+				}); err != nil {
+					t.Fatalf("Release: %v", err)
 				}
-				t.Error("timed out waiting for held entry")
-			}()
-
-			result := step.Process(context.Background(), env)
+			})
 			if result.Action != Continue || result.Envelope == nil {
 				t.Fatalf("Process = %+v, want Continue with the modified envelope", result)
 			}
@@ -369,19 +315,8 @@ func TestInterceptStep_ContextCancellation(t *testing.T) {
 		},
 	}
 
-	go func() {
-		// Wait for the entry to appear, then cancel context.
-		for i := 0; i < 100; i++ {
-			time.Sleep(time.Millisecond)
-			if queue.Len() > 0 {
-				cancel()
-				return
-			}
-		}
-		cancel()
-	}()
-
-	result := step.Process(ctx, env)
+	// Cancelling the caller's context, not a queue action, ends the hold.
+	result := processWhileHeld(t, ctx, step, queue, env, func(*common.HeldEntry) { cancel() })
 	if result.Action != Drop {
 		t.Errorf("ContextCancellation: got action %v, want Drop", result.Action)
 	}
@@ -407,21 +342,7 @@ func TestInterceptStep_ResponseMatch(t *testing.T) {
 		},
 	}
 
-	go func() {
-		for i := 0; i < 100; i++ {
-			time.Sleep(time.Millisecond)
-			entries := queue.List()
-			if len(entries) > 0 {
-				if err := queue.Release(entries[0].ID, &common.HoldAction{Type: common.ActionRelease}); err != nil {
-					t.Errorf("Release error: %v", err)
-				}
-				return
-			}
-		}
-		t.Error("timed out waiting for held entry")
-	}()
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionRelease}))
 	if result.Action != Continue {
 		t.Errorf("ResponseMatch: got action %v, want Continue", result.Action)
 	}
@@ -459,23 +380,48 @@ func newCatchAllGRPCRule() grpcrules.InterceptRule {
 	}
 }
 
-// releaseFirst is a goroutine helper that waits for the first held entry to
-// appear in queue and applies action.
-func releaseFirst(t *testing.T, queue *common.HoldQueue, action *common.HoldAction) {
+// holdWaitTimeout bounds each wait in processWhileHeld. A missed hold would
+// otherwise block Process until the queue's own hold timeout (minutes).
+const holdWaitTimeout = 5 * time.Second
+
+// processWhileHeld runs step.Process(ctx, env) on a goroutine, waits on the
+// test goroutine for the envelope to be held in queue, calls resolve with
+// the held entry, and returns Process's Result. Both waits are bounded by
+// holdWaitTimeout and fail the test naming what was awaited. The context
+// passed to Process is cancelled at test cleanup, so a failed wait never
+// leaves Process blocked in the queue.
+func processWhileHeld(t *testing.T, ctx context.Context, step *InterceptStep, queue *common.HoldQueue, env *envelope.Envelope, resolve func(held *common.HeldEntry)) Result {
 	t.Helper()
-	go func() {
-		for i := 0; i < 100; i++ {
-			time.Sleep(time.Millisecond)
-			entries := queue.List()
-			if len(entries) > 0 {
-				if err := queue.Release(entries[0].ID, action); err != nil {
-					t.Errorf("Release error: %v", err)
-				}
-				return
-			}
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+
+	done := make(chan Result, 1)
+	go func() { done <- step.Process(ctx, env) }()
+
+	testutil.WaitFor(t, holdWaitTimeout, "the envelope to be held in the intercept queue", func() bool {
+		return queue.Len() > 0
+	})
+	resolve(queue.List()[0])
+
+	select {
+	case r := <-done:
+		return r
+	case <-time.After(holdWaitTimeout):
+		t.Fatalf("timed out after %s waiting for Process to return once the hold was resolved", holdWaitTimeout)
+		return Result{}
+	}
+}
+
+// releaseWith returns a processWhileHeld resolve func that releases the
+// held entry with action.
+func releaseWith(t *testing.T, queue *common.HoldQueue, action *common.HoldAction) func(*common.HeldEntry) {
+	t.Helper()
+	return func(held *common.HeldEntry) {
+		t.Helper()
+		if err := queue.Release(held.ID, action); err != nil {
+			t.Fatalf("Release: %v", err)
 		}
-		t.Error("timed out waiting for held entry")
-	}()
+	}
 }
 
 func TestInterceptStep_WS_Release(t *testing.T) {
@@ -493,9 +439,7 @@ func TestInterceptStep_WS_Release(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{Type: common.ActionRelease})
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionRelease}))
 	if result.Action != Continue {
 		t.Errorf("WS_Release: got action %v, want Continue", result.Action)
 	}
@@ -515,9 +459,7 @@ func TestInterceptStep_WS_Drop(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{Type: common.ActionDrop})
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionDrop}))
 	if result.Action != Drop {
 		t.Errorf("WS_Drop: got action %v, want Drop", result.Action)
 	}
@@ -545,12 +487,10 @@ func TestInterceptStep_WS_ModifyAndForward(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	if result.Action != Continue {
 		t.Errorf("WS_Modify: got action %v, want Continue", result.Action)
 	}
@@ -602,9 +542,7 @@ func TestInterceptStep_GRPCStart_Release(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{Type: common.ActionRelease})
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionRelease}))
 	if result.Action != Continue {
 		t.Errorf("GRPCStart_Release: got action %v, want Continue", result.Action)
 	}
@@ -680,9 +618,7 @@ func TestInterceptStep_GRPC_Drop_Terminator(t *testing.T) {
 				Message:   tt.msg,
 			}
 
-			releaseFirst(t, queue, &common.HoldAction{Type: common.ActionDrop})
-
-			result := step.Process(context.Background(), env)
+			result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionDrop}))
 			if !tt.wantRespond {
 				if result.Action != Drop {
 					t.Errorf("got action %v, want Drop", result.Action)
@@ -717,9 +653,7 @@ func TestInterceptStep_GRPCEnd_Receive_Hold(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{Type: common.ActionRelease})
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionRelease}))
 	if result.Action != Continue {
 		t.Errorf("GRPCEnd_Receive_Hold: got action %v, want Continue", result.Action)
 	}
@@ -869,12 +803,10 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_BlocksDestructiveBody(t *t
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	// USK-829: SafetyStep recheck on a modify_and_forward HTTPMessage now
 	// emits a Respond + synthetic 403 terminator (same conversion as a
 	// direct SafetyStep block on a Send-direction HTTPMessage).
@@ -925,12 +857,10 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_AllowsSafeBody(t *testing.
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	if result.Action != Continue {
 		t.Errorf("SafetyRecheck_Safe: got action %v, want Continue", result.Action)
 	}
@@ -975,12 +905,10 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_NilSafety_PassThrough(t *t
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	if result.Action != Continue {
 		t.Errorf("NilSafety: got action %v, want Continue", result.Action)
 	}
@@ -1015,12 +943,10 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_WS(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	if result.Action != Drop {
 		t.Errorf("WS_SafetyRecheck: got action %v, want Drop", result.Action)
 	}
@@ -1054,12 +980,10 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_GRPCData(t *testing.T) {
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	// USK-1202: the safety re-check forwards SafetyStep's native-gRPC
 	// terminator (Respond + GRPCEnd PERMISSION_DENIED) verbatim.
 	if result.Action != Respond {
@@ -1106,12 +1030,10 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_ReceiveDirection_Skip(t *t
 		},
 	}
 
-	releaseFirst(t, queue, &common.HoldAction{
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{
 		Type:     common.ActionModifyAndForward,
 		Modified: modifiedEnv,
-	})
-
-	result := step.Process(context.Background(), env)
+	}))
 	if result.Action != Continue {
 		t.Errorf("Receive_SafetyRecheck_Skip: got action %v, want Continue", result.Action)
 	}

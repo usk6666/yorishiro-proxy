@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1111,11 +1112,18 @@ func TestEngine_Run_ContextCancellation(t *testing.T) {
 		},
 	}
 
+	// entered is closed once the step's send is in flight, so the cancel
+	// below lands inside the step rather than before it starts.
+	entered := make(chan struct{})
+	var enterOnce sync.Once
 	sendFunc := func(ctx context.Context, _ *SendRequest) (*SendResponse, error) {
+		enterOnce.Do(func() { close(entered) })
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(5 * time.Second):
+			// Deliberate fallback: a send that ignores the cancel returns
+			// a success after 5s, which fails the status assertion below.
 			return &SendResponse{StatusCode: 200}, nil
 		}
 	}
@@ -1126,9 +1134,14 @@ func TestEngine_Run_ContextCancellation(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan struct{})
 	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
+		select {
+		case <-entered:
+			cancel()
+		case <-runDone:
+		}
 	}()
 
 	macro := &Macro{
@@ -1140,6 +1153,7 @@ func TestEngine_Run_ContextCancellation(t *testing.T) {
 	}
 
 	result, err := engine.Run(ctx, macro, nil)
+	close(runDone)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
