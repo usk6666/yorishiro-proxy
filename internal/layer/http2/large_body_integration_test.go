@@ -20,6 +20,7 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/pipeline"
 	"github.com/usk6666/yorishiro-proxy/internal/rules/common"
 	httprules "github.com/usk6666/yorishiro-proxy/internal/rules/http"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // USK-635 — N6.5 acceptance gate for HTTP/2.
@@ -148,11 +149,10 @@ func TestLargeBody_HTTP2_TransformReplacesDiskBackedBody(t *testing.T) {
 	}
 	assertH2Spilled(t, inspector, 1, h2LargeBodySize)
 
-	// Cleanup: allow backstop drain to run.
-	time.Sleep(200 * time.Millisecond)
-	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
-		t.Errorf("BodySpillDir has %d leftover files, want 0", sf)
-	}
+	// Cleanup: the backstop drain releases the spill file.
+	testutil.WaitFor(t, 5*time.Second, "spill files in BodySpillDir to be released", func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -250,10 +250,9 @@ func TestLargeBody_HTTP2_VariantRecordingPersistsBothVersions(t *testing.T) {
 		t.Errorf("modified variant missing %q", h2ReplaceWith)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
-		t.Errorf("BodySpillDir has %d leftover files, want 0", sf)
-	}
+	testutil.WaitFor(t, 5*time.Second, "spill files in BodySpillDir to be released", func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -301,13 +300,12 @@ func TestLargeBody_HTTP2_TempFileCleanupOnSessionEnd(t *testing.T) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 
-	// Give the stream teardown + backstop drain a brief window.
-	time.Sleep(500 * time.Millisecond)
-
 	assertH2Spilled(t, inspector, 1, h2LargeBodySize)
-	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
-		t.Errorf("BodySpillDir has %d leftover files after session, want 0 (temp file leak)", sf)
-	}
+	// Stream teardown + backstop drain release the spill file; a temp file
+	// leak keeps the count above zero until the deadline.
+	testutil.WaitFor(t, 5*time.Second, "spill files in BodySpillDir to be released after the session (temp file leak)", func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -424,10 +422,9 @@ func TestLargeBody_HTTP2_BufferedExceedsMaxBodySizeReturnsStreamError(t *testing
 	// alone still passes here, because Close frees the same buffers a moment
 	// later. The release at termination time is pinned by the unit test
 	// httpaggregator.TestAggregator_MaxBodySizeExceeded_ReleasesSpillAtTermination.
-	time.Sleep(200 * time.Millisecond)
-	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
-		t.Errorf("BodySpillDir has %d leftover files after MaxBodySize error, want 0", sf)
-	}
+	testutil.WaitFor(t, 5*time.Second, "spill files in BodySpillDir to be released after the MaxBodySize error", func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 }
 
 // TestLargeBody_HTTP2_StreamedOverMaxBodySizeReachesClient is Scenario 5
@@ -518,7 +515,7 @@ func TestLargeBody_HTTP2_FastPathNoTempFileBelowThreshold(t *testing.T) {
 
 	spillDir := t.TempDir()
 	bcfg := makeBuildCfgWithBody(t, nil, spillDir, h2SpillThresholdTest, 0)
-	proxyAddr, _ := startH2MITMProxy(t, ctx, bcfg, pipelineOpts{
+	proxyAddr, store := startH2MITMProxy(t, ctx, bcfg, pipelineOpts{
 		interceptEngine: interceptEngine,
 		holdQueue:       holdQueue,
 	})
@@ -569,8 +566,19 @@ func TestLargeBody_HTTP2_FastPathNoTempFileBelowThreshold(t *testing.T) {
 	}
 
 	<-doneReq
-	time.Sleep(200 * time.Millisecond)
-
+	// Negative check: wait until the stream is recorded as complete (the
+	// session has finished with the body), then count once. A spill file
+	// created on the fast path would still be present at that point.
+	testutil.WaitFor(t, 5*time.Second, "the fast-path stream to be recorded as complete", func() bool {
+		for _, st := range store.getStreams() {
+			for _, u := range store.getUpdates(st.ID) {
+				if u.State == "complete" {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
 		t.Errorf("BodySpillDir has %d files after session on fast path, want 0", sf)
 	}
@@ -648,10 +656,9 @@ func TestLargeBody_HTTP2_TrailersPreservedAfterDiskSpill(t *testing.T) {
 	}
 	assertH2Spilled(t, inspector, 1, h2LargeBodySize)
 
-	time.Sleep(200 * time.Millisecond)
-	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
-		t.Errorf("BodySpillDir has %d leftover files, want 0", sf)
-	}
+	testutil.WaitFor(t, 5*time.Second, "spill files in BodySpillDir to be released", func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -820,11 +827,10 @@ func TestLargeBody_HTTP2_ConcurrentStreamsIndependent(t *testing.T) {
 	}
 
 	// All BodyBuffers must have been released; zero leftover spill files.
-	time.Sleep(500 * time.Millisecond)
-	if sf := countH2SpillFiles(t, spillDir); sf != 0 {
-		t.Errorf("BodySpillDir has %d leftover files after %d concurrent streams, want 0 "+
-			"(per-stream BodyBuffer must be released individually)", sf, nStreams)
-	}
+	testutil.WaitFor(t, 5*time.Second, fmt.Sprintf("spill files in BodySpillDir to be released after %d concurrent streams "+
+		"(per-stream BodyBuffer must be released individually)", nStreams), func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 }
 
 // ---------------------------------------------------------------------------

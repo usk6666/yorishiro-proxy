@@ -27,6 +27,7 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/pipeline"
 	"github.com/usk6666/yorishiro-proxy/internal/rules/common"
 	httprules "github.com/usk6666/yorishiro-proxy/internal/rules/http"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 const (
@@ -205,15 +206,17 @@ func TestLargeBody_HTTP2_SafetyFilterMatchesDiskBackedBody(t *testing.T) {
 	// definitive assertion is that upstream never saw the request.
 	_ = doErr
 
-	// Give pipeline time to drain the drop.
-	time.Sleep(500 * time.Millisecond)
+	// The drop releases the spill file once the pipeline has drained it.
+	testutil.WaitFor(t, 5*time.Second, "spill files in BodySpillDir to be released after the safety drop", func() bool {
+		return countH2SpillFiles(t, spillDir) == 0
+	})
 
 	assertH2Spilled(t, inspector, 1, h2LargeBodySize)
+	// cli.Do returning is the reach signal for this negative: had the
+	// request been forwarded, the upstream handler counts the hit before it
+	// writes the response headers cli.Do waits for.
 	if h := upstreamHits.Load(); h != 0 {
 		t.Errorf("upstream handler fired %d times, want 0 (safety filter must block before stream open)", h)
-	}
-	if n := countH2SpillFiles(t, spillDir); n != 0 {
-		t.Errorf("BodySpillDir has %d leftover files after safety-drop, want 0", n)
 	}
 	// No Stream record is guaranteed because SafetyStep drops before
 	// RecordStep.createStream. No flow assertions needed; _ store elides the
