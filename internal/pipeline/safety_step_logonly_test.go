@@ -390,9 +390,7 @@ func TestInterceptStep_ModifyAndForward_SafetyRecheck_LogOnly(t *testing.T) {
 		Protocol:  envelope.ProtocolHTTP,
 		Message:   &envelope.HTTPMessage{Method: "POST", Path: "/api/query", Body: []byte("DROP TABLE users;")},
 	}
-	releaseFirst(t, queue, &common.HoldAction{Type: common.ActionModifyAndForward, Modified: modifiedEnv})
-
-	result := step.Process(context.Background(), env)
+	result := processWhileHeld(t, context.Background(), step, queue, env, releaseWith(t, queue, &common.HoldAction{Type: common.ActionModifyAndForward, Modified: modifiedEnv}))
 	if result.Action != Continue {
 		t.Fatalf("Action = %v, want Continue (log_only re-check must not block)", result.Action)
 	}

@@ -13,6 +13,7 @@ import (
 	"go.starlark.net/starlark"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // builtinHook wraps a Go function as a Starlark Callable suitable for
@@ -345,14 +346,17 @@ func TestDispatch_ContinueString_Explicit(t *testing.T) {
 func TestDispatch_ContextCancel_AbortsHook(t *testing.T) {
 	path := writeScript(t, `
 def h(msg, ctx):
+    print("yorishiro-test-hook-loop-entered")
     n = 0
     for _ in range(1000000000):
         n = n + 1
     return None
 register_hook("http", "on_request", h)
 `)
-	var logBuf bytes.Buffer
-	e := NewEngine(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	// CaptureLogger is a mutex-protected io.Writer: the test polls it while
+	// the Dispatch goroutine is still writing to it.
+	logs, _ := testutil.NewCaptureLogger()
+	e := NewEngine(slog.New(slog.NewJSONHandler(logs, nil)))
 	cfg := PluginConfig{Path: path, OnError: string(OnErrorAbort), MaxSteps: 1_000_000_000_000}
 	if err := e.LoadPlugins(context.Background(), []PluginConfig{cfg}); err != nil {
 		t.Fatalf("LoadPlugins: %v", err)
@@ -364,8 +368,6 @@ register_hook("http", "on_request", h)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	timer := time.AfterFunc(20*time.Millisecond, cancel)
-	defer timer.Stop()
 
 	type result struct {
 		out *HookOutcome
@@ -377,6 +379,13 @@ register_hook("http", "on_request", h)
 		out, err := e.Dispatch(ctx, hooks[0], env)
 		resCh <- result{out, err}
 	}()
+
+	// Cancel only once the hook is running its loop; its print() goes to
+	// the engine logger.
+	testutil.WaitFor(t, 5*time.Second, "the hook to report it entered its loop", func() bool {
+		return logs.Contains("yorishiro-test-hook-loop-entered")
+	})
+	cancel()
 
 	var res result
 	select {
@@ -392,7 +401,7 @@ register_hook("http", "on_request", h)
 	}
 
 	var sawCancel bool
-	for _, rec := range parseSlogJSONLines(t, logBuf.Bytes()) {
+	for _, rec := range parseSlogJSONLines(t, []byte(logs.Output())) {
 		if rec["msg"] != "pluginv2: hook returned error" {
 			continue
 		}
@@ -405,7 +414,7 @@ register_hook("http", "on_request", h)
 		}
 	}
 	if !sawCancel {
-		t.Errorf("no Warn log with %q in error; logs:\n%s", context.Canceled.Error(), logBuf.String())
+		t.Errorf("no Warn log with %q in error; logs:\n%s", context.Canceled.Error(), logs.Output())
 	}
 }
 

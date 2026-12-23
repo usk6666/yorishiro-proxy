@@ -35,12 +35,22 @@ func echoUpstream(t *testing.T) (string, *atomic.Int64) {
 // all, not just no bytes).
 func countingEchoUpstream(t *testing.T) (string, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
+	addr, received, accepts, _ := echoUpstreamConns(t)
+	return addr, received, accepts
+}
+
+// echoUpstreamConns is countingEchoUpstream that also counts the
+// connections whose echo loop ended, which happens when the peer closes
+// its side. Bytes relayed before that close are read first, so once closed
+// counts a connection, received is final for it.
+func echoUpstreamConns(t *testing.T) (string, *atomic.Int64, *atomic.Int64, *atomic.Int64) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen echo: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	var received, accepts atomic.Int64
+	var received, accepts, closed atomic.Int64
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -49,6 +59,7 @@ func countingEchoUpstream(t *testing.T) (string, *atomic.Int64, *atomic.Int64) {
 			}
 			accepts.Add(1)
 			go func(c net.Conn) {
+				defer closed.Add(1)
 				defer c.Close()
 				buf := make([]byte, 4096)
 				for {
@@ -66,7 +77,7 @@ func countingEchoUpstream(t *testing.T) (string, *atomic.Int64, *atomic.Int64) {
 			}(c)
 		}
 	}()
-	return ln.Addr().String(), &received, &accepts
+	return ln.Addr().String(), &received, &accepts, &closed
 }
 
 // rawAddrPort returns the numeric port of a host:port address.

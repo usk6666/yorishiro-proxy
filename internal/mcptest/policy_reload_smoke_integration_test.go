@@ -10,6 +10,7 @@ package mcptest_test
 import (
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,13 +28,29 @@ import (
 // served, so "blocked" is asserted as "never reached the upstream".
 func reloadTestUpstream(t *testing.T) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
-	var hits atomic.Int64
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv, hits, _ := reloadTestUpstreamConns(t)
+	return srv, hits
+}
+
+// reloadTestUpstreamConns is reloadTestUpstream that also counts the
+// server-side connections that reached http.StateClosed. net/http finishes
+// a request's handler before its connection reaches StateClosed, so once
+// closed counts a connection, hits is final for it.
+func reloadTestUpstreamConns(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Int64) {
+	t.Helper()
+	var hits, closed atomic.Int64
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		_, _ = io.WriteString(w, "policy-reload-upstream")
 	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed.Add(1)
+		}
+	}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	return srv, &hits
+	return srv, &hits, &closed
 }
 
 // reloadProxyClient sends HTTPS requests through the proxy via CONNECT.

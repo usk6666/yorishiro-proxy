@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // bootReloadHarness boots the harness with a policy file allowing
@@ -60,7 +61,7 @@ func splitHostPortInt(t *testing.T, addr string) (string, int) {
 // TestE2E_LiveConnReconcile_SOCKS5PassthroughCutOnReload is T2 /
 // acceptance criterion 2 (SOCKS5 passthrough).
 func TestE2E_LiveConnReconcile_SOCKS5PassthroughCutOnReload(t *testing.T) {
-	upstream, hits := reloadTestUpstream(t)
+	upstream, hits, closed := reloadTestUpstreamConns(t)
 	target := upstream.Listener.Addr().String()
 	h, policyPath := bootReloadHarness(t)
 	proxyAddr := startProxyWithPassthrough(t, h, "127.0.0.1")
@@ -75,7 +76,9 @@ func TestE2E_LiveConnReconcile_SOCKS5PassthroughCutOnReload(t *testing.T) {
 
 	reloadDenyLoopback(t, h, policyPath)
 	assertConnClosedWithin(t, c.br, c.SetReadDeadline, 5*time.Second)
-	time.Sleep(200 * time.Millisecond)
+	testutil.WaitFor(t, 5*time.Second, "the proxy to close the upstream leg of the cut tunnel", func() bool {
+		return closed.Load() >= 1
+	})
 	if got := hits.Load(); got != 1 {
 		t.Errorf("upstream hits after reload = %d, want 1", got)
 	}
@@ -88,7 +91,7 @@ func TestE2E_LiveConnReconcile_SOCKS5PassthroughCutOnReload(t *testing.T) {
 // so HostScopeStep would block a later chunk as well. echoUpstream lives
 // in raw_target_scope_smoke_integration_test.go.
 func TestE2E_LiveConnReconcile_BytechunkCutOnReload(t *testing.T) {
-	target, received := echoUpstream(t)
+	target, received, _, closed := echoUpstreamConns(t)
 	h, policyPath := bootReloadHarness(t)
 	proxyAddr := startProxyWithPassthrough(t, h)
 
@@ -112,7 +115,9 @@ func TestE2E_LiveConnReconcile_BytechunkCutOnReload(t *testing.T) {
 	before := received.Load()
 	_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	_, _ = c.Write([]byte{0x00, 0x02, 'r', 'a', 'w', '-', '2'})
-	time.Sleep(200 * time.Millisecond)
+	testutil.WaitFor(t, 5*time.Second, "the proxy to close the upstream leg of the cut tunnel", func() bool {
+		return closed.Load() >= 1
+	})
 	if got := received.Load(); got != before {
 		t.Errorf("echo upstream received %d bytes after the cut, want 0", got-before)
 	}
@@ -157,7 +162,7 @@ func TestE2E_LiveConnReconcile_WideningReloadCutsNothing(t *testing.T) {
 // criterion 5: an agent-layer deny added through the security tool closes
 // a live passthrough tunnel too.
 func TestE2E_LiveConnReconcile_AgentDenyCutsPassthrough(t *testing.T) {
-	upstream, hits := reloadTestUpstream(t)
+	upstream, hits, closed := reloadTestUpstreamConns(t)
 	target := upstream.Listener.Addr().String()
 	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
 	proxyAddr := startProxyWithPassthrough(t, h, "127.0.0.1")
@@ -177,7 +182,9 @@ func TestE2E_LiveConnReconcile_AgentDenyCutsPassthrough(t *testing.T) {
 		"params": map[string]any{"add_denies": []map[string]any{{"hostname": "127.0.0.1"}}},
 	})
 	assertConnClosedWithin(t, c.br, c.SetReadDeadline, 5*time.Second)
-	time.Sleep(200 * time.Millisecond)
+	testutil.WaitFor(t, 5*time.Second, "the proxy to close the upstream leg of the cut tunnel", func() bool {
+		return closed.Load() >= 1
+	})
 	if got := hits.Load(); got != 1 {
 		t.Errorf("upstream hits after agent deny = %d, want 1", got)
 	}
@@ -185,12 +192,13 @@ func TestE2E_LiveConnReconcile_AgentDenyCutsPassthrough(t *testing.T) {
 
 // wsPushUpstream is an HTTPS WebSocket server that, after the handshake,
 // pushes a text frame every 50ms until a write fails. pushes counts the
-// frames written.
-func wsPushUpstream(t *testing.T) (*httptest.Server, *atomic.Int64) {
+// frames written; exits counts the handler returns.
+func wsPushUpstream(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
-	var pushes atomic.Int64
+	var pushes, exits atomic.Int64
 	stop := make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer exits.Add(1)
 		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec
 		hj, ok := w.(http.Hijacker)
 		if !ok {
@@ -220,14 +228,14 @@ func wsPushUpstream(t *testing.T) (*httptest.Server, *atomic.Int64) {
 				return
 			}
 			pushes.Add(1)
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond) // paces the pushes; not synchronization
 		}
 	}))
 	t.Cleanup(func() {
 		close(stop)
 		srv.Close()
 	})
-	return srv, &pushes
+	return srv, &pushes, &exits
 }
 
 // TestE2E_LiveConnReconcile_MITMWebSocketPushStops is T7 / acceptance
@@ -235,7 +243,7 @@ func wsPushUpstream(t *testing.T) (*httptest.Server, *atomic.Int64) {
 // per-envelope Send check ever stops — ends when the reload denies the
 // host: the client connection closes and the upstream stops being read.
 func TestE2E_LiveConnReconcile_MITMWebSocketPushStops(t *testing.T) {
-	upstream, pushes := wsPushUpstream(t)
+	upstream, _, exits := wsPushUpstream(t)
 	target := upstream.Listener.Addr().String()
 	h, policyPath := bootReloadHarness(t)
 	proxyAddr := startProxyWithPassthrough(t, h)
@@ -282,26 +290,21 @@ func TestE2E_LiveConnReconcile_MITMWebSocketPushStops(t *testing.T) {
 	reloadDenyLoopback(t, h, policyPath)
 	assertConnClosedWithin(t, c.br, c.SetReadDeadline, 5*time.Second)
 
-	// The upstream leg is closed too: the server's pushes stop.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		before := pushes.Load()
-		time.Sleep(300 * time.Millisecond)
-		if pushes.Load() == before {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("upstream kept pushing frames after the cut (%d pushes)", pushes.Load())
-		}
-	}
+	// The upstream leg is closed too: the server's push loop hits a write
+	// error and its handler returns, so no more frames are pushed.
+	testutil.WaitFor(t, 5*time.Second, "the upstream WebSocket push loop to stop after the cut", func() bool {
+		return exits.Load() >= 1
+	})
 }
 
 // sseUpstream is a plain-HTTP server streaming one SSE event every 50ms
-// until the client goes away. events counts the events flushed.
-func sseUpstream(t *testing.T) (string, *atomic.Int64) {
+// until the client goes away. events counts the events flushed; exits
+// counts the handler returns.
+func sseUpstream(t *testing.T) (string, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
-	var events atomic.Int64
+	var events, exits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer exits.Add(1)
 		fl, ok := w.(http.Flusher)
 		if !ok {
 			http.Error(w, "no flush", http.StatusInternalServerError)
@@ -322,11 +325,11 @@ func sseUpstream(t *testing.T) (string, *atomic.Int64) {
 			}
 			fl.Flush()
 			events.Add(1)
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(50 * time.Millisecond) // paces the events; not synchronization
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv.Listener.Addr().String(), &events
+	return srv.Listener.Addr().String(), &events, &exits
 }
 
 // TestE2E_LiveConnReconcile_PlainForwardStreamCutOnReload: a plain-HTTP
@@ -334,7 +337,7 @@ func sseUpstream(t *testing.T) (string, *atomic.Int64) {
 // long-lived SSE response — is closed by the reload, and the upstream stops
 // streaming into it.
 func TestE2E_LiveConnReconcile_PlainForwardStreamCutOnReload(t *testing.T) {
-	target, events := sseUpstream(t)
+	target, _, exits := sseUpstream(t)
 	h, policyPath := bootReloadHarness(t)
 	proxyAddr := startProxyWithPassthrough(t, h)
 
@@ -368,17 +371,11 @@ func TestE2E_LiveConnReconcile_PlainForwardStreamCutOnReload(t *testing.T) {
 	reloadDenyLoopback(t, h, policyPath)
 	assertConnClosedWithin(t, br, c.SetReadDeadline, 5*time.Second)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		before := events.Load()
-		time.Sleep(300 * time.Millisecond)
-		if events.Load() == before {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("upstream kept streaming after the cut (%d events)", events.Load())
-		}
-	}
+	// The upstream leg is closed too: the SSE handler sees its request
+	// context end (or a write fail) and returns, so no more events stream.
+	testutil.WaitFor(t, 5*time.Second, "the upstream SSE handler to stop after the cut", func() bool {
+		return exits.Load() >= 1
+	})
 }
 
 // h2CountingUpstream is an HTTPS upstream that negotiates HTTP/2 and
@@ -449,17 +446,14 @@ func TestE2E_LiveConnReconcile_MITMHTTP2CutOnReload(t *testing.T) {
 	}
 
 	reloadDenyLoopback(t, h, policyPath)
-	deadline := time.Now().Add(5 * time.Second)
-	for !cc.State().Closed {
-		if time.Now().After(deadline) {
-			t.Fatalf("h2 client connection still open 5s after the policy change (state %+v)", cc.State())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 5*time.Second, "the h2 client connection to close after the policy change", func() bool {
+		return cc.State().Closed
+	})
 	if resp, err := get("/after"); err == nil {
 		t.Errorf("GET /after on the cut connection succeeded with status %d", resp.StatusCode)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// cc is closed, so RoundTrip("/after") fails before writing anything
+	// to the wire: no request can reach the upstream, and hits is final.
 	if got := hits.Load(); got != 1 {
 		t.Errorf("upstream hits after reload = %d, want 1 — the cut connection still carried a request", got)
 	}
