@@ -21,11 +21,6 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
 )
 
-const (
-	diffWSDeflateTakeover   = "permessage-deflate"
-	diffWSDeflateNoTakeover = "permessage-deflate; client_no_context_takeover; server_no_context_takeover"
-)
-
 // diffWSRandom is n deterministic pseudo-random bytes.
 func diffWSRandom(seed uint64, n int) []byte {
 	r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))

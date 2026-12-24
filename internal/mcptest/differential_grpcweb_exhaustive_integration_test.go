@@ -10,11 +10,82 @@ package mcptest_test
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
 )
+
+// diffGRPCWebPerMessageBody base64-encodes each frame on its own, with
+// padding, and concatenates the pieces (the shape some gRPC-Web
+// implementations stream).
+func diffGRPCWebPerMessageBody(t *testing.T, frames [][]byte) []byte {
+	t.Helper()
+	var out []byte
+	for _, f := range frames {
+		out = append(out, base64.StdEncoding.EncodeToString(f)...)
+	}
+	if bytes.IndexByte(bytes.TrimRight(out, "="), '=') < 0 {
+		t.Fatalf("per-message body %q has no padding inside it; pick other payload lengths", out)
+	}
+	return out
+}
+
+// diffGRPCWebH1Request is a grpc-web-js style request in absolute-form
+// with a canonical head.
+func diffGRPCWebH1Request(text bool, body []byte) func(string) []byte {
+	return diffGRPCWebH1RequestTimeout(text, body, diffGRPCWebTimeout)
+}
+
+// diffGRPCWebH1RequestTimeout is diffGRPCWebH1Request with the given
+// grpc-timeout value.
+func diffGRPCWebH1RequestTimeout(text bool, body []byte, timeout string) func(string) []byte {
+	return func(up string) []byte {
+		return []byte(fmt.Sprintf("POST http://%s%s HTTP/1.1\r\n"+
+			"Host: %s\r\n"+
+			"Content-Type: %s\r\n"+
+			"Accept: %s\r\n"+
+			"X-Grpc-Web: 1\r\n"+
+			"X-User-Agent: grpc-web-javascript/0.1\r\n"+
+			"grpc-timeout: %s\r\n"+
+			"grpc-accept-encoding: %s\r\n"+
+			"Content-Length: %d\r\n"+
+			"\r\n%s", up, diffGRPCWebPath, up, diffGRPCWebContentType(text), diffGRPCWebContentType(text),
+			timeout, diffGRPCWebAcceptEncoding, len(body), body))
+	}
+}
+
+func diffGRPCWebH1Response(text bool, body []byte) []byte {
+	return []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\n"+
+		"Content-Type: %s\r\n"+
+		"Access-Control-Expose-Headers: grpc-status,grpc-message\r\n"+
+		"X-Resp: r1\r\n"+
+		"grpc-accept-encoding: "+diffGRPCWebRespAcceptEncoding+"\r\n"+
+		"Content-Length: %d\r\n"+
+		"\r\n%s", diffGRPCWebContentType(text), len(body), body))
+}
+
+func runDiffGRPCWebH1(t *testing.T, spec mcptest.DifferentialGRPCWebH1Spec) mcptest.DifferentialGRPCWebH1Result {
+	t.Helper()
+	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
+	return h.AssertDifferentialGRPCWebH1(t, diffStartForwardProxy(t, h), spec)
+}
+
+func assertDiffGRPCWebH1Populated(t *testing.T, res mcptest.DifferentialGRPCWebH1Result, wantReq, wantResp int) {
+	t.Helper()
+	for name, b := range map[string][]byte{
+		"UpstreamViaDirect": res.UpstreamViaDirect,
+		"UpstreamViaProxy":  res.UpstreamViaProxy,
+		"ClientViaDirect":   res.ClientViaDirect,
+		"ClientViaProxy":    res.ClientViaProxy,
+	} {
+		if len(b) == 0 {
+			t.Errorf("Result.%s is empty", name)
+		}
+	}
+	assertDiffGRPCWebFrames(t, res.FlowID, res.RecordedRequestFrames, res.RecordedResponseFrames, wantReq, wantResp)
+}
 
 // T1: binary gRPC-Web over HTTP/1.1.
 func TestE2E_DifferentialGRPCWeb_H1_Binary(t *testing.T) {

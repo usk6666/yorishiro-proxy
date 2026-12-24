@@ -13,7 +13,6 @@ package mcptest_test
 // differential_grpc_exhaustive_integration_test.go (full tier only).
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
@@ -86,9 +85,6 @@ func diffGRPCResponse(trailers []mcptest.H2Field, data ...[]byte) mcptest.H2Mess
 
 // diffGRPCLPM is one uncompressed LPM carrying s.
 func diffGRPCLPM(s string) []byte { return mcptest.GRPCLPMBytes(0, []byte(s)) }
-
-// diffGRPCCat concatenates LPMs into one DATA frame.
-func diffGRPCCat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 // diffGRPCSplit cuts b at the given offsets into DATA frames.
 func diffGRPCSplit(b []byte, offsets ...int) [][]byte {

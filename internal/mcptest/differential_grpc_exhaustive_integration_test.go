@@ -8,11 +8,15 @@ package mcptest_test
 // full e2e tier (make test-e2e).
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
 )
+
+// diffGRPCCat concatenates LPMs into one DATA frame.
+func diffGRPCCat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 // TestE2E_DifferentialGRPC_UnparseableTimeout: a grpc-timeout the Layer
 // cannot parse ("soon") reaches the upstream verbatim and is recorded

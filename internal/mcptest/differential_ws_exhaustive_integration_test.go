@@ -16,6 +16,11 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
 )
 
+const (
+	diffWSDeflateTakeover   = "permessage-deflate"
+	diffWSDeflateNoTakeover = "permessage-deflate; client_no_context_takeover; server_no_context_takeover"
+)
+
 // diffWSDeflateSteps is the permessage-deflate script: at least three
 // repetitive compressed messages per direction (so a back-reference into
 // an earlier message is possible under context takeover), an
