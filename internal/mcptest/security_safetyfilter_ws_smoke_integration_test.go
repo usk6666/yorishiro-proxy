@@ -243,7 +243,7 @@ func TestE2E_SafetyFilter_BlocksDestructiveSQLPreset_WS(t *testing.T) {
 // wsUpstreamHostPort parses the httptest server URL ("https://h:p")
 // returned by mcptest into the "host:port" string the WS client must
 // reach via CONNECT. Mirrors grpcUpstreamHostPort in
-// grpc_dispatch_smoke_integration_test.go but kept inline so the WS
+// grpc_proxy_helpers_test.go but kept inline so the WS
 // smoke does not pick up an indirect dependency on the gRPC helpers.
 func wsUpstreamHostPort(t *testing.T, rawURL string) string {
 	t.Helper()

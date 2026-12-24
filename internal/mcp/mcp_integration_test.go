@@ -238,8 +238,10 @@ func proxyHTTPClient(proxyAddr string) *gohttp.Client {
 }
 
 // TestIntegration_FullLifecycle tests the complete MCP tool lifecycle:
-// proxy_start -> HTTP request through proxy -> query sessions -> query flow
-// -> execute replay -> execute delete_flows -> proxy_stop.
+// proxy_start -> query flows -> query flow -> delete_flows -> proxy_stop.
+// The GET through the proxy only seeds the flow the later steps query and
+// delete; HTTP/1.x forward reachability itself is covered by the
+// differential e2e (TestE2E_DifferentialHTTP1_ForwardBodylessGET).
 func TestIntegration_FullLifecycle(t *testing.T) {
 	upstreamAddr := startUpstreamServer(t)
 	env := setupIntegrationEnv(t)
@@ -264,22 +266,15 @@ func TestIntegration_FullLifecycle(t *testing.T) {
 		t.Errorf("manager addr = %q, proxy_start addr = %q", addr, startResult.ListenAddr)
 	}
 
-	// 2. Send an HTTP request through the proxy.
+	// 2. Send an HTTP request through the proxy to seed one flow.
 	client := proxyHTTPClient(startResult.ListenAddr)
 	targetURL := fmt.Sprintf("http://%s/api/test", upstreamAddr)
 	resp, err := client.Get(targetURL)
 	if err != nil {
 		t.Fatalf("GET through proxy: %v", err)
 	}
-	respBody, _ := io.ReadAll(resp.Body)
+	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-
-	if resp.StatusCode != gohttp.StatusOK {
-		t.Fatalf("upstream response status = %d, want %d", resp.StatusCode, gohttp.StatusOK)
-	}
-	if string(respBody) != "hello from upstream" {
-		t.Fatalf("upstream response body = %q, want %q", respBody, "hello from upstream")
-	}
 
 	// Wait for flow to be persisted.
 	time.Sleep(200 * time.Millisecond)
