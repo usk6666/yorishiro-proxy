@@ -1,4 +1,4 @@
-//go:build e2e && !e2e_smoke
+//go:build e2e
 
 package mcptest_test
 
@@ -9,6 +9,10 @@ package mcptest_test
 // recorded event fields against the oracle's reference parser. Every
 // event stream runs close-delimited (Connection: close and an open-ended
 // HTTP/1.1 head) and chunked.
+//
+// This file is in the smoke tier (merge gate). Only its representative
+// case is here; the other cases are in
+// differential_sse_exhaustive_integration_test.go (full tier only).
 
 import (
 	"strings"
@@ -226,31 +230,8 @@ func runDiffSSECorpus(t *testing.T, framing mcptest.DifferentialSSEFraming, opts
 	}
 }
 
-// TestE2E_DifferentialSSE_ConnectionClose: "Connection: close" head, the
-// body ends at the upstream's close.
-func TestE2E_DifferentialSSE_ConnectionClose(t *testing.T) {
-	runDiffSSECorpus(t, mcptest.DifferentialSSEConnectionClose, nil)
-}
-
-// TestE2E_DifferentialSSE_OpenEnded: an HTTP/1.1 head with no framing
-// header at all; the body is read until close.
-func TestE2E_DifferentialSSE_OpenEnded(t *testing.T) {
-	runDiffSSECorpus(t, mcptest.DifferentialSSEOpenEnded, nil)
-}
-
 // TestE2E_DifferentialSSE_Chunked: chunked framing with the corpus's
 // chunk sizes (events spanning chunks, chunks cut mid-line and mid-CRLF).
 func TestE2E_DifferentialSSE_Chunked(t *testing.T) {
 	runDiffSSECorpus(t, mcptest.DifferentialSSEChunked, nil)
-}
-
-// TestE2E_DifferentialSSE_ChunkedExtensionsAndTrailers: the same corpus
-// with a chunk extension on every size line (the last chunk's too) and a
-// trailer section. Both reach the h1-chunk overlay verbatim; the client
-// leg drops them (the only allowed difference).
-func TestE2E_DifferentialSSE_ChunkedExtensionsAndTrailers(t *testing.T) {
-	runDiffSSECorpus(t, mcptest.DifferentialSSEChunked, func(s *mcptest.DifferentialSSESpec) {
-		s.ChunkExt = "name=\"quoted;value\""
-		s.Trailers = "X-Checksum: abc\r\nx-trailer-two:  spaced \r\n"
-	})
 }

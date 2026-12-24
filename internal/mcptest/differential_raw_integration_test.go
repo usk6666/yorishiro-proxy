@@ -1,4 +1,4 @@
-//go:build e2e && !e2e_smoke
+//go:build e2e
 
 package mcptest_test
 
@@ -7,6 +7,10 @@ package mcptest_test
 // exchange between a real TCP client and a scripted upstream, and
 // AssertDifferentialRaw checks invariants (i)–(iii) on the concatenated
 // bytes per direction. Chunk boundaries are the only allowed difference.
+//
+// This file is in the smoke tier (merge gate). Only its representative
+// case is here; the other cases are in
+// differential_raw_exhaustive_integration_test.go (full tier only).
 
 import (
 	"bytes"
@@ -48,62 +52,6 @@ func TestE2E_DifferentialRaw_MultiRoundTrip(t *testing.T) {
 			{ClientSends: []byte("QUIT\r\n"), UpstreamSends: []byte("221 bye\r\n")},
 		},
 		MaxClientWrite: 4,
-	})
-	assertDiffRawResultPopulated(t, res)
-}
-
-// TestE2E_DifferentialRaw_AllByteValues: every byte value 0x00..0xFF from
-// the client, the reverse from the upstream, so nothing in the path or
-// the recording may treat any byte specially.
-func TestE2E_DifferentialRaw_AllByteValues(t *testing.T) {
-	up := make([]byte, 256)
-	down := make([]byte, 256)
-	for i := range 256 {
-		up[i] = byte(i)
-		down[i] = byte(255 - i)
-	}
-	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
-	res := h.AssertDifferentialRaw(t, mcptest.DifferentialRawSpec{
-		Steps: []mcptest.DifferentialRawStep{
-			{ClientSends: up, UpstreamSends: down},
-			{ClientSends: append(append([]byte(nil), up...), up...), UpstreamSends: append(append([]byte(nil), down...), down...)},
-		},
-		MaxUpstreamWrite: 100,
-	})
-	assertDiffRawResultPopulated(t, res)
-}
-
-// TestE2E_DifferentialRaw_SmugglingLookalike: HTTP-looking, malformed
-// input — duplicate Content-Length, CL+TE, a bare LF, an obs-fold header
-// and a pipelined second request — and a malformed HTTP-looking response
-// pass through the raw relay byte-for-byte, unparsed and unnormalised.
-func TestE2E_DifferentialRaw_SmugglingLookalike(t *testing.T) {
-	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
-	res := h.AssertDifferentialRaw(t, mcptest.DifferentialRawSpec{
-		Steps: []mcptest.DifferentialRawStep{
-			{
-				ClientSends: []byte("POST /a HTTP/1.1\r\n" +
-					"Host: smuggle.example\r\n" +
-					"Content-Length: 6\r\n" +
-					"content-length: 11\r\n" +
-					"Transfer-Encoding: chunked\r\n" +
-					"X-Fold: first\r\n" +
-					"  continued\n" +
-					"\r\n" +
-					"0\r\n\r\n" +
-					"GET /admin HTTP/1.1\nHost: internal\n\n"),
-				UpstreamSends: []byte("HTTP/1.1 200 OK\r\n" +
-					"Content-Length: 2\r\n" +
-					"Content-Length: 5\r\n" +
-					"Transfer-Encoding: identity, chunked\n" +
-					"\r\n" +
-					"hi\r\nHTTP/1.1 404 Nope\n\n"),
-			},
-			{
-				ClientSends:   []byte("GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding : chunked\r\n\r\nzz\r\n"),
-				UpstreamSends: []byte("HTTP/1.0 999\r\n\r\n"),
-			},
-		},
 	})
 	assertDiffRawResultPopulated(t, res)
 }
