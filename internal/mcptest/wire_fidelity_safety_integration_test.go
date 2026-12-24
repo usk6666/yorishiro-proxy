@@ -142,14 +142,16 @@ func TestE2E_WireFidelity_SafetyInputBlocksOutputMasksOnlyMCP(t *testing.T) {
 	if !bytes.HasPrefix(blockResp, []byte("HTTP/1.1 403 ")) {
 		t.Errorf("blocked request: client read %q, want a 403 response", blockResp)
 	}
-	// The 403 is written instead of forwarding; give a (wrongly)
-	// forwarded request time to reach the upstream before counting.
-	time.Sleep(100 * time.Millisecond)
+	auditID := wireFidelityWaitBlocked(t, h)
+	wireFidelityAssertBlockedStored(t, store, auditID)
+	// Best-effort negative check: the 403 and the audit Stream above are
+	// the primary evidence of the block. Counted after the audit row (which
+	// is written after the drop decision), with a short grace period for a
+	// (wrongly) forwarded request to reach the upstream.
+	time.Sleep(50 * time.Millisecond)
 	if got := up.hitCount(); got != hitsBefore {
 		t.Errorf("upstream read %d requests after the blocked one, want %d", got, hitsBefore)
 	}
-	auditID := wireFidelityWaitBlocked(t, h)
-	wireFidelityAssertBlockedStored(t, store, auditID)
 }
 
 func wireFidelityOpenStore(t *testing.T, path string) *flow.SQLiteStore {
@@ -208,6 +210,21 @@ func wireFidelityAssertStored(t *testing.T, store *flow.SQLiteStore, streamID st
 	}
 	if !bytes.Equal(recvs[0].RawBytes, resp) {
 		t.Errorf("store %s: receive RawBytes:\n got  %q\n want %q", when, recvs[0].RawBytes, resp)
+	}
+	// The L7 Body column must hold the wire body too: query(messages) reads
+	// it, so a mask applied there would otherwise pass as the expected view.
+	for _, c := range []struct {
+		dir  string
+		got  []byte
+		wire []byte
+	}{{"send", sends[0].Body, req}, {"receive", recvs[0].Body, resp}} {
+		split, err := splitHTTP1Message(c.wire)
+		if err != nil {
+			t.Fatalf("split %s wire bytes: %v", c.dir, err)
+		}
+		if !bytes.Equal(c.got, split.Body) {
+			t.Errorf("store %s: %s Body:\n got  %q\n want %q", when, c.dir, c.got, split.Body)
+		}
 	}
 }
 
