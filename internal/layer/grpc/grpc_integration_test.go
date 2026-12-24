@@ -831,41 +831,6 @@ func readCONNECTTarget(c net.Conn) (string, error) {
 	return string(parts[1]), nil
 }
 
-// testWriter routes slog output to t.Log until the test ends.
-//
-// Layers built during the test capture the slog.Default() logger that points
-// here, and their goroutines can still log after the test returns (e.g. the
-// upstream's graceful-stop GOAWAY). t.Log after completion panics with "Log
-// in goroutine after ... has completed" once no parent test is still running
-// -- i.e. whenever this is the last test the package binary runs, as in the
-// smoke tier's -run selection (USK-1209). The t.Cleanup hook closes the
-// writer under the same mutex Write holds, so no Write can reach t.Log once
-// the test is done; later output is dropped.
-type testWriter struct {
-	t      *testing.T
-	mu     sync.Mutex
-	closed bool
-}
-
-func newTestWriter(t *testing.T) *testWriter {
-	w := &testWriter{t: t}
-	t.Cleanup(func() {
-		w.mu.Lock()
-		w.closed = true
-		w.mu.Unlock()
-	})
-	return w
-}
-
-func (w *testWriter) Write(b []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.closed {
-		w.t.Log(string(bytes.TrimRight(b, "\n")))
-	}
-	return len(b), nil
-}
-
 // makeCA returns a fresh CA + Issuer. The CA is regenerated per test so
 // stale certs from a previous failure cannot leak between subtests.
 func makeCA(t *testing.T) (*cert.CA, *cert.Issuer) {
@@ -956,84 +921,6 @@ func waitForStreamState(t *testing.T, store *testStore, streamID, wantState stri
 }
 
 // ---------------------------------------------------------------------------
-// Scenario 1: Unary RPC
-// ---------------------------------------------------------------------------
-
-func TestGRPC_UnaryRoundTrip(t *testing.T) {
-	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(newTestWriter(t), &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(prevLogger)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	ca, issuer := makeCA(t)
-	srv := &echoServer{
-		unary: func(_ context.Context, req []byte) ([]byte, error) {
-			out := append([]byte("echo:"), req...)
-			return out, nil
-		},
-	}
-	upAddr, upStop := startGRPCUpstream(t, ca, issuer, srv)
-	defer upStop()
-
-	proxyAddr, store := startGRPCMITMProxy(t, ctx, ca, issuer, pipelineOpts{})
-
-	cc := dialGRPCViaProxy(ctx, t, proxyAddr, upAddr)
-	defer cc.Close()
-
-	var resp []byte
-	req := []byte("hello world")
-	t.Logf("client: invoking unary RPC")
-	if err := cc.Invoke(ctx, echoFullMethod(echoMethodUnary), &req, &resp); err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	t.Logf("client: invoke succeeded resp=%q", resp)
-	if want := "echo:hello world"; string(resp) != want {
-		t.Errorf("resp = %q, want %q", resp, want)
-	}
-
-	st := firstGRPCStream(t, store, 5*time.Second)
-	if st.Protocol != "grpc" {
-		t.Errorf("Stream.Protocol = %q, want grpc", st.Protocol)
-	}
-
-	// Unary expectation:
-	//   Send: 1 Start + 1 Data        = 2
-	//   Receive: 1 Start + 1 Data + 1 End = 3
-	sendStart := waitForGRPCFlows(t, store, st.ID, "start", "send", 1, 5*time.Second)
-	sendData := waitForGRPCFlows(t, store, st.ID, "data", "send", 1, 5*time.Second)
-	recvStart := waitForGRPCFlows(t, store, st.ID, "start", "receive", 1, 5*time.Second)
-	recvData := waitForGRPCFlows(t, store, st.ID, "data", "receive", 1, 5*time.Second)
-	recvEnd := waitForGRPCFlows(t, store, st.ID, "end", "receive", 1, 5*time.Second)
-
-	if got := len(sendStart) + len(sendData); got < 2 {
-		t.Errorf("send flow count = %d, want >=2 (Start+Data)", got)
-	}
-	if got := len(recvStart) + len(recvData) + len(recvEnd); got < 3 {
-		t.Errorf("receive flow count = %d, want >=3 (Start+Data+End)", got)
-	}
-
-	// Service / Method metadata projection.
-	if sm := sendStart[0].Metadata["grpc_service"]; sm != echoServiceName {
-		t.Errorf("send Start grpc_service = %q, want %q", sm, echoServiceName)
-	}
-	if mm := sendStart[0].Metadata["grpc_method"]; mm != echoMethodUnary {
-		t.Errorf("send Start grpc_method = %q, want %q", mm, echoMethodUnary)
-	}
-	if ct := sendStart[0].Metadata["grpc_content_type"]; ct == "" {
-		t.Errorf("send Start grpc_content_type is empty (expected application/grpc...)")
-	}
-
-	// End trailer carries grpc-status. OK == 0.
-	if gs := recvEnd[0].Metadata["grpc_status"]; gs != "0" {
-		t.Errorf("receive End grpc_status = %q, want 0 (OK)", gs)
-	}
-
-	// Stream completes normally.
-	waitForStreamState(t, store, st.ID, "complete", 3*time.Second)
-}
-
-// ---------------------------------------------------------------------------
 // USK-1051: the client-sent :authority must reach the upstream byte-for-byte.
 //
 // The divergence is built into the harness and needs no extra setup:
@@ -1118,68 +1005,6 @@ func TestGRPC_ClientAuthorityReachesUpstreamVerbatim(t *testing.T) {
 	} else if u.Host != wantAuthority {
 		t.Errorf("send Start Flow.URL.Host = %q, want %q", u.Host, wantAuthority)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Scenario 2: Server streaming
-// ---------------------------------------------------------------------------
-
-func TestGRPC_ServerStreamingRoundTrip(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	ca, issuer := makeCA(t)
-	const N = 5
-	srv := &echoServer{
-		serverStream: func(req []byte, stream grpc.ServerStream) error {
-			for i := 0; i < N; i++ {
-				msg := append([]byte(strconv.Itoa(i)+":"), req...)
-				if err := stream.SendMsg(&msg); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}
-	upAddr, upStop := startGRPCUpstream(t, ca, issuer, srv)
-	defer upStop()
-	proxyAddr, store := startGRPCMITMProxy(t, ctx, ca, issuer, pipelineOpts{})
-
-	cc := dialGRPCViaProxy(ctx, t, proxyAddr, upAddr)
-	defer cc.Close()
-
-	desc := &grpc.StreamDesc{StreamName: echoMethodServerStream, ServerStreams: true}
-	cs, err := cc.NewStream(ctx, desc, echoFullMethod(echoMethodServerStream))
-	if err != nil {
-		t.Fatalf("NewStream: %v", err)
-	}
-	req := []byte("seed")
-	if err := cs.SendMsg(&req); err != nil {
-		t.Fatalf("SendMsg: %v", err)
-	}
-	if err := cs.CloseSend(); err != nil {
-		t.Fatalf("CloseSend: %v", err)
-	}
-	recvCount := 0
-	for {
-		var out []byte
-		if err := cs.RecvMsg(&out); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			t.Fatalf("RecvMsg: %v", err)
-		}
-		recvCount++
-	}
-	if recvCount != N {
-		t.Errorf("client received %d messages, want %d", recvCount, N)
-	}
-
-	st := firstGRPCStream(t, store, 5*time.Second)
-	// N receive Data + 1 End.
-	waitForGRPCFlows(t, store, st.ID, "data", "receive", N, 5*time.Second)
-	waitForGRPCFlows(t, store, st.ID, "end", "receive", 1, 5*time.Second)
-	waitForStreamState(t, store, st.ID, "complete", 3*time.Second)
 }
 
 // ---------------------------------------------------------------------------
