@@ -134,7 +134,14 @@ func (e *RequestHeadError) Release() {
 	if e == nil {
 		return
 	}
-	e.releaseOnce.Do(func() {})
+	e.releaseOnce.Do(func() {
+		if e.BodyBuffer != nil {
+			_ = e.BodyBuffer.Release()
+		}
+		if e.RawBodyBuffer != nil {
+			_ = e.RawBodyBuffer.Release()
+		}
+	})
 }
 
 // ApplyPartialRequest copies what perr observed into e: the received bytes

@@ -2160,6 +2160,7 @@ var httpAnomalyKeys = map[envelope.AnomalyType]string{
 	envelope.AnomalyRawBodyTruncated:      "http_anomaly_raw_body_truncated",
 	envelope.AnomalyTruncatedBody:         "http_anomaly_truncated_body",
 	envelope.AnomalyRawHeaderTruncated:    "http_anomaly_raw_header_truncated",
+	envelope.AnomalyBodyTooLarge:          "http_anomaly_body_too_large",
 	// HTTP/2 receive-side anomalies emitted by the aggregator on parse.
 	envelope.H2DuplicatePseudoHeader:    "http_anomaly_h2_duplicate_pseudo_header",
 	envelope.H2PseudoHeaderAfterRegular: "http_anomaly_h2_pseudo_header_after_regular",
@@ -2184,6 +2185,14 @@ func HTTPAnomalyMetadataKeys() map[envelope.AnomalyType]string {
 		out[k] = v
 	}
 	return out
+}
+
+// HTTPAnomalyMetadataKey returns the flow Metadata key RecordStep records
+// an HTTP anomaly of type t under, including the namespaced fallback for
+// an unknown type. Recorders that build HTTP flows outside the Pipeline
+// (the proxy-closed request recorder, USK-1422) use it so their keys match.
+func HTTPAnomalyMetadataKey(t envelope.AnomalyType) string {
+	return httpAnomalyMetadataKey(t)
 }
 
 // httpAnomalyMetadataKey returns the stable Metadata key under which an

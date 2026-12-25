@@ -134,8 +134,9 @@ func TestHTTP1_RequestBodyStreaming_SafetyBodyRuleJudgesWholeBody(t *testing.T) 
 
 // TestHTTP1_RequestBodyStreaming_SafetyBodyRuleOverMaxBodySize (T6): with
 // a Safety body-target rule loaded, a request body over max_body_size is
-// still buffered, so it fails as before: the connection closes without a
-// response and the upstream reads no byte.
+// still buffered, so it is refused: since USK-1422 the client is answered
+// 413 Content Too Large with Connection: close, the connection then ends,
+// and the upstream reads no byte.
 func TestHTTP1_RequestBodyStreaming_SafetyBodyRuleOverMaxBodySize(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -164,8 +165,9 @@ func TestHTTP1_RequestBodyStreaming_SafetyBodyRuleOverMaxBodySize(t *testing.T) 
 	if errors.As(err, &ne) && ne.Timeout() {
 		t.Fatalf("connection still open after the over-cap body: %v", err)
 	}
-	if len(got) != 0 {
-		t.Errorf("client received %q, want no response (the over-cap body fails before any)", got)
+	if !bytes.HasPrefix(got, []byte("HTTP/1.1 413 Content Too Large\r\n")) ||
+		!bytes.Contains(got, []byte("\r\nConnection: close\r\n")) {
+		t.Errorf("client received %q, want a 413 Content Too Large with Connection: close", got)
 	}
 	select {
 	case <-sessionDone:

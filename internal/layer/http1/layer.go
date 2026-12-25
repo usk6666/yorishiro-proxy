@@ -739,13 +739,17 @@ func (l *Layer) spawnLoopSend() {
 			// contract existing consumers rely on.
 			var head *RequestHeadError
 			if errors.As(perr, &head) {
+				ch.termMu.Lock()
 				ch.queuedErr = perr
+				ch.termMu.Unlock()
 			}
 			// Yield the channel so consumers see the terminal state, then
 			// exit (the conn is unlikely to recover from a parse error).
 			select {
 			case l.chOut <- ch:
 			case <-l.closed:
+				// Never handed out: free what the error holds (USK-1422).
+				ch.releaseQueuedErr()
 			}
 			return
 		}

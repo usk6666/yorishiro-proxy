@@ -756,9 +756,7 @@ func (c *channel) nextSend(_ context.Context) (*envelope.Envelope, error) {
 		return c.nextSendDeferred()
 	}
 
-	if c.queuedErr != nil {
-		err := c.queuedErr
-		c.queuedErr = nil
+	if err := c.takeQueuedErr(); err != nil {
 		return nil, err
 	}
 	if c.delivered {
@@ -1009,6 +1007,7 @@ func (c *channel) Send(ctx context.Context, env *envelope.Envelope) error {
 // nextSendDeferred releases the reader once the parse returns.
 func (c *channel) Close() error {
 	c.markTerminated(io.EOF)
+	c.releaseQueuedErr()
 	c.closeResponseReady()
 	c.tryReleaseIdleReader()
 	c.closeBodyStream()
@@ -1276,6 +1275,12 @@ func (c *channel) bufferRequestBody(rawReq *parser.RawRequest, env *envelope.Env
 	configureRawBodySpill(rawReq.Body, c.bodyOpts)
 
 	bb, body, err := c.drainBody(rawReq.Body, probe)
+	var tooLarge *bodyTooLargeError
+	if errors.As(err, &tooLarge) {
+		// USK-1422: refuse with 413; the error owns the body read so far
+		// and the raw-body capture, so the refusal can be recorded.
+		return c.refuseBodyTooLarge(rawReq, env, msg, tooLarge)
+	}
 	if err != nil {
 		// USK-772: the parser body reader's bodyCaptureSink may have
 		// promoted to a temp file before readBodyWithThreshold tripped its
@@ -2197,8 +2202,10 @@ func (c *channel) writeBody(msg *envelope.HTTPMessage) error {
 // past spillThreshold. parserBody is the parser body reader r reads from
 // (r itself, or behind a probe's prefix): a read error it flagged as a cut
 // (bodyEndedOrCut; USK-1412) ends the body with the bytes received. nil
-// parserBody treats only io.EOF / io.ErrUnexpectedEOF as the end.
-func readBodyWithThreshold(r, parserBody io.Reader, spillDir string, spillThreshold, maxBody int64) (bb *bodybuf.BodyBuffer, body []byte, retErr error) {
+// parserBody treats only io.EOF / io.ErrUnexpectedEOF as the end. A body
+// over maxBody yields a *bodyTooLargeError holding its leading maxBody
+// bytes (USK-1422).
+func readBodyWithThreshold(r, parserBody io.Reader, spillDir string, spillThreshold, maxBody int64) (*bodybuf.BodyBuffer, []byte, error) {
 	if r == nil {
 		return nil, nil, nil
 	}
@@ -2223,32 +2230,30 @@ func readBodyWithThreshold(r, parserBody io.Reader, spillDir string, spillThresh
 	if readErr != nil {
 		return nil, nil, fmt.Errorf("http1: read body: %w", readErr)
 	}
+	if int64(n) > maxBody {
+		// spillThreshold >= maxBody: the in-memory read already proved
+		// the overflow (USK-1422). Keep only the leading maxBody bytes.
+		return nil, nil, &bodyTooLargeError{body: append([]byte(nil), scratch[:maxBody]...), max: maxBody}
+	}
 
 	bb, err := bodybuf.NewFile(spillDir, config.BodySpillPrefix, maxBody)
 	if err != nil {
 		return nil, nil, fmt.Errorf("http1: create body file: %w", err)
 	}
-	defer func() {
-		if retErr != nil && bb != nil {
-			_ = bb.Release()
-			bb = nil
-		}
-	}()
-
 	if _, werr := bb.Write(scratch[:n]); werr != nil {
-		if errors.Is(werr, bodybuf.ErrMaxSizeExceeded) {
-			return nil, nil, &layer.StreamError{
-				Code:   layer.ErrorInternalError,
-				Reason: "http1: body exceeds max size",
-			}
-		}
+		_ = bb.Release()
 		return nil, nil, fmt.Errorf("http1: write body: %w", werr)
 	}
-
-	if _, cerr := io.Copy(bb, r); cerr != nil && !bodyEndedOrCut(parserBody, cerr) {
-		return nil, nil, bodyWriteErr(cerr)
+	// USK-1422: bb never receives a byte past maxBody, so a body over the
+	// limit keeps its leading maxBody bytes (bodybuf would discard the
+	// whole file on an over-cap write).
+	if err := fillCapped(bb, r, parserBody, maxBody); err != nil {
+		var tooLarge *bodyTooLargeError
+		if !errors.As(err, &tooLarge) {
+			_ = bb.Release()
+		}
+		return nil, nil, err
 	}
-
 	return bb, nil, nil
 }
 
@@ -2527,7 +2532,8 @@ func concatWireBytes(headerBytes, bodyBytes []byte) []byte {
 
 // drainBody reads a message body into memory or a spilled
 // BodyBuffer (readBodyWithThreshold), continuing behind a BufferUpTo probe
-// when there is one. On error a probe's spilled copy is released.
+// when there is one. On error a probe's spilled copy is released, except
+// that a *bodyTooLargeError (USK-1422) holds it.
 func (c *channel) drainBody(r io.Reader, probe *probedBody) (*bodybuf.BodyBuffer, []byte, error) {
 	switch {
 	case probe == nil:
@@ -2536,9 +2542,12 @@ func (c *channel) drainBody(r io.Reader, probe *probedBody) (*bodybuf.BodyBuffer
 		return probe.bb, probe.body, nil
 	case probe.bb != nil:
 		bb := probe.bb
-		if _, err := io.Copy(bb, r); err != nil && !bodyEndedOrCut(r, err) {
-			_ = bb.Release()
-			return nil, nil, bodyWriteErr(err)
+		if err := fillCapped(bb, r, r, c.maxBodySize()); err != nil {
+			var tooLarge *bodyTooLargeError
+			if !errors.As(err, &tooLarge) {
+				_ = bb.Release()
+			}
+			return nil, nil, err
 		}
 		return bb, nil, nil
 	default:
@@ -2564,6 +2573,13 @@ func (c *channel) assembleResponseBody(rawResp *parser.RawResponse, probe *probe
 	configureRawBodySpill(rawResp.Body, c.bodyOpts)
 
 	bb, body, err := c.drainBody(rawResp.Body, probe)
+	var tooLarge *bodyTooLargeError
+	if errors.As(err, &tooLarge) {
+		// A buffered response over max_body_size still fails the
+		// exchange (USK-1422 records only the request side).
+		tooLarge.release()
+		err = tooLarge.streamError()
+	}
 	if err != nil {
 		// USK-772: same rationale as parseRequest — release any spilled
 		// raw-body temp file the parser sink had already promoted before

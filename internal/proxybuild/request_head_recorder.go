@@ -43,8 +43,10 @@ type requestHeadRecorder func(ctx context.Context, f requestHeadFailure)
 
 // buildRequestHeadRecorder returns the recorder for request heads the
 // proxy itself closed before an Envelope existed (USK-1181): the request
-// head deadline expired after bytes arrived, or the request line / header
-// section exceeded a parser limit and the proxy answered 414 / 431.
+// head deadline expired after bytes arrived, the request line / header
+// section exceeded a parser limit and the proxy answered 414 / 431, or a
+// body that had to be buffered exceeded max_body_size and the proxy
+// answered 413 (USK-1422).
 // Without a record a client of a transparent gateway — which does not know
 // a proxy is there — has no way to learn why its connection was dropped.
 //
@@ -61,7 +63,14 @@ type requestHeadRecorder func(ctx context.Context, f requestHeadFailure)
 //     raw_truncated="true" when the cap cut the capture. Method / URL /
 //     headers are a best-effort overlay, set only when the request line
 //     was complete; RawBytes is authoritative.
-//   - Receive Flow (sequence 1), only when the 414 / 431 was written:
+//   - For a buffered request body over max_body_size (USK-1422,
+//     RequestBodyTooLarge, 413) the send Flow also carries Body = the
+//     leading max_body_size decoded bytes (BodyTruncated=true), RawBytes =
+//     header section + the leading body wire bytes, both cut at
+//     max_record_body_size (recordCap) like RecordStep, and the request's
+//     anomalies under the RecordStep keys (http_anomaly_body_too_large,
+//     http_anomaly_raw_body_truncated, ...).
+//   - Receive Flow (sequence 1), only when the 414 / 431 / 413 was written:
 //     RawBytes = the exact bytes written, StatusCode, Metadata
 //     proxy_generated="true" (mirrors the USK-829 proxy-generated 403).
 //
@@ -82,6 +91,7 @@ func buildRequestHeadRecorder(store flow.Writer, scope *flow.RecordScope, listen
 	if logger == nil {
 		logger = slog.Default()
 	}
+	recordCap = resolveRecordCap(recordCap)
 	return func(connCtx context.Context, f requestHeadFailure) {
 		head := f.Head
 		if head == nil || head.Reason == "" {
@@ -97,36 +107,8 @@ func buildRequestHeadRecorder(store flow.Writer, scope *flow.RecordScope, listen
 			return
 		}
 
-		connID := f.ConnID
-		if connID == "" {
-			connID = connector.GenerateConnID()
-		}
-		started := head.Started
-		if started.IsZero() {
-			started = time.Now()
-		}
-		st := &flow.Stream{
-			ID:            uuid.New().String(),
-			ConnID:        connID,
-			Protocol:      string(envelope.ProtocolHTTP),
-			Scheme:        head.Scheme,
-			State:         "error",
-			FailureReason: string(head.Reason),
-			Timestamp:     started,
-			Duration:      time.Since(started),
-			Tags:          requestHeadTags(f, head, listenerName),
-			ListenerName:  listenerName,
-			// ServerAddr stays empty: no upstream socket peer existed for
-			// this head. The requested destination is Tags["target"],
-			// which query filter.host also matches.
-			ConnInfo: &flow.ConnectionInfo{
-				ClientAddr: f.ClientAddr,
-			},
-		}
-
-		// USK-1318: on a transparent connection the original destination
-		// is recorded like on every other transparent Stream.
-		st.Tags = withOriginalDstTag(connCtx, st.Tags)
+		st := requestHeadStream(connCtx, f, head, listenerName)
+		connID := st.ConnID
 
 		ctx, cancel := context.WithTimeout(context.Background(), requestHeadRecordTimeout)
 		defer cancel()
@@ -135,7 +117,15 @@ func buildRequestHeadRecorder(store flow.Writer, scope *flow.RecordScope, listen
 				"listener", listenerName, "conn_id", connID, "target", f.Target, "error", err)
 			return
 		}
-		if err := store.SaveFlow(ctx, requestHeadSendFlow(st, head, authority)); err != nil {
+		send := requestHeadSendFlow(st, head, authority)
+		if head.Reason == http1.RequestBodyTooLarge {
+			if err := projectRefusedRequestBody(ctx, send, head, recordCap); err != nil {
+				// Flow body data loss — operator-visible event.
+				logger.Warn("proxybuild: refused request body could not be read for recording",
+					"listener", listenerName, "stream_id", st.ID, "error", err)
+			}
+		}
+		if err := store.SaveFlow(ctx, send); err != nil {
 			logger.Error("proxybuild: proxy-closed request head flow save failed",
 				"listener", listenerName, "stream_id", st.ID, "direction", "send", "error", err)
 		}
@@ -146,6 +136,42 @@ func buildRequestHeadRecorder(store flow.Writer, scope *flow.RecordScope, listen
 			}
 		}
 	}
+}
+
+// requestHeadStream builds the error Stream for a proxy-closed request
+// head (or refused request body).
+func requestHeadStream(connCtx context.Context, f requestHeadFailure, head *http1.RequestHeadError, listenerName string) *flow.Stream {
+	connID := f.ConnID
+	if connID == "" {
+		connID = connector.GenerateConnID()
+	}
+	started := head.Started
+	if started.IsZero() {
+		started = time.Now()
+	}
+	st := &flow.Stream{
+		ID:            uuid.New().String(),
+		ConnID:        connID,
+		Protocol:      string(envelope.ProtocolHTTP),
+		Scheme:        head.Scheme,
+		State:         "error",
+		FailureReason: string(head.Reason),
+		Timestamp:     started,
+		Duration:      time.Since(started),
+		Tags:          requestHeadTags(f, head, listenerName),
+		ListenerName:  listenerName,
+		// ServerAddr stays empty: no upstream socket peer existed for
+		// this head. The requested destination is Tags["target"],
+		// which query filter.host also matches.
+		ConnInfo: &flow.ConnectionInfo{
+			ClientAddr: f.ClientAddr,
+		},
+	}
+
+	// USK-1318: on a transparent connection the original destination
+	// is recorded like on every other transparent Stream.
+	st.Tags = withOriginalDstTag(connCtx, st.Tags)
+	return st
 }
 
 // requestHeadInScope applies capture_scope to a request head that never
@@ -222,6 +248,7 @@ func requestHeadSendFlow(st *flow.Stream, head *http1.RequestHeadError, authorit
 	if head.RawTruncated {
 		fl.Metadata["raw_truncated"] = "true"
 	}
+	projectRequestHeadAnomalies(fl, head)
 	if head.Method == "" && head.RequestTarget == "" {
 		return fl
 	}
@@ -297,12 +324,16 @@ func connectorRequestHeadCallback(rec requestHeadRecorder) connector.OnRequestHe
 
 // recordH1RequestHead records err when it is a *http1.RequestHeadError and
 // reports whether it was one. rec may be nil (no flow store): the error is
-// still classified so callers log it uniformly.
+// still classified so callers log it uniformly. Either way the error's
+// body buffers are released before returning (USK-1422).
 func recordH1RequestHead(ctx context.Context, rec requestHeadRecorder, connID, target string, err error) bool {
 	var head *http1.RequestHeadError
 	if !errors.As(err, &head) {
 		return false
 	}
+	// USK-1422: the error owns spilled body buffers; free them once the
+	// record is written (or right away when nothing records).
+	defer head.Release()
 	if rec != nil {
 		rec(ctx, requestHeadFailure{
 			ConnID:     connID,
