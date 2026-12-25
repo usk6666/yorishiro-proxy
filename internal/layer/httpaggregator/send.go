@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/layer"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2"
 )
 
@@ -226,13 +227,23 @@ func eventEnvelope(env *envelope.Envelope, m envelope.Message) *envelope.Envelop
 // producing aggregator's next Next reports the error, so the session resets
 // this stream with the producer's code (R13 / R14). A forward error or a
 // cancellation is returned.
+//
+// An upstream that reset the request stream with RST_STREAM(NO_ERROR)
+// (USK-1423) stops the forwarding: the error matches
+// layer.ErrUpstreamStoppedReadingBody, which ends only the request
+// direction, and Send's deferred Close ends the client's body unread. The
+// chunk whose forward saw the reset was read and stays recorded.
 func (a *aggregatorChannel) sendStreamedBody(ctx context.Context, env *envelope.Envelope, bs *envelope.BodyStream) (ended bool, err error) {
 	src, ok := bs.Source().(*h2BodySource)
 	if !ok {
 		return a.sendForeignStream(ctx, env, bs)
 	}
 	src.forwardTo(func(m envelope.Message) error {
-		return a.inner.Send(ctx, eventEnvelope(env, m))
+		err := a.inner.Send(ctx, eventEnvelope(env, m))
+		if a.upstreamStoppedReading(env) {
+			return layer.ErrUpstreamStoppedReadingBody
+		}
+		return err
 	})
 	buf := make([]byte, streamReadBufSize)
 	for {
@@ -251,6 +262,22 @@ func (a *aggregatorChannel) sendStreamedBody(ctx context.Context, env *envelope.
 		}
 		return false, fmt.Errorf("httpaggregator: read streamed body: %w", rerr)
 	}
+}
+
+// upstreamStoppedReading reports whether the upstream reset the stream of
+// the request body being forwarded with RST_STREAM(NO_ERROR) (USK-1423):
+// RFC 9113 §8.1's "stop sending the request body, without error", sent
+// after an early final response such as a 413. The h2 Layer completes the
+// Sends that follow with nil and writes nothing, so without this check the
+// rest of the client's upload would be read only to be dropped. Scoped to
+// a request forwarded upstream (RoleClient, Send); an inner Channel without
+// PeerResetNoError keeps forwarding.
+func (a *aggregatorChannel) upstreamStoppedReading(env *envelope.Envelope) bool {
+	if a.role != RoleClient || env.Direction != envelope.Send {
+		return false
+	}
+	pr, ok := a.inner.(interface{ PeerResetNoError() bool })
+	return ok && pr.PeerResetNoError()
 }
 
 // sendForeignStream sends a BodyStream another protocol produced (R23; no

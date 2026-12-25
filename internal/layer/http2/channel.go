@@ -116,6 +116,13 @@ type channel struct {
 	// (cleanupRetired) observes the other's side second removes it.
 	closedLocal atomic.Bool
 
+	// peerResetNoError is set by the reader when the peer reset the stream
+	// with RST_STREAM(NO_ERROR) — RFC 9113 §8.1's "stop sending the request
+	// body, without error" after an early final response (USK-1423). It is
+	// stored before the stream's pending writes are released, so a Send
+	// that the reset completed with nil observes it.
+	peerResetNoError atomic.Bool
+
 	mu       sync.Mutex
 	sequence int
 	// headersHas is set, under mu and before the frame is handed to the
@@ -436,6 +443,12 @@ func (c *channel) StreamID() string { return c.streamID }
 // Returns 0 for client-initiated channels that have not yet sent HEADERS
 // (the id is allocated lazily on the first sendHeadersEvent, USK-740).
 func (c *channel) H2StreamID() uint32 { return c.h2Stream.Load() }
+
+// PeerResetNoError reports whether the peer reset this stream with
+// RST_STREAM(NO_ERROR). Sends after that reset complete with nil and put
+// nothing on the wire (USK-1166), so a forwarder streaming a request body
+// checks it after each Send to stop reading the rest (USK-1423).
+func (c *channel) PeerResetNoError() bool { return c.peerResetNoError.Load() }
 
 // H2Layer returns the connection-level *Layer that owns this stream.
 // HTTP/2 stream ids are per-connection (RFC 9113 §5.1.1), so a stream id
