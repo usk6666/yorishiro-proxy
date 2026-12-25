@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
@@ -764,5 +765,286 @@ func TestRecordStep_CreateStream_UnknownWireLevelStillCreatesStream(t *testing.T
 	}
 	if len(w.flows) != 1 {
 		t.Errorf("SaveFlow calls = %d, want 1", len(w.flows))
+	}
+}
+
+// h2FrameWireEnvelope builds an h2-frame overlay envelope in the
+// production shape of httpaggregator.buildH2FrameWireEnvelope: Protocol
+// http, nil Message, Raw = the DATA frame payload (no 9-byte frame
+// header), WireLevel stamped h2-frame by the session record callback.
+func h2FrameWireEnvelope(streamID string, dir envelope.Direction, seq int, payload []byte) *envelope.Envelope {
+	return &envelope.Envelope{
+		StreamID:  streamID,
+		FlowID:    "wire-" + dir.String() + "-" + strconv.Itoa(seq),
+		Direction: dir,
+		Sequence:  seq,
+		Protocol:  envelope.ProtocolHTTP,
+		Raw:       payload,
+		Context:   envelope.EnvelopeContext{WireLevel: flow.WireLevelH2Frame},
+	}
+}
+
+// overlayRows returns the h2-frame rows recorded for direction dir.
+func overlayRows(w *mockWriter, dir string) []*flow.Flow {
+	var out []*flow.Flow
+	for _, fl := range w.flows {
+		if fl.WireLevel == flow.WireLevelH2Frame && fl.Direction == dir {
+			out = append(out, fl)
+		}
+	}
+	return out
+}
+
+// truncatedTagUpdates counts records_truncated tag writes for streamID.
+func truncatedTagUpdates(w *mockWriter, streamID string) int {
+	n := 0
+	for _, u := range w.updates {
+		if u.streamID == streamID && u.update.AppendTags["records_truncated"] == recordsTruncatedReason {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRecordStep_H2FrameByteBudget_CutsCrossingFrame (T1): with a record
+// cap of 10 bytes, five 4-byte DATA frames record as rows of 4, 4 and 2
+// bytes; the cut row is marked; frames 4 and 5 are not saved; the Stream
+// is tagged exactly once.
+func TestRecordStep_H2FrameByteBudget_CutsCrossingFrame(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(10))
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, i, []byte{byte('a' + i), 'x', 'y', 'z'}))
+	}
+	rows := overlayRows(w, "receive")
+	var lens []int
+	for _, fl := range rows {
+		lens = append(lens, len(fl.RawBytes))
+	}
+	if len(lens) != 3 || lens[0] != 4 || lens[1] != 4 || lens[2] != 2 {
+		t.Fatalf("receive h2-frame row lengths = %v, want [4 4 2]", lens)
+	}
+	if got := string(rows[2].RawBytes); got != "cx" {
+		t.Errorf("cut row RawBytes = %q, want the leading bytes %q", got, "cx")
+	}
+	if md := rows[2].Metadata["http_anomaly_raw_body_truncated"]; !strings.Contains(md, "max_record_body_size") {
+		t.Errorf("cut row metadata http_anomaly_raw_body_truncated = %q, want a max_record_body_size note", md)
+	}
+	for i, fl := range rows[:2] {
+		if md, ok := fl.Metadata["http_anomaly_raw_body_truncated"]; ok {
+			t.Errorf("full row %d carries truncation metadata %q", i, md)
+		}
+	}
+	if n := truncatedTagUpdates(w, "s1"); n != 1 {
+		t.Errorf("records_truncated tag updates = %d, want 1", n)
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_ExactFillDropsNext (T2): a budget of 8
+// filled exactly by two 4-byte frames drops the third frame entirely — no
+// zero-length row stands in for it — and tags the Stream.
+func TestRecordStep_H2FrameByteBudget_ExactFillDropsNext(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(8))
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, i, []byte("abcd")))
+	}
+	rows := overlayRows(w, "receive")
+	if len(rows) != 2 {
+		t.Fatalf("receive h2-frame rows = %d, want 2", len(rows))
+	}
+	for i, fl := range rows {
+		if len(fl.RawBytes) != 4 {
+			t.Errorf("row %d RawBytes len = %d, want 4", i, len(fl.RawBytes))
+		}
+	}
+	if n := truncatedTagUpdates(w, "s1"); n != 1 {
+		t.Errorf("records_truncated tag updates = %d, want 1", n)
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_ZeroLengthFrameBeforeLatch: an empty
+// DATA frame (e.g. END_STREAM) that arrives after the budget is filled
+// exactly but before any frame crossed it is still recorded.
+func TestRecordStep_H2FrameByteBudget_ZeroLengthFrameBeforeLatch(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(4))
+	ctx := context.Background()
+	step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, 0, []byte("abcd")))
+	step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, 1, nil))
+	if rows := overlayRows(w, "receive"); len(rows) != 2 {
+		t.Fatalf("receive h2-frame rows = %d, want 2 (full frame + empty frame)", len(rows))
+	}
+	if n := truncatedTagUpdates(w, "s1"); n != 0 {
+		t.Errorf("records_truncated tag updates = %d, want 0 (nothing was cut)", n)
+	}
+	// After the latch fires, an empty frame is dropped too.
+	step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, 2, []byte("e")))
+	step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, 3, nil))
+	if rows := overlayRows(w, "receive"); len(rows) != 2 {
+		t.Errorf("receive h2-frame rows after latch = %d, want 2", len(rows))
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_DirectionsIndependent (T3): the Send
+// and Receive overlays on one Stream each get their own budget.
+func TestRecordStep_H2FrameByteBudget_DirectionsIndependent(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(6))
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Send, i, []byte("abcd")))
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, i, []byte("wxyz")))
+	}
+	for _, dir := range []string{"send", "receive"} {
+		rows := overlayRows(w, dir)
+		if len(rows) != 2 || len(rows[0].RawBytes) != 4 || len(rows[1].RawBytes) != 2 {
+			var lens []int
+			for _, fl := range rows {
+				lens = append(lens, len(fl.RawBytes))
+			}
+			t.Errorf("%s h2-frame row lengths = %v, want [4 2]", dir, lens)
+		}
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_EnvelopeRawUntouched (T4): cutting the
+// recorded copy never shortens or rewrites the envelope's wire bytes.
+func TestRecordStep_H2FrameByteBudget_EnvelopeRawUntouched(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(3))
+	env := h2FrameWireEnvelope("s1", envelope.Receive, 0, []byte("abcdef"))
+	step.Process(context.Background(), env)
+	if string(env.Raw) != "abcdef" || len(env.Raw) != 6 || cap(env.Raw) < 6 {
+		t.Errorf("env.Raw = %q (len %d), want the untouched wire payload %q", env.Raw, len(env.Raw), "abcdef")
+	}
+	rows := overlayRows(w, "receive")
+	if len(rows) != 1 || string(rows[0].RawBytes) != "abc" {
+		t.Fatalf("receive rows = %d, want one row cut to %q", len(rows), "abc")
+	}
+	// Appending to the recorded copy must not write into the wire buffer.
+	_ = append(rows[0].RawBytes, 'Z')
+	if string(env.Raw) != "abcdef" {
+		t.Errorf("env.Raw = %q after appending to the recorded copy, want %q", env.Raw, "abcdef")
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_OtherWireLevelsUnaffected (T5): the
+// byte budget applies only to h2-frame rows; semantic envelopes and
+// h1-chunk rows on the same Stream are recorded as before.
+func TestRecordStep_H2FrameByteBudget_OtherWireLevelsUnaffected(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(4))
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, i, []byte("abcd")))
+	}
+	for i := 0; i < 3; i++ {
+		env := h1ChunkEnvelope("s1", i)
+		env.Raw = []byte("chunk-bytes")
+		step.Process(ctx, env)
+	}
+	for i := 0; i < 2; i++ {
+		step.Process(ctx, &envelope.Envelope{
+			StreamID:  "s1",
+			FlowID:    "ws-" + strconv.Itoa(i),
+			Direction: envelope.Receive,
+			Sequence:  i + 10,
+			Protocol:  envelope.ProtocolWebSocket,
+			Raw:       []byte("ws-frame-bytes"),
+			Message:   &envelope.WSMessage{Opcode: envelope.WSText, Payload: []byte("hello-world")},
+		})
+	}
+	var frames, chunks, semantic int
+	for _, fl := range w.flows {
+		switch fl.WireLevel {
+		case flow.WireLevelH2Frame:
+			frames++
+		case flow.WireLevelHTTP1Chunk:
+			chunks++
+			if string(fl.RawBytes) != "chunk-bytes" {
+				t.Errorf("h1-chunk RawBytes = %q, want uncut", fl.RawBytes)
+			}
+		default:
+			semantic++
+			if string(fl.RawBytes) != "ws-frame-bytes" {
+				t.Errorf("semantic RawBytes = %q, want uncut", fl.RawBytes)
+			}
+		}
+	}
+	if frames != 1 || chunks != 3 || semantic != 2 {
+		t.Errorf("rows h2-frame/h1-chunk/semantic = %d/%d/%d, want 1/3/2", frames, chunks, semantic)
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_CountCapStillApplies (T6): the row
+// count cap keeps working next to a large byte budget, and a row dropped
+// by it consumes no bytes.
+func TestRecordStep_H2FrameByteBudget_CountCapStillApplies(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(1<<20), WithHTTP2FrameMaxPerStream(2))
+	ctx := context.Background()
+	for i := 0; i < 4; i++ {
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, i, []byte("abcd")))
+	}
+	if rows := overlayRows(w, "receive"); len(rows) != 2 {
+		t.Errorf("receive h2-frame rows = %d, want 2 (count cap)", len(rows))
+	}
+	if n := truncatedTagUpdates(w, "s1"); n != 1 {
+		t.Errorf("records_truncated tag updates = %d, want 1", n)
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_CountDropConsumesNoBytes: frames the
+// count cap drops do not use up the byte budget, so the byte gate never
+// fires on its own for them.
+func TestRecordStep_H2FrameByteBudget_CountDropConsumesNoBytes(t *testing.T) {
+	w := &mockWriter{}
+	step := NewRecordStep(w, nil, WithMaxBodySize(8), WithHTTP2FrameMaxPerStream(1))
+	ctx := context.Background()
+	for i := 0; i < 4; i++ {
+		step.Process(ctx, h2FrameWireEnvelope("s1", envelope.Receive, i, []byte("abcd")))
+	}
+	if rows := overlayRows(w, "receive"); len(rows) != 1 || len(rows[0].RawBytes) != 4 {
+		t.Errorf("receive h2-frame rows = %d, want 1 full row", len(rows))
+	}
+	if n := truncatedTagUpdates(w, "s1"); n != 1 {
+		t.Errorf("records_truncated tag updates = %d, want 1 (count cap only)", n)
+	}
+}
+
+// TestRecordStep_H2FrameByteBudget_LazyCache: the byte cache is allocated
+// on the first h2-frame envelope even with every row-count cap at zero,
+// and never touches countCache's allocation contract.
+func TestRecordStep_H2FrameByteBudget_LazyCache(t *testing.T) {
+	s := NewRecordStep(&mockWriter{}, nil)
+	if s.byteCache != nil {
+		t.Fatal("byteCache allocated before any h2-frame envelope")
+	}
+	s.Process(context.Background(), h2FrameWireEnvelope("s1", envelope.Receive, 0, []byte("abcd")))
+	if s.byteCache == nil {
+		t.Error("byteCache nil after an h2-frame envelope")
+	}
+	if s.countCache != nil {
+		t.Error("countCache allocated without any cap Option")
+	}
+}
+
+// TestRecordByteCache_Eviction: the LRU stays bounded and an evicted
+// Stream restarts its budget.
+func TestRecordByteCache_Eviction(t *testing.T) {
+	c := newRecordByteCache(2)
+	if room, hit := c.consume("a", envelope.Send, 5, 4); room != 4 || !hit {
+		t.Fatalf("consume a = (%d, %v), want (4, true)", room, hit)
+	}
+	c.consume("b", envelope.Send, 1, 4)
+	c.consume("c", envelope.Send, 1, 4) // evicts a
+	if got := c.lru.Len(); got != 2 {
+		t.Errorf("cache entries = %d, want 2", got)
+	}
+	if room, hit := c.consume("a", envelope.Send, 3, 4); room != 3 || hit {
+		t.Errorf("consume a after eviction = (%d, %v), want (3, false)", room, hit)
 	}
 }

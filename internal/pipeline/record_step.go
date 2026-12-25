@@ -100,7 +100,9 @@ type RecordStep struct {
 	// HTTP flow.Flow.RawBytes (in-memory Raw, spilled Raw + RawBuffer, and
 	// the modified variant's re-encoded bytes; a cut is marked with
 	// http_anomaly_raw_body_truncated). Zero means config.MaxBodySize,
-	// so a cap always applies. See recordCap.
+	// so a cap always applies. See recordCap. It is also the per-(Stream,
+	// direction) budget for the payload bytes recorded across h2-frame
+	// overlay rows (USK-1427, see overlayByteBudget).
 	maxBodySize int64
 	// protocolRetagged tracks streamIDs whose Stream.Protocol has already
 	// been updated past the initial createStream value. Used by the
@@ -244,6 +246,12 @@ type RecordStep struct {
 	// a positive value). Concurrent access is bound by countCache.mu — see
 	// recordCountCache for the contract.
 	countCache *recordCountCache
+	// byteCache is the per-StreamID overlay byte-budget LRU (USK-1427).
+	// Allocated lazily by byteCacheOnce on the first gated overlay
+	// envelope, independently of countCache: the byte budget applies even
+	// when every row-count cap is zero.
+	byteCacheOnce sync.Once
+	byteCache     *recordByteCache
 }
 
 // Option configures a RecordStep.
@@ -315,6 +323,12 @@ func WithRecordScope(scope *flow.RecordScope) Option {
 // http_anomaly_raw_body_truncated). Only the recorded copy is cut; the
 // wire is never affected. n <= 0 is ignored, leaving the default
 // config.MaxBodySize in force — a cap always applies.
+//
+// The same n also bounds the payload bytes recorded across a Stream's
+// h2-frame overlay rows, per direction (USK-1427): the frame that crosses
+// it keeps its leading bytes and is marked http_anomaly_raw_body_truncated,
+// later frames in that direction get no row, and the Stream is tagged
+// records_truncated = recordsTruncatedReason. See overlayByteBudget.
 func WithMaxBodySize(n int64) Option {
 	return func(s *RecordStep) {
 		if n > 0 {
@@ -430,6 +444,10 @@ func WithSSEMaxEventsPerStream(n int) Option {
 // records_truncated tag surfaces the truncation either way. Splitting
 // the counter axis (per-kind keying) is deferred to a follow-up Issue
 // if production data shows premature truncation.
+//
+// The cap counts rows, not bytes. The payload bytes those rows carry are
+// bounded separately by the record cap (WithMaxBodySize, USK-1427); the
+// count gate runs first, so a row it drops consumes no byte budget.
 //
 // Zero (or negative) means "unlimited"; see WithGRPCMaxMessagesPerStream
 // for the rationale.
@@ -713,9 +731,88 @@ func (s *RecordStep) Process(ctx context.Context, env *envelope.Envelope) Result
 		return Result{}
 	}
 
+	// USK-1427: per-(Stream, direction) byte budget for the overlay rows.
+	// Runs after the row-count gate, so a row that gate dropped consumes
+	// no bytes.
+	room, ok := s.overlayByteBudget(ctx, env)
+	if !ok {
+		return Result{}
+	}
+	if room < int64(len(env.Raw)) {
+		s.recordOverlayFlowCut(ctx, env, room)
+		return Result{}
+	}
+
 	// Record Flow for every Envelope (Send or Receive).
 	s.recordEnvelopeFlows(ctx, env)
 	return Result{}
+}
+
+// overlayByteBudgeted reports whether envelopes at wireLevel are bounded by
+// the per-(Stream, direction) overlay byte budget. Only h2-frame is today
+// (USK-1427); another overlay opts in by adding its arm here.
+func overlayByteBudgeted(wireLevel string) bool {
+	switch wireLevel {
+	case flow.WireLevelH2Frame:
+		return true
+	default:
+		return false
+	}
+}
+
+// overlayByteBudget applies the record cap (recordCap, max_record_body_size)
+// to the payload bytes of env's overlay rows, per (StreamID, Direction).
+// It returns how many leading bytes of env.Raw may be recorded and whether
+// env should be recorded at all. Envelopes outside overlayByteBudgeted
+// wire levels, and envelopes without a StreamID, are not gated (room =
+// len(env.Raw), ok = true).
+//
+// The frame that crosses the budget is recorded with room < len(env.Raw);
+// once the budget is crossed every later envelope in that direction is
+// dropped (ok = false), including zero-length frames. A frame arriving
+// when the budget is exactly used up but not yet crossed is dropped too
+// unless it is empty — no zero-length row ever stands in for a dropped
+// frame. The crossing stamps records_truncated on the Stream once per
+// direction.
+func (s *RecordStep) overlayByteBudget(ctx context.Context, env *envelope.Envelope) (room int64, ok bool) {
+	n := int64(len(env.Raw))
+	if !overlayByteBudgeted(env.Context.WireLevel) || env.StreamID == "" {
+		return n, true
+	}
+	s.byteCacheOnce.Do(func() {
+		s.byteCache = newRecordByteCache(defaultCountCacheCapacity)
+	})
+	limit := s.recordCap()
+	room, firstHit := s.byteCache.consume(env.StreamID, env.Direction, n, limit)
+	if firstHit {
+		s.markStreamBytesTruncated(ctx, env, limit)
+	}
+	if room < 0 || (room == 0 && n > 0) {
+		return 0, false
+	}
+	return room, true
+}
+
+// recordOverlayFlowCut saves env's overlay row with RawBytes cut to its
+// leading room bytes and marked http_anomaly_raw_body_truncated. The cut
+// is a capacity-bounded sub-slice of the Flow's projection, so env.Raw —
+// the wire bytes — is never modified.
+func (s *RecordStep) recordOverlayFlowCut(ctx context.Context, env *envelope.Envelope, room int64) {
+	fl := s.envelopeToFlow(ctx, env)
+	if int64(len(fl.RawBytes)) > room {
+		fl.RawBytes = fl.RawBytes[:room:room]
+	}
+	limit := s.recordCap()
+	s.logRawTruncated(env, limit)
+	markRecordRawTruncated(fl, limit)
+	if err := s.store.SaveFlow(ctx, fl); err != nil {
+		s.logger.Error("record step: flow save failed",
+			"stream_id", env.StreamID,
+			"flow_id", env.FlowID,
+			"direction", env.Direction.String(),
+			"error", err,
+		)
+	}
 }
 
 // recordEnvelopeFlows saves env's Flow row(s): both variants when a Step
@@ -841,6 +938,28 @@ func (s *RecordStep) markStreamTruncated(ctx context.Context, env *envelope.Enve
 		"protocol", string(env.Protocol),
 		"cap", s.recordCapForEnvelope(env),
 	)
+	s.writeTruncatedTag(ctx, env)
+}
+
+// markStreamBytesTruncated is markStreamTruncated for the overlay byte
+// budget (USK-1427): it logs the byte limit and the direction instead of
+// the row-count cap, and writes the same records_truncated tag. Gated
+// upstream by the byte cache's per-direction latch.
+func (s *RecordStep) markStreamBytesTruncated(ctx context.Context, env *envelope.Envelope, limit int64) {
+	s.logger.DebugContext(ctx, "flow record cut: per-stream overlay byte budget reached",
+		"stream_id", env.StreamID,
+		"protocol", string(env.Protocol),
+		"wire_level", env.Context.WireLevel,
+		"direction", env.Direction.String(),
+		"max_record_body_size", limit,
+	)
+	s.writeTruncatedTag(ctx, env)
+}
+
+// writeTruncatedTag stamps AppendTags["records_truncated"] =
+// recordsTruncatedReason on env's Stream. Idempotent: a repeat write
+// rewrites the same value.
+func (s *RecordStep) writeTruncatedTag(ctx context.Context, env *envelope.Envelope) {
 	if err := s.store.UpdateStream(ctx, env.StreamID, flow.StreamUpdate{
 		AppendTags: map[string]string{"records_truncated": recordsTruncatedReason},
 	}); err != nil {
@@ -2576,4 +2695,79 @@ func (c *recordCountCache) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lru.Len()
+}
+
+// recordByteCache is the per-StreamID LRU behind the overlay byte budget
+// (USK-1427). Each entry holds, per direction, the payload bytes recorded
+// so far and a one-shot latch that flips when the budget is crossed. It
+// has the same shape and capacity as recordCountCache and the same
+// eviction trade-off: an evicted Stream restarts its budget from zero and
+// may write its (idempotent) records_truncated tag again.
+type recordByteCache struct {
+	mu       sync.Mutex
+	capacity int
+	items    map[string]*list.Element
+	lru      *list.List
+}
+
+// recordByteEntry is the value type stored in recordByteCache, indexed by
+// envelope.Direction (Send = 0, Receive = 1).
+type recordByteEntry struct {
+	streamID string
+	used     [2]int64
+	latched  [2]bool
+}
+
+// newRecordByteCache returns a cache with the given fixed capacity.
+// Capacity zero or negative degenerates to defaultCountCacheCapacity.
+func newRecordByteCache(capacity int) *recordByteCache {
+	if capacity <= 0 {
+		capacity = defaultCountCacheCapacity
+	}
+	return &recordByteCache{
+		capacity: capacity,
+		items:    make(map[string]*list.Element, capacity),
+		lru:      list.New(),
+	}
+}
+
+// consume charges n payload bytes to (streamID, dir) against limit. It
+// returns room, the number of the n bytes that may be recorded (room < 0
+// once the budget has been crossed earlier: record nothing), and firstHit,
+// true exactly when this call crossed the budget.
+func (c *recordByteCache) consume(streamID string, dir envelope.Direction, n, limit int64) (room int64, firstHit bool) {
+	d := 0
+	if dir == envelope.Receive {
+		d = 1
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var entry *recordByteEntry
+	if e, ok := c.items[streamID]; ok {
+		entry = e.Value.(*recordByteEntry)
+		c.lru.MoveToFront(e)
+	} else {
+		entry = &recordByteEntry{streamID: streamID}
+		c.items[streamID] = c.lru.PushFront(entry)
+		if c.lru.Len() > c.capacity {
+			if oldest := c.lru.Back(); oldest != nil {
+				c.lru.Remove(oldest)
+				delete(c.items, oldest.Value.(*recordByteEntry).streamID)
+			}
+		}
+	}
+	if entry.latched[d] {
+		return -1, false
+	}
+	left := limit - entry.used[d]
+	if left < 0 {
+		left = 0
+	}
+	if n <= left {
+		entry.used[d] += n
+		return n, false
+	}
+	entry.used[d] = limit
+	entry.latched[d] = true
+	return left, true
 }
