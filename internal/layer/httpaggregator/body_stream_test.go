@@ -738,6 +738,52 @@ func TestStreamedResponse_UpstreamResetEndsBodyNotSend(t *testing.T) {
 	}
 }
 
+// TestStreamedResponse_OversizedFrameRecordsFrameSizeError (USK-1426): the
+// upstream sends a DATA frame larger than the MAX_FRAME_SIZE the Layer
+// advertised (16384) mid-body. The connection ends with FRAME_SIZE_ERROR,
+// and the streamed body's truncation anomaly says so rather than reporting
+// a plain close.
+func TestStreamedResponse_OversizedFrameRecordsFrameSizeError(t *testing.T) {
+	up := newClientSide(t)
+	ch, _ := up.l.OpenStream(context.Background())
+	agg := Wrap(ch, RoleClient, nil, WrapOptions{BodyMode: streamAll})
+	sendRequest(t, agg, "GET", "/big", "", nil)
+	up.peer.next(t, 1)
+	up.peer.headers(t, 1, false, st200, ctBin)
+	up.peer.data(t, 1, false, []byte("abc"))
+	env, err := nextWithin(t, agg, 5*time.Second)
+	if err != nil || httpMsg(t, env).BodyStream == nil {
+		t.Fatalf("Next: %v", err)
+	}
+	msg := httpMsg(t, env)
+
+	// A 16385-byte DATA frame on stream 1. The Layer reads only its header,
+	// so the write stays blocked until cleanup closes the pipe.
+	n := int(frame.DefaultMaxFrameSize) + 1
+	oversized := append([]byte{byte(n >> 16), byte(n >> 8), byte(n), byte(frame.TypeData), 0, 0, 0, 0, 1}, make([]byte, n)...)
+	go func() { _, _ = up.peer.conn.Write(oversized) }()
+
+	_, rerr := readAllWithin(t, msg.BodyStream, 5*time.Second)
+	if rerr == nil {
+		t.Fatal("body read ended cleanly, want an error")
+	}
+	res, ok := msg.BodyStream.Result()
+	if !ok {
+		t.Fatal("BodyResult not available after the body ended")
+	}
+	var detail []string
+	found := false
+	for _, a := range res.Anomalies {
+		detail = append(detail, string(a.Type)+": "+a.Detail)
+		if a.Type == envelope.AnomalyTruncatedBody && strings.Contains(a.Detail, "FRAME_SIZE_ERROR") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("BodyResult.Anomalies = %v, want an AnomalyTruncatedBody naming FRAME_SIZE_ERROR", detail)
+	}
+}
+
 // TestStreamedBody_ConcurrentEnds (T15): Close of the BodyStream, Close of
 // the aggregator and cancellation of the Next context each unblock a Read
 // waiting for DATA.
