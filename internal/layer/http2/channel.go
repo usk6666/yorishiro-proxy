@@ -550,9 +550,19 @@ func (c *channel) Next(ctx context.Context) (*envelope.Envelope, error) {
 			// A stream error the reader delivered before closing shutdown
 			// (USK-1426: an oversized frame fails every open stream first)
 			// wins over the plain end of the connection; select would
-			// otherwise pick between the two ready cases at random.
+			// otherwise pick between the two ready cases at random. As in
+			// the errCh case, an event queued since the empty pop is
+			// delivered first and the error put back for the next Next.
 			select {
 			case se := <-c.errCh:
+				if ev, ok, _ := c.pop(); ok {
+					select {
+					case c.errCh <- se:
+					default:
+					}
+					c.returnRecvCredit(ev.credit)
+					return ev.env, nil
+				}
 				return nil, c.observeStreamError(se)
 			default:
 			}

@@ -883,14 +883,27 @@ func (l *Layer) frameSizeConnError(err error) error {
 	return &ConnError{Code: ErrCodeFrameSize, Reason: reason}
 }
 
-// failOpenStreams fails every open stream with se (see failStream).
+// failOpenStreams fails every stream whose receive half is still open with
+// se (see failStream). A stream that already received its END_STREAM stays
+// in l.channels until the consumer closes it; it finished cleanly, so it is
+// left for broadcastShutdown to end with io.EOF rather than being recorded
+// with a sibling's error. recvEndStream is set on this (reader) goroutine.
 func (l *Layer) failOpenStreams(se *layer.StreamError) {
 	l.mu.Lock()
-	ids := make([]uint32, 0, len(l.channels))
-	for id := range l.channels {
-		ids = append(ids, id)
+	chs := make(map[uint32]*channel, len(l.channels))
+	for id, ch := range l.channels {
+		chs[id] = ch
 	}
 	l.mu.Unlock()
+	ids := make([]uint32, 0, len(chs))
+	for id, ch := range chs {
+		ch.mu.Lock()
+		ended := ch.recvEndStream
+		ch.mu.Unlock()
+		if !ended {
+			ids = append(ids, id)
+		}
+	}
 	for _, id := range ids {
 		l.failStream(id, se)
 	}
