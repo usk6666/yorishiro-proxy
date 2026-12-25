@@ -1234,6 +1234,9 @@ func upgradeResendTLS(ctx context.Context, transport httputilpkg.TLSTransport, c
 // send envelope through the resend pipeline, writes the request, reads the
 // response, ties the response envelope to the same StreamID + Sequence=1,
 // runs it through the same pipeline, and returns the response envelope.
+// release frees the response's spilled buffers (USK-1428); the caller
+// calls it once it no longer reads the envelope. It is never nil, and on
+// a non-nil error there is nothing left to release.
 //
 // If the pipeline drops or responds short-circuits the send, runResendHTTP
 // returns the produced response envelope (or nil for Drop) without
@@ -1250,33 +1253,33 @@ func upgradeResendTLS(ctx context.Context, transport httputilpkg.TLSTransport, c
 // fall through to the legacy "dropped by pipeline" error without
 // recording an audit row — matches the live data path's selective
 // recording policy.
-func (s *Server) runResendHTTP(ctx context.Context, env *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, err error) {
+func (s *Server) runResendHTTP(ctx context.Context, env *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, release func(), err error) {
 	if p == nil {
-		return nil, errors.New("resend pipeline is nil")
+		return nil, noopRelease, errors.New("resend pipeline is nil")
 	}
 
 	s.fillResendHTTPSendRaw(ctx, env)
 	sendEnv, action, custom, blockedBy := p.RunWithBlockedBy(ctx, env)
 	switch action {
 	case pipeline.Drop:
-		return nil, s.resendSendDropError(ctx, sendEnv, sendEnv.StreamID, blockedBy, flow.OriginResend)
+		return nil, noopRelease, s.resendSendDropError(ctx, sendEnv, sendEnv.StreamID, blockedBy, flow.OriginResend)
 	case pipeline.Respond:
 		// Custom response short-circuit. The pipeline already recorded
 		// the send and the synthetic reply on the send's Stream.
 		if custom == nil {
-			return nil, errors.New("pipeline returned Respond with nil response envelope")
+			return nil, noopRelease, errors.New("pipeline returned Respond with nil response envelope")
 		}
-		return custom, nil
+		return custom, noopRelease, nil
 	}
 
 	ch, err := dial(ctx, sendEnv)
 	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
+		return nil, noopRelease, fmt.Errorf("dial: %w", err)
 	}
 	defer ch.Close()
 
 	if err := ch.Send(ctx, sendEnv); err != nil {
-		return nil, fmt.Errorf("upstream send: %w", err)
+		return nil, noopRelease, fmt.Errorf("upstream send: %w", err)
 	}
 	return receiveResendHTTPResponse(ctx, ch, p, sendEnv.StreamID)
 }
@@ -1303,11 +1306,18 @@ const maxResendHTTPInterimResponses = 32
 // on the wire to us); discarding the action keeps the tools' contract
 // simple — the caller always sees the upstream reply, masking applied when
 // the result is formatted.
-func receiveResendHTTPResponse(ctx context.Context, ch layer.Channel, p *pipeline.Pipeline, streamID string) (*envelope.Envelope, error) {
+//
+// The returned func releases the final response's spilled body / raw
+// buffers (USK-1428) and must be called once the caller is done reading
+// the envelope; interim responses are released here as soon as they are
+// recorded. On error the Layer has released any partial buffers itself and
+// every interim response is already released, so the returned func is a
+// no-op and callers need not distinguish.
+func receiveResendHTTPResponse(ctx context.Context, ch layer.Channel, p *pipeline.Pipeline, streamID string) (*envelope.Envelope, func(), error) {
 	for seq := 1; ; seq++ {
 		respEnv, err := ch.Next(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("upstream receive: %w", err)
+			return nil, noopRelease, fmt.Errorf("upstream receive: %w", err)
 		}
 		respEnv.StreamID = streamID
 		respEnv.Sequence = seq
@@ -1317,12 +1327,14 @@ func receiveResendHTTPResponse(ctx context.Context, ch layer.Channel, p *pipelin
 		// maxResendHTTPInterimResponses interim Flows are recorded; the
 		// over-cap 1xx itself is not.
 		if interim && seq > maxResendHTTPInterimResponses {
-			return nil, fmt.Errorf("upstream receive: more than %d interim (1xx) responses without a final response", maxResendHTTPInterimResponses)
+			return nil, noopRelease, fmt.Errorf("upstream receive: more than %d interim (1xx) responses without a final response", maxResendHTTPInterimResponses)
 		}
-		respEnv, _, _ = p.Run(ctx, respEnv)
+		respEnv, release := runResendPipeline(ctx, p, respEnv)
 		if !interim {
-			return respEnv, nil
+			return respEnv, release, nil
 		}
+		// Recorded and not returned: an interim response is done with.
+		release()
 	}
 }
 

@@ -1279,7 +1279,9 @@ func (s *Server) runFuzzHTTPSingleVariant(ctx context.Context, plan *fuzzHTTPPla
 	rtCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	respEnv, err := s.runFuzzHTTPSingleExchange(rtCtx, variantEnv, dial, p)
+	respEnv, release, err := s.runFuzzHTTPSingleExchange(rtCtx, variantEnv, dial, p)
+	// USK-1428: free the response's spilled buffers once the row is built.
+	defer release()
 	// USK-1393: a plugin Drop / Respond on the Send side is recorded by
 	// the pipeline, so row.StreamID names a Stream on every path.
 	// USK-832 (parity with USK-789 for resend_http): fuzz_http bypasses
@@ -1363,32 +1365,33 @@ func (s *Server) checkFuzzHTTPVariantScope(plan *fuzzHTTPPlan, variantMsg *envel
 
 // runFuzzHTTPSingleExchange runs one variant's send/receive cycle and
 // returns the response envelope. Mirrors runResendHTTP but takes the
-// already-cloned send envelope and uses the per-variant pipeline.
+// already-cloned send envelope and uses the per-variant pipeline. release
+// frees the response's spilled buffers, as for runResendHTTP.
 //
 // A plugin Drop / Respond on the Send side is recorded by the pipeline
 // itself (USK-1393; see runResendHTTP).
-func (s *Server) runFuzzHTTPSingleExchange(ctx context.Context, sendEnv *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, err error) {
+func (s *Server) runFuzzHTTPSingleExchange(ctx context.Context, sendEnv *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, release func(), err error) {
 	// The variant is fully expanded (positions, §var§) by now.
 	s.fillResendHTTPSendRaw(ctx, sendEnv)
 	postSend, action, custom, blockedBy := p.RunWithBlockedBy(ctx, sendEnv)
 	switch action {
 	case pipeline.Drop:
-		return nil, s.resendSendDropError(ctx, postSend, sendEnv.StreamID, blockedBy, flow.OriginFuzz)
+		return nil, noopRelease, s.resendSendDropError(ctx, postSend, sendEnv.StreamID, blockedBy, flow.OriginFuzz)
 	case pipeline.Respond:
 		if custom == nil {
-			return nil, errors.New("pipeline returned Respond with nil response envelope")
+			return nil, noopRelease, errors.New("pipeline returned Respond with nil response envelope")
 		}
-		return custom, nil
+		return custom, noopRelease, nil
 	}
 
 	ch, err := dial(ctx, postSend)
 	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
+		return nil, noopRelease, fmt.Errorf("dial: %w", err)
 	}
 	defer ch.Close()
 
 	if err := ch.Send(ctx, postSend); err != nil {
-		return nil, fmt.Errorf("upstream send: %w", err)
+		return nil, noopRelease, fmt.Errorf("upstream send: %w", err)
 	}
 	return receiveResendHTTPResponse(ctx, ch, p, postSend.StreamID)
 }

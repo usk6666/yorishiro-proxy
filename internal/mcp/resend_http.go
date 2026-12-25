@@ -194,7 +194,10 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 		return nil, nil, fmt.Errorf("resend_http: %w", err)
 	}
 
-	respEnv, err := s.runResendHTTP(rtCtx, env, dial, pipe)
+	respEnv, release, err := s.runResendHTTP(rtCtx, env, dial, pipe)
+	// USK-1428: free the response's spilled buffers once the result is
+	// formatted (the deferred call runs after formatResendHTTPResult).
+	defer release()
 	// USK-1393: a plugin Drop / Respond on the Send side is recorded by
 	// the pipeline, so env.StreamID names a Stream on every path.
 	streamID := env.StreamID

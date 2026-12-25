@@ -447,6 +447,10 @@ func (r *bodyBufRegistry) drain() {
 // — one track is enough. No current Step populates resp.Message.BodyBuffer
 // but the pre-emptive track prevents a future Step from introducing a leak.
 //
+// MCP resend_http / fuzz_http run the Pipeline outside RunSession and apply
+// the same accounting in internal/mcp resendBufferRelease (USK-1428); a
+// change to the rules here must be mirrored there.
+//
 // Panic safety: a Step panic inside p.Run unwinds through this function
 // without reaching the post-Run reg.track calls. This is intentional —
 // errgroup (golang.org/x/sync/errgroup v0.19.0) does not recover panics, so
