@@ -588,6 +588,15 @@ func (l *Layer) handleStreamRST(f *frame.Frame) error {
 	// 413 for an upload); any other code completes them with the stream
 	// error.
 	if code == ErrCodeNo {
+		// USK-1423: mark the stream before its writes are released, so a
+		// Send the reset completes with nil happens-after the mark and a
+		// forwarder can stop reading the request body it streams.
+		l.mu.Lock()
+		ch := l.channels[streamID]
+		l.mu.Unlock()
+		if ch != nil {
+			ch.peerResetNoError.Store(true)
+		}
 		l.resetStreamWrites(f.Header.StreamID, nil)
 		l.gracefulCloseStream(f.Header.StreamID)
 		return nil
