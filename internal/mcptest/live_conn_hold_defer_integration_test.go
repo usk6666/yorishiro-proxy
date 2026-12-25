@@ -160,7 +160,7 @@ func TestE2E_LiveConnHoldDefer_MITMHTTP2(t *testing.T) {
 // (guard): while connection 1 defers its cut for a hold, a separate
 // hold-free plain-forward connection to the same host is cut at once.
 func TestE2E_LiveConnHoldDefer_HoldFreeConnCutImmediately(t *testing.T) {
-	sseTarget, _ := sseUpstream(t)
+	sseTarget, _, _ := sseUpstream(t)
 	upstreamAddr, upstream := startObservedUpstream(t)
 	h, policyPath := bootReloadHarness(t)
 	proxyAddr := startProxyWithRules(t, h, holdHeldPathRule, nil)

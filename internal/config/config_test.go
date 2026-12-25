@@ -80,11 +80,6 @@ func TestValidate_InvalidFields(t *testing.T) {
 			errSub: "cleanup_interval must be >= 0",
 		},
 		{
-			name:   "dial_timeout negative",
-			modify: func(c *Config) { c.DialTimeout = -time.Second },
-			errSub: "dial_timeout must be >= 0",
-		},
-		{
 			name:   "max_raw_capture_size negative",
 			modify: func(c *Config) { c.MaxRawCaptureSize = -1 },
 			errSub: "max_raw_capture_size must be >= 0",
@@ -202,14 +197,6 @@ func TestValidate_ValidFields(t *testing.T) {
 			modify: func(c *Config) { c.PeekTimeout = time.Nanosecond },
 		},
 		{
-			name:   "dial_timeout zero",
-			modify: func(c *Config) { c.DialTimeout = 0 },
-		},
-		{
-			name:   "dial_timeout positive",
-			modify: func(c *Config) { c.DialTimeout = 10 * time.Second },
-		},
-		{
 			name:   "max_raw_capture_size zero (use default)",
 			modify: func(c *Config) { c.MaxRawCaptureSize = 0 },
 		},
@@ -257,7 +244,6 @@ func TestDefault_FieldsHaveSensibleDefaults(t *testing.T) {
 		{"RetentionMaxFlows", cfg.RetentionMaxFlows, true},
 		{"RetentionMaxAge", cfg.RetentionMaxAge, true},
 		{"CleanupInterval", cfg.CleanupInterval, false},
-		{"DialTimeout", cfg.DialTimeout, false},
 		{"MCPHTTPAddr", cfg.MCPHTTPAddr, true},
 		{"MCPHTTPToken", cfg.MCPHTTPToken, true},
 		{"TLSFingerprint", cfg.TLSFingerprint, true},

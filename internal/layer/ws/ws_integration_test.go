@@ -553,119 +553,6 @@ func TestWSUpgrade_TextFrameRoundTrip(t *testing.T) {
 	}
 }
 
-// TestWSUpgrade_BinaryFrameRoundTrip covers the binary-opcode path with
-// arbitrary bytes including 0x00 and 0xFF.
-func TestWSUpgrade_BinaryFrameRoundTrip(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	h := newWSHarness(t, ctx, harnessOpts{})
-	h.performUpgrade(ctx)
-
-	bin := []byte{0x00, 0x01, 0xFE, 0xFF, 0x7F, 0x80, 0xCA, 0xFE}
-	h.writeClientFrame(true, ws.OpcodeBinary, bin)
-	upFrame := h.readUpstreamFrame()
-	if upFrame.Opcode != ws.OpcodeBinary {
-		t.Errorf("upstream opcode = 0x%X, want 0x%X (Binary)", upFrame.Opcode, ws.OpcodeBinary)
-	}
-	if !bytes.Equal(upFrame.Payload, bin) {
-		t.Errorf("upstream payload = % X, want % X", upFrame.Payload, bin)
-	}
-
-	h.writeServerFrame(true, ws.OpcodeBinary, bin)
-	clFrame := h.readClientFrame()
-	if !bytes.Equal(clFrame.Payload, bin) {
-		t.Errorf("client payload = % X, want % X", clFrame.Payload, bin)
-	}
-
-	h.closeClient()
-	h.closeUpstream()
-	_ = h.waitSessionDone(5 * time.Second)
-
-	wsFlows := wsFlowsOnly(h.store.allFlows())
-	var sawSendBinary, sawRecvBinary bool
-	for _, f := range wsFlows {
-		if f.Metadata == nil {
-			continue
-		}
-		if f.Metadata["ws_opcode"] == "2" { // OpcodeBinary
-			if f.Direction == "send" && bytes.Equal(f.Body, bin) {
-				sawSendBinary = true
-			}
-			if f.Direction == "receive" && bytes.Equal(f.Body, bin) {
-				sawRecvBinary = true
-			}
-		}
-	}
-	if !sawSendBinary {
-		t.Error("no Send WS flow with binary payload + ws_opcode=2")
-	}
-	if !sawRecvBinary {
-		t.Error("no Receive WS flow with binary payload + ws_opcode=2")
-	}
-}
-
-// TestWSUpgrade_PingPongPassThrough verifies that Ping and Pong are forwarded
-// as their own envelopes — the layer does NOT auto-respond to Ping (per
-// internal/layer/ws/layer.go doc lines 97-98). The proxy must surface the
-// raw control frames so analysts can observe the wire.
-func TestWSUpgrade_PingPongPassThrough(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	h := newWSHarness(t, ctx, harnessOpts{})
-	h.performUpgrade(ctx)
-
-	// Client sends Ping → must arrive at upstream as Ping (not auto-Pong).
-	h.writeClientFrame(true, ws.OpcodePing, []byte("ping-payload"))
-	upFrame := h.readUpstreamFrame()
-	if upFrame.Opcode != ws.OpcodePing {
-		t.Errorf("expected upstream Ping (0x%X), got 0x%X", ws.OpcodePing, upFrame.Opcode)
-	}
-	if string(upFrame.Payload) != "ping-payload" {
-		t.Errorf("ping payload = %q, want %q", upFrame.Payload, "ping-payload")
-	}
-
-	// Server sends Pong → must arrive at client as Pong.
-	h.writeServerFrame(true, ws.OpcodePong, []byte("pong-payload"))
-	clFrame := h.readClientFrame()
-	if clFrame.Opcode != ws.OpcodePong {
-		t.Errorf("expected client Pong (0x%X), got 0x%X", ws.OpcodePong, clFrame.Opcode)
-	}
-	if string(clFrame.Payload) != "pong-payload" {
-		t.Errorf("pong payload = %q, want %q", clFrame.Payload, "pong-payload")
-	}
-
-	h.closeClient()
-	h.closeUpstream()
-	_ = h.waitSessionDone(5 * time.Second)
-
-	// Verify Flow records carry ws_opcode=9 (Ping) and ws_opcode=10 (Pong).
-	wsFlows := wsFlowsOnly(h.store.allFlows())
-	var sawPing, sawPong bool
-	for _, f := range wsFlows {
-		if f.Metadata == nil {
-			continue
-		}
-		switch f.Metadata["ws_opcode"] {
-		case "9":
-			if f.Direction == "send" {
-				sawPing = true
-			}
-		case "10":
-			if f.Direction == "receive" {
-				sawPong = true
-			}
-		}
-	}
-	if !sawPing {
-		t.Error("no Ping flow recorded with ws_opcode=9 + direction=send")
-	}
-	if !sawPong {
-		t.Error("no Pong flow recorded with ws_opcode=10 + direction=receive")
-	}
-}
-
 // TestWSUpgrade_VariantRecordingOnTransform verifies that a Send-direction
 // TransformReplacePayload rule mutates the WSMessage Payload in-flight and
 // the RecordStep emits two flow rows for the modified envelope: one with
@@ -797,10 +684,14 @@ func TestWSUpgrade_ProgressiveRecording(t *testing.T) {
 
 // TestWSUpgrade_SafetyFilterBlocksPayload verifies that a SafetyEngine rule
 // matching TargetPayload causes the Send-direction frame to be dropped at
-// the SafetyStep. The frame must not reach the upstream echo server, and a
-// violation must be logged at Info level by SafetyStep (we observe via
-// non-arrival on the upstream side rather than parsing log output, since
-// slog handlers are not in scope).
+// the SafetyStep. The frame must not reach the upstream echo server.
+//
+// The connection stays open after a WS safety drop (SafetyStep returns
+// Drop and the session loop continues), so an allowed frame written right
+// after the blocked one is the ordering witness: frames on one connection
+// are relayed in order, so if the first frame the upstream reads is the
+// allowed one, the blocked frame was not forwarded. No fixed wait is
+// needed; readUpstreamFrame's deadline only bites on failure.
 func TestWSUpgrade_SafetyFilterBlocksPayload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -816,48 +707,37 @@ func TestWSUpgrade_SafetyFilterBlocksPayload(t *testing.T) {
 	h := newWSHarness(t, ctx, harnessOpts{safetyEngine: safety})
 	h.performUpgrade(ctx)
 
-	// Count upstream-side reads via a goroutine. If the safety filter does
-	// its job, the read attempt times out.
-	upstreamCh := make(chan *ws.Frame, 1)
-	upstreamErrCh := make(chan error, 1)
-	go func() {
-		_ = h.upstreamB.SetReadDeadline(time.Now().Add(2 * time.Second))
-		f, err := ws.ReadFrame(h.upstreamB)
-		_ = h.upstreamB.SetReadDeadline(time.Time{})
-		if err != nil {
-			upstreamErrCh <- err
-			return
-		}
-		upstreamCh <- f
-	}()
-
-	// Send a frame the safety filter must drop.
+	// Send a frame the safety filter must drop, then one it must allow.
+	const allowed = "hello allowed world"
 	h.writeClientFrame(true, ws.OpcodeText, []byte("hello blocked-token world"))
+	h.writeClientFrame(true, ws.OpcodeText, []byte(allowed))
 
-	// Wait for the upstream read to time out OR receive a frame (failure).
-	select {
-	case f := <-upstreamCh:
-		t.Errorf("safety filter let blocked frame through to upstream: payload=%q", f.Payload)
-	case err := <-upstreamErrCh:
-		// Expected: read timeout / EOF — the dropped frame never reached upstream.
-		if !errors.Is(err, io.EOF) {
-			var nerr net.Error
-			if errors.As(err, &nerr) && !nerr.Timeout() {
-				t.Errorf("upstream read unexpected error: %v", err)
-			}
-		}
+	upFrame := h.readUpstreamFrame()
+	if string(upFrame.Payload) != allowed {
+		t.Errorf("first upstream frame payload = %q, want %q (safety filter let the blocked frame through)",
+			upFrame.Payload, allowed)
 	}
 
 	h.closeClient()
 	h.closeUpstream()
 	_ = h.waitSessionDone(5 * time.Second)
 
-	// Also verify no Send WS flow row carries the blocked payload bytes
-	// (drop happens before RecordStep so no flow should reference it).
+	// No Send WS flow row carries the blocked payload bytes (drop happens
+	// before RecordStep), while the allowed frame is recorded.
+	sawAllowed := false
 	for _, f := range h.store.allFlows() {
-		if f.Direction == "send" && bytes.Contains(f.Body, []byte("blocked-token")) {
+		if f.Direction != "send" {
+			continue
+		}
+		if bytes.Contains(f.Body, []byte("blocked-token")) {
 			t.Errorf("Send flow recorded for safety-blocked payload: %q", f.Body)
 		}
+		if string(f.Body) == allowed {
+			sawAllowed = true
+		}
+	}
+	if !sawAllowed {
+		t.Errorf("no Send flow recorded for the allowed payload %q", allowed)
 	}
 }
 

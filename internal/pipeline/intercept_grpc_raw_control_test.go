@@ -49,30 +49,19 @@ func TestInterceptStep_ModifyAndForward_GRPCStartWireOverlay(t *testing.T) {
 				if tc.heldOpaque {
 					env.Opaque = &layerState{}
 				}
-				go func() {
-					deadline := time.Now().Add(2 * time.Second)
-					for time.Now().Before(deadline) {
-						entries := queue.List()
-						if len(entries) > 0 {
-							action := &common.HoldAction{Type: common.ActionModifyAndForward}
-							if tc.modify {
-								// The control plane edits its snapshot, as the
-								// MCP intercept tool does.
-								modified := entries[0].Envelope.Clone()
-								modified.Message.(*envelope.GRPCStartMessage).Metadata = []envelope.KeyValue{{Name: "x-edited", Value: "1"}}
-								action.Modified = modified
-							}
-							if err := queue.Release(entries[0].ID, action); err != nil {
-								t.Errorf("Release: %v", err)
-							}
-							return
-						}
-						time.Sleep(time.Millisecond)
+				result := processWhileHeld(t, context.Background(), step, queue, env, func(held *common.HeldEntry) {
+					action := &common.HoldAction{Type: common.ActionModifyAndForward}
+					if tc.modify {
+						// The control plane edits its snapshot, as the
+						// MCP intercept tool does.
+						modified := held.Envelope.Clone()
+						modified.Message.(*envelope.GRPCStartMessage).Metadata = []envelope.KeyValue{{Name: "x-edited", Value: "1"}}
+						action.Modified = modified
 					}
-					t.Error("timed out waiting for held entry")
-				}()
-
-				result := step.Process(context.Background(), env)
+					if err := queue.Release(held.ID, action); err != nil {
+						t.Fatalf("Release: %v", err)
+					}
+				})
 				if result.Action != Continue {
 					t.Fatalf("Process action = %v, want Continue", result.Action)
 				}

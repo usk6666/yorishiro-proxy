@@ -237,6 +237,8 @@ make clean          # Delete build artifacts
 >   `tools/smokeselect` (derived from `go list` + `go/parser`, nothing hard-coded) instead of re-running the fast tier;
 >   it fails loudly on a selection error or an empty selection (USK-1209). For the old "untagged + smoke" coverage, run `make test test-e2e-smoke`.
 >   Both PR test jobs in `ci.yml` call these `make` targets rather than hand-copied `go test` lines (USK-1058).
+>   It holds the differential representatives (at least one per protocol: HTTP/1.1, HTTP/2, gRPC, gRPC-Web binary + text,
+>   WebSocket, SSE, raw TCP); the other differential cases and the metamorphic and transcript tests are full tier only.
 > - **full** (`make test-e2e`): every e2e file — smoke ∪ exhaustive. Run nightly via `.github/workflows/nightly-e2e.yml`; also on dependency-update PRs (head branch `automated/security-updates`) as `ci.yml`'s `test-e2e-full` job (gated through `status-check`, which a failure turns red; skipped on other PRs), and on any push to `main` touching `go.mod` / `go.sum` (USK-1055).
 >
 > The `e2e_smoke` build tag is an **exclusion filter**: smoke files keep plain `//go:build e2e`; exhaustive files use `//go:build e2e && !e2e_smoke` so they drop out of the smoke tier but remain in the full tier under `-tags e2e` alone. This guarantees `smoke ⊂ full`.
@@ -261,6 +263,21 @@ but also subsystem integration. Confirm that the following checklist is satisfie
 - [ ] **Raw bytes recording**: Wire-observed raw bytes (`Envelope.Raw`) are correctly recorded — L4-capable principle
 - [ ] **Variant recording**: On intercept/transform modification, both original and modified variants are recorded
 - [ ] **MCP tool integration**: Flows are correctly retrievable via the `query` tool (with `resource: "flows"` / `resource: "flow"` parameters; Protocol family filter accepts `http`/`ws`/`grpc`/`grpc-web`/`sse`/`raw`/`tls-handshake`; `filter.wire_level` accepts `semantic`/`h2-frame`/`h1-chunk`/`grpc-lpm-frame`/`grpcweb-base64`/`all` with default `semantic` — overlay rows are excluded from `message_count` / `message_preview` unless explicitly opted in)
+
+> **Oracle standard (USK-1468)**: assert that the reconstruction is faithful, not only that bytes flowed.
+> A status code, an echoed body, a hit count, or "a flow exists" proves reachability only. Compare
+> (i) what the upstream received, (ii) what the client received, and (iii) what the flow recorded
+> against what was actually sent.
+> - Byte equality: HTTP/1.x, gRPC-Web over HTTP/1.1, SSE and raw TCP.
+> - Decoded units (header lists, messages, frames) plus the recorded raw frames: HTTP/2, gRPC, gRPC-Web over
+>   HTTP/2 and WebSocket, where the proxy legitimately re-encodes the wire (HPACK, DATA boundaries, mask keys).
+>
+> Reuse the differential helpers in `internal/mcptest` (`AssertDifferentialHTTP1`, `AssertDifferentialH2`,
+> `AssertDifferentialGRPC` / `AssertDifferentialGRPCBidi`, `AssertDifferentialGRPCWebH1` / `AssertDifferentialGRPCWebH2`,
+> `AssertDifferentialWS`, `AssertDifferentialSSE`, `AssertDifferentialRaw`) before writing a new comparison; the doc
+> comment of each lists the only differences it allows.
+> Tests with another purpose (scope / safety drops, negative and config validation, parser edges, plugin dispatch,
+> lifecycle) do not need this comparison.
 
 > **Applicability**: Not all items are required for every test. Verify relevant items based on protocol characteristics and test purpose.
 > Example: Raw TCP has no L7 structured view, so header validation under "message content" is not required.

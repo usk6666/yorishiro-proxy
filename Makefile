@@ -75,9 +75,10 @@ test-depsec:
 	cd tools/depsec && go vet ./...
 	cd tools/depsec && go test -race ./...
 
-# test-e2e-smoke is the merge-gate tier: M46 harness scenarios (USK-722–USK-727)
-# plus a representative subset of connector / layer e2e tests covering each
-# critical protocol path. The `e2e_smoke` build tag is an EXCLUSION filter:
+# test-e2e-smoke is the merge-gate tier: M46 harness scenarios (USK-722–USK-727),
+# the differential representatives of each protocol (internal/mcptest), and a
+# representative subset of connector / layer e2e tests covering each critical
+# protocol path. The `e2e_smoke` build tag is an EXCLUSION filter:
 # files marked `//go:build e2e && !e2e_smoke` are excluded from the smoke
 # tier (they run only under `make test-e2e`). Files in the smoke tier keep
 # the plain `//go:build e2e` constraint.

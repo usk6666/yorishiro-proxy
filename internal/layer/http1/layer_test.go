@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/envelope/bodybuf"
 	"github.com/usk6666/yorishiro-proxy/internal/layer"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http1/parser"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // testConn creates a pair of connected net.Conn for testing.
@@ -2155,6 +2157,39 @@ func TestHTTP1Layer_ReleaseStream_EmptyConnIDGuard(t *testing.T) {
 
 // --- USK-701: Layer.Interrupt + DetachStream deadline reset tests ---
 
+// readSignalConn wraps a net.Conn so a test can tell when the Layer's
+// parser has entered its first Read and how many bytes Reads have returned.
+// All other methods (SetReadDeadline included) pass through to the
+// embedded conn.
+type readSignalConn struct {
+	net.Conn
+	entered   chan struct{}
+	enterOnce sync.Once
+	bytesRead atomic.Int64
+}
+
+func newReadSignalConn(c net.Conn) *readSignalConn {
+	return &readSignalConn{Conn: c, entered: make(chan struct{})}
+}
+
+func (c *readSignalConn) Read(p []byte) (int, error) {
+	c.enterOnce.Do(func() { close(c.entered) })
+	n, err := c.Conn.Read(p)
+	c.bytesRead.Add(int64(n))
+	return n, err
+}
+
+// waitEntered blocks until the first Read has been entered, or fails the
+// test after timeout.
+func (c *readSignalConn) waitEntered(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	select {
+	case <-c.entered:
+	case <-time.After(timeout):
+		t.Fatalf("parser did not enter conn.Read within %s", timeout)
+	}
+}
+
 // TestLayer_Interrupt_UnblocksParkedNext verifies that calling Interrupt
 // on a Layer whose channel.Next is parked waiting for the next request
 // returns the parker with an error containing os.ErrDeadlineExceeded —
@@ -2167,7 +2202,8 @@ func TestLayer_Interrupt_UnblocksParkedNext(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 
-	l := New(server, "stream-int", envelope.Send)
+	rsc := newReadSignalConn(server)
+	l := New(rsc, "stream-int", envelope.Send)
 	defer l.Close()
 
 	ch := <-l.Channels()
@@ -2183,8 +2219,8 @@ func TestLayer_Interrupt_UnblocksParkedNext(t *testing.T) {
 		done <- result{env, err}
 	}()
 
-	// Give the parker a beat to actually enter the read.
-	time.Sleep(50 * time.Millisecond)
+	// Wait until the parker is inside conn.Read on the empty conn.
+	rsc.waitEntered(t, 2*time.Second)
 
 	// Interrupt the parker.
 	if err := l.Interrupt(); err != nil {
@@ -2290,7 +2326,8 @@ func TestLayer_DetachStream_ReplaysCapturedAfterInterrupt(t *testing.T) {
 	client, server := testConn(t)
 	defer client.Close()
 
-	l := New(server, "stream-replay", envelope.Send)
+	rsc := newReadSignalConn(server)
+	l := New(rsc, "stream-replay", envelope.Send)
 	// Do not defer Close — we are exercising DetachStream.
 
 	ch := <-l.Channels()
@@ -2307,8 +2344,8 @@ func TestLayer_DetachStream_ReplaysCapturedAfterInterrupt(t *testing.T) {
 		done <- result{env, err}
 	}()
 
-	// Give the parker a beat to enter the read.
-	time.Sleep(50 * time.Millisecond)
+	// Wait until the parker is inside conn.Read.
+	rsc.waitEntered(t, 2*time.Second)
 
 	// Simulate the race: enable capture FIRST (mimicking what Interrupt
 	// would do BEFORE SetReadDeadline), then write a non-HTTP byte stream
@@ -2332,8 +2369,12 @@ func TestLayer_DetachStream_ReplaysCapturedAfterInterrupt(t *testing.T) {
 		t.Fatalf("client.Write ws frame: %v", err)
 	}
 
-	// Now arm the deadline so the parser's NEXT read (after consuming the
-	// bytes already returned) trips and the parse aborts.
+	// Wait until the parser's in-flight Read has returned the frame bytes
+	// (through the capture reader), then arm the deadline so the parser's
+	// NEXT read trips and the parse aborts.
+	testutil.WaitFor(t, 5*time.Second, "the parser to read the WS frame bytes from the conn", func() bool {
+		return rsc.bytesRead.Load() >= int64(len(wsFrame))
+	})
 	if err := server.SetReadDeadline(time.Now()); err != nil {
 		t.Fatalf("SetReadDeadline: %v", err)
 	}
@@ -2361,7 +2402,9 @@ func TestLayer_DetachStream_ReplaysCapturedAfterInterrupt(t *testing.T) {
 		t.Fatalf("DetachStream: %v", err)
 	}
 	got := make([]byte, len(wsFrame))
-	if err := server.SetReadDeadline(time.Time{}); err != nil {
+	// Finite deadline: if the capture lost the bytes, ReadFull falls through
+	// to the (empty) conn and must fail rather than hang.
+	if err := server.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatalf("SetReadDeadline reset: %v", err)
 	}
 	if _, err := io.ReadFull(reader, got); err != nil {

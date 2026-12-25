@@ -13,12 +13,12 @@
 // `case *envelope.WSMessage` arm — would only surface in nightly e2e.
 // This file closes that gap.
 //
-// MITM-diagnostic test philosophy: the durable assertion is the upstream
-// hit counter (h.WSObservedHits.Total()). pipeline.SafetyStep contract
-// is "drop the envelope on Send", not "return a specific WS close code"
-// or "surface a specific transport error", so the destructive-frame
-// arm tolerates any client-side outcome — what matters is that the
-// upstream WS handler did NOT see the matching frame.
+// MITM-diagnostic test philosophy: the durable assertion is what the
+// upstream saw. pipeline.SafetyStep drops the envelope on Send and the
+// connection stays open, so each destructive frame is followed by a
+// benign one: the first echo after the drop must be the benign frame,
+// and the upstream hit counter (h.WSObservedHits.Total()) must not count
+// the destructive frame.
 //
 // Two configurations are covered:
 //
@@ -133,26 +133,29 @@ func TestE2E_SafetyFilter_BlocksWSPayload(t *testing.T) {
 
 	// (2) Destructive payload — must NOT reach the upstream. The custom
 	// rule matches "password=" verbatim against TargetPayload. The
-	// SafetyStep contract is "drop the envelope on Send", not "return a
-	// specific WS close code" or "surface a specific transport error",
-	// so we tolerate any client-side outcome (echo timeout, abrupt
-	// disconnect, control frame). The durable assertion is the upstream
-	// hit counter.
-	hitsBefore := h.WSObservedHits.Total()
+	// SafetyStep drops the envelope on Send and the connection stays
+	// open, so a benign frame written right after it is the ordering
+	// witness: the upstream echoes frames in order, so if the first
+	// echo is the follow-up payload, the destructive frame was never
+	// forwarded. The upstream records a hit before it echoes, so the
+	// exact hit count is settled once the echo arrives — no fixed wait.
 	destructivePayload := []byte("password=hunter2")
-	// Best-effort write — the proxy may have already torn the connection
-	// down server-side after the safety drop; that is OK.
-	_ = writeMaskedClientFrame(conn, wslayer.OpcodeText, destructivePayload)
-	// Drain whatever (if anything) the proxy sends back, bounded so
-	// this never deadlocks. We do not assert on the contents — any of
-	// {echoed frame (would be a failure), close frame, EOF} is permitted
-	// at the protocol level by the SafetyStep contract; the hit-counter
-	// check below is the load-bearing assertion.
-	_, _ = readServerFrameWithDeadline(conn, 2*time.Second)
-	hitsAfter := h.WSObservedHits.Total()
-	if hitsAfter != hitsBefore {
-		t.Errorf("upstream hits advanced after destructive WS frame: before=%d after=%d (block failed)",
-			hitsBefore, hitsAfter)
+	if err := writeMaskedClientFrame(conn, wslayer.OpcodeText, destructivePayload); err != nil {
+		t.Fatalf("write destructive frame: %v", err)
+	}
+	followUp := []byte("username=bob")
+	if err := writeMaskedClientFrame(conn, wslayer.OpcodeText, followUp); err != nil {
+		t.Fatalf("write follow-up frame: %v", err)
+	}
+	echo, err = readServerFrameWithDeadline(conn, 5*time.Second)
+	if err != nil {
+		t.Fatalf("read follow-up echo: %v", err)
+	}
+	if !bytes.Equal(echo.Payload, followUp) {
+		t.Fatalf("first echo after destructive WS frame = %q, want %q (block failed)", echo.Payload, followUp)
+	}
+	if got := h.WSObservedHits.Total(); got != 2 {
+		t.Errorf("upstream hits after destructive + follow-up WS frames = %d, want 2 (block failed)", got)
 	}
 }
 
@@ -215,20 +218,32 @@ func TestE2E_SafetyFilter_BlocksDestructiveSQLPreset_WS(t *testing.T) {
 		t.Fatalf("upstream hits after benign WS frame = %d, want 1", got)
 	}
 
-	// (2) Destructive frame — must NOT reach the upstream. Client-side
-	// outcome is not asserted (SafetyStep contract is Drop); the upstream
-	// hit counter is the load-bearing assertion.
-	_ = writeMaskedClientFrame(conn, wslayer.OpcodeText, []byte("DROP TABLE users"))
-	_, _ = readServerFrameWithDeadline(conn, 2*time.Second)
-	if got := h.WSObservedHits.Total(); got != 1 {
-		t.Errorf("upstream hits after DROP TABLE WS frame = %d, want 1 (destructive-sql preset did not block the frame)", got)
+	// (2) Destructive frame — must NOT reach the upstream. A benign
+	// follow-up frame is the ordering witness (the connection stays open
+	// after a SafetyStep drop and the upstream echoes in order).
+	if err := writeMaskedClientFrame(conn, wslayer.OpcodeText, []byte("DROP TABLE users")); err != nil {
+		t.Fatalf("write destructive frame: %v", err)
+	}
+	followUp := []byte(`{"op":"select","table":"orders"}`)
+	if err := writeMaskedClientFrame(conn, wslayer.OpcodeText, followUp); err != nil {
+		t.Fatalf("write follow-up frame: %v", err)
+	}
+	echo, err = readServerFrameWithDeadline(conn, 5*time.Second)
+	if err != nil {
+		t.Fatalf("read follow-up echo: %v", err)
+	}
+	if !bytes.Equal(echo.Payload, followUp) {
+		t.Fatalf("first echo after DROP TABLE WS frame = %q, want %q (destructive-sql preset did not block the frame)", echo.Payload, followUp)
+	}
+	if got := h.WSObservedHits.Total(); got != 2 {
+		t.Errorf("upstream hits after DROP TABLE + follow-up WS frames = %d, want 2 (destructive-sql preset did not block the frame)", got)
 	}
 }
 
 // wsUpstreamHostPort parses the httptest server URL ("https://h:p")
 // returned by mcptest into the "host:port" string the WS client must
 // reach via CONNECT. Mirrors grpcUpstreamHostPort in
-// grpc_dispatch_smoke_integration_test.go but kept inline so the WS
+// grpc_proxy_helpers_test.go but kept inline so the WS
 // smoke does not pick up an indirect dependency on the gRPC helpers.
 func wsUpstreamHostPort(t *testing.T, rawURL string) string {
 	t.Helper()
@@ -381,8 +396,8 @@ func writeMaskedClientFrame(conn net.Conn, opcode byte, payload []byte) error {
 
 // readServerFrameWithDeadline reads one frame from conn within the given
 // deadline. Returns the parsed frame on success or an error on timeout /
-// transport failure. Used by the destructive-frame arm to drain whatever
-// (if anything) the proxy sends back without deadlocking the test.
+// transport failure. The deadline only bites when the expected frame
+// never arrives, so it bounds a failing test rather than acting as a wait.
 func readServerFrameWithDeadline(conn net.Conn, timeout time.Duration) (*wslayer.Frame, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, fmt.Errorf("set read deadline: %w", err)
@@ -390,9 +405,8 @@ func readServerFrameWithDeadline(conn net.Conn, timeout time.Duration) (*wslayer
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	f, err := wslayer.ReadFrame(conn)
 	if err != nil {
-		// EOF / timeout / connection-reset are all acceptable in the
-		// destructive case. Surface them so the benign case can still
-		// distinguish a real transport bug.
+		// EOF / timeout / connection-reset are surfaced to the caller,
+		// which treats any of them as a test failure.
 		if errors.Is(err, io.EOF) {
 			return nil, err
 		}

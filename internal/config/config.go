@@ -30,9 +30,6 @@ func (c *Config) Validate() error {
 	if c.PeekTimeout <= 0 {
 		return fmt.Errorf("peek_timeout must be > 0, got %s", c.PeekTimeout)
 	}
-	if c.DialTimeout < 0 {
-		return fmt.Errorf("dial_timeout must be >= 0, got %s", c.DialTimeout)
-	}
 	if err := c.validateLogging(); err != nil {
 		return err
 	}
@@ -179,12 +176,6 @@ type Config struct {
 	// PeekTimeout is the timeout for protocol detection on new connections.
 	PeekTimeout time.Duration `json:"peek_timeout"`
 
-	// DialTimeout is the timeout for establishing upstream TCP connections
-	// (including any upstream proxy CONNECT handshake). Defaults to 30s.
-	// Validated but not currently read by any dial path: each data-path
-	// dialer applies its own fixed timeout.
-	DialTimeout time.Duration `json:"dial_timeout"`
-
 	// MaxConnections is the maximum number of concurrent proxy connections.
 	MaxConnections int `json:"max_connections"`
 
@@ -312,7 +303,6 @@ func Default() *Config {
 		LogLevel:        "info",
 		LogFormat:       "text",
 		PeekTimeout:     30 * time.Second,
-		DialTimeout:     30 * time.Second,
 		MaxConnections:  DefaultMaxConnections,
 		CleanupInterval: time.Hour,
 	}

@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // -----------------------------------------------------------------------------
@@ -358,6 +360,14 @@ func TestGetOrDial_Singleflight(t *testing.T) {
 			errs[i] = err
 		}(i)
 	}
+	// The first caller is inside dialFn, blocked on release.
+	testutil.WaitFor(t, 5*time.Second, "the first caller to enter dialFn", func() bool {
+		return dialCount.Load() == 1
+	})
+	// Coverage window, not synchronization: give the other callers a
+	// moment to join sf.Do while the dial is still blocked. The assertion
+	// holds either way — a caller arriving after release finds the pooled
+	// entry and does not dial.
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	wg.Wait()
@@ -498,7 +508,27 @@ func TestRetire_SharedBorrower_KeepsLayerForRemainingBorrower(t *testing.T) {
 		}
 	}
 	p.retireLayer(key, fake) // the cut borrower
-	time.Sleep(50 * time.Millisecond)
+	// No wait is needed for this negative: retireLayer's keep path is
+	// synchronous and starts no goroutine. Its only async Close
+	// (dropEntryLocked) also removes the entry, which the entry check
+	// below sees synchronously (the later Put would re-insert the Layer,
+	// so the post-Put Get alone cannot tell); its other Close calls are
+	// synchronous and caught by the closeCount check.
+	p.mu.Lock()
+	var kept *entry
+	for _, e := range p.entries[key] {
+		if e.layer == fake {
+			kept = e
+		}
+	}
+	keptInUse := -1
+	if kept != nil {
+		keptInUse = kept.inUseCount
+	}
+	p.mu.Unlock()
+	if keptInUse != 1 {
+		t.Fatalf("after Retire by one of two borrowers, pooled entry inUseCount = %d, want 1 (-1 = entry dropped)", keptInUse)
+	}
 	if fake.closeCount.Load() != 0 {
 		t.Fatal("Retire closed a Layer another borrower still holds")
 	}
@@ -787,7 +817,7 @@ func TestConcurrent_GetPutEvict_NoRace(t *testing.T) {
 			}
 		}(int64(i))
 	}
-	time.Sleep(duration)
+	time.Sleep(duration) // deliberate run time, not synchronization
 	close(stop)
 	wg.Wait()
 }
@@ -814,16 +844,9 @@ func TestPoolKey_String(t *testing.T) {
 	}
 }
 
-// waitUntil polls cond() at 10ms intervals up to 500ms. Useful when a pool
-// operation triggers an async Close goroutine.
+// waitUntil waits up to 5s for cond(). Useful when a pool operation
+// triggers an async Close goroutine.
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("waitUntil: condition not satisfied")
+	testutil.WaitFor(t, 5*time.Second, "the pool condition (async Close)", cond)
 }

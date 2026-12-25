@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,7 +129,14 @@ func TestCleaner_Start_RunsAtStartup(t *testing.T) {
 	}
 
 	cleaner.Start(ctx)
-	time.Sleep(200 * time.Millisecond)
+	// Interval is an hour, so only the startup pass can delete anything.
+	testutil.WaitFor(t, 5*time.Second, "the startup cleanup pass to trim the store to 1 stream", func() bool {
+		streams, err := store.ListStreams(ctx, StreamListOptions{})
+		if err != nil {
+			t.Fatalf("ListStreams: %v", err)
+		}
+		return len(streams) == 1
+	})
 	cleaner.Stop()
 
 	remaining, err := store.ListStreams(ctx, StreamListOptions{})
@@ -140,27 +148,45 @@ func TestCleaner_Start_RunsAtStartup(t *testing.T) {
 	}
 }
 
+// countingCleanerStore counts completed DeleteStreamsOlderThan calls so a
+// test can tell when the cleaner's startup pass has finished.
+type countingCleanerStore struct {
+	*SQLiteStore
+	ageDeletes atomic.Int64
+}
+
+func (s *countingCleanerStore) DeleteStreamsOlderThan(ctx context.Context, before time.Time) (int64, error) {
+	n, err := s.SQLiteStore.DeleteStreamsOlderThan(ctx, before)
+	s.ageDeletes.Add(1)
+	return n, err
+}
+
 func TestCleaner_Start_Periodic(t *testing.T) {
 	t.Parallel()
-	cleaner, store := newTestCleaner(t, CleanerConfig{
+	store := &countingCleanerStore{SQLiteStore: newTestStore(t)}
+	cleaner := NewCleaner(store, CleanerConfig{
 		MaxAge:   50 * time.Millisecond,
 		Interval: 100 * time.Millisecond,
-	})
+	}, testutil.DiscardLogger())
 	ctx := context.Background()
 
-	saveCleanerSession(t, store, time.Now().UTC(), "http://example.com/periodic")
-
 	cleaner.Start(ctx)
-	time.Sleep(300 * time.Millisecond)
-	cleaner.Stop()
+	defer cleaner.Stop()
 
-	remaining, err := store.ListStreams(ctx, StreamListOptions{})
-	if err != nil {
-		t.Fatalf("ListFlows: %v", err)
-	}
-	if len(remaining) != 0 {
-		t.Errorf("expected 0 remaining sessions after periodic cleanup, got %d", len(remaining))
-	}
+	// Save the expired stream only after the startup pass has run on the
+	// empty store, so that only a periodic tick can delete it.
+	testutil.WaitFor(t, 5*time.Second, "the startup cleanup pass to finish", func() bool {
+		return store.ageDeletes.Load() >= 1
+	})
+	saveCleanerSession(t, store.SQLiteStore, time.Now().UTC().Add(-time.Hour), "http://example.com/periodic")
+
+	testutil.WaitFor(t, 5*time.Second, "a periodic cleanup pass to delete the expired stream", func() bool {
+		streams, err := store.ListStreams(ctx, StreamListOptions{})
+		if err != nil {
+			t.Fatalf("ListStreams: %v", err)
+		}
+		return len(streams) == 0
+	})
 }
 
 func TestCleanerConfig_Enabled(t *testing.T) {

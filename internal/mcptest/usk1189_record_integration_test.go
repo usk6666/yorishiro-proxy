@@ -1,5 +1,9 @@
-//go:build e2e && !e2e_smoke
+//go:build e2e
 
+// USK-1189 smoke coverage, plain-forward variant: the tiny payload keeps it
+// fast, and it is the smoke tier's check that query(flow) projects
+// response_status_code / raw_request / raw_response for a response the proxy
+// itself generated (USK-1226 moved the slower 414 equivalent to the full tier).
 package mcptest_test
 
 import (

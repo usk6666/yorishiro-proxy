@@ -32,7 +32,7 @@
 // (rather than an unrelated dispatch bug). Helpers used here
 // (dialGRPCThroughProxy / openCONNECTTunnel / grpcUpstreamHostPort /
 // hostOnly / grpcRegressionRawCodec) are defined in
-// grpc_dispatch_smoke_integration_test.go; both files live in the
+// grpc_proxy_helpers_test.go; both files live in the
 // mcptest_test package.
 package mcptest_test
 

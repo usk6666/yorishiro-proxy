@@ -1,4 +1,4 @@
-//go:build e2e && !e2e_smoke
+//go:build e2e
 
 package mcptest_test
 
@@ -6,6 +6,10 @@ package mcptest_test
 // Each case sends one request directly to a fresh h2 upstream and through
 // the proxy, and AssertDifferentialH2 checks invariants (i)–(iii) on the
 // decoded streams.
+//
+// This file is in the smoke tier (merge gate). Only its representative
+// case is here; the other cases are in
+// differential_h2_exhaustive_integration_test.go (full tier only).
 
 import (
 	"testing"
@@ -47,36 +51,6 @@ func diffH2Response(body string) mcptest.H2Message {
 		},
 		Data: [][]byte{[]byte(body)},
 		End:  mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
-	}
-}
-
-// TestE2E_DifferentialH2_BodylessGET: HEADERS(END_STREAM) with a few
-// regular headers, request pseudo-headers in the default (Firefox)
-// fingerprint order.
-func TestE2E_DifferentialH2_BodylessGET(t *testing.T) {
-	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
-	proxyAddr := diffStartForwardProxy(t, h)
-
-	res := h.AssertDifferentialH2(t, proxyAddr, mcptest.DifferentialH2Spec{
-		Request: func(up string) mcptest.H2Message {
-			return mcptest.H2Message{
-				Headers: []mcptest.H2Field{
-					{Name: ":method", Value: "GET"},
-					{Name: ":path", Value: "/differential/h2/get?q=1"},
-					{Name: ":authority", Value: up},
-					{Name: ":scheme", Value: "https"},
-					{Name: "user-agent", Value: "mcptest-differential/1"},
-					{Name: "accept", Value: "*/*"},
-					{Name: "x-a", Value: "One"},
-				},
-				End: mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
-			}
-		},
-		Response: diffH2Response("ok"),
-	})
-	assertDiffH2ResultPopulated(t, res)
-	if n := len(res.RecordedRequest.Data); n != 0 {
-		t.Errorf("RecordedRequest has %d DATA frames, want 0", n)
 	}
 }
 
