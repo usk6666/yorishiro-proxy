@@ -2215,6 +2215,11 @@ func readBodyWithThreshold(r, parserBody io.Reader, spillDir string, spillThresh
 	if maxBody <= 0 {
 		maxBody = config.MaxBodySize
 	}
+	// A body that ends before the in-memory read fills is returned as is,
+	// so that read must not outrun maxBody: past it, a body between
+	// maxBody and the threshold would escape the limit (USK-1422 review
+	// F-1). maxBody+1 bytes read then proves the overflow below.
+	spillThreshold = min(spillThreshold, maxBody)
 
 	scratch := make([]byte, spillThreshold+1)
 	n, readErr := io.ReadFull(r, scratch)
@@ -2231,7 +2236,7 @@ func readBodyWithThreshold(r, parserBody io.Reader, spillDir string, spillThresh
 		return nil, nil, fmt.Errorf("http1: read body: %w", readErr)
 	}
 	if int64(n) > maxBody {
-		// spillThreshold >= maxBody: the in-memory read already proved
+		// spillThreshold == maxBody: the in-memory read already proved
 		// the overflow (USK-1422). Keep only the leading maxBody bytes.
 		return nil, nil, &bodyTooLargeError{body: append([]byte(nil), scratch[:maxBody]...), max: maxBody}
 	}
