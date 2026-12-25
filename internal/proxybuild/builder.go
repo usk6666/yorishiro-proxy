@@ -1469,7 +1469,7 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 							upCh, reqProto, lopts, streamGRPCOpts, streamGRPCWebOpts, streamAggOpts,
 						), nil
 					}
-					if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, sessOpts); err != nil && !errors.Is(err, context.Canceled) {
+					if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, withStreamIDFallback(sessOpts, ch.StreamID())); err != nil && !errors.Is(err, context.Canceled) {
 						logger.Debug("proxybuild: h2 stream exchange ended with error",
 							"target", target, "stream_id", ch.StreamID(), "error", err)
 					}
@@ -2543,6 +2543,29 @@ func buildOnCompleteFunc(store flow.Writer, blocked *blockedStreamSet) func(cont
 		}
 		_ = store.UpdateStream(ctx, streamID, update)
 	}
+}
+
+// withStreamIDFallback returns opts with OnComplete wrapped so an empty
+// streamID is replaced by id, the per-h2-stream StreamID the h2-frame
+// overlay records under (USK-1425). A buffered h2 request that the client
+// resets mid-body never yields an envelope to the session, so the session's
+// captured StreamID stays empty, yet the overlay has already created the
+// Stream row from the first DATA frame; without the fallback that row would
+// stay active. When no row exists (reset before any DATA) the fallback
+// UpdateStream touches nothing. A non-empty streamID from the session is
+// passed through unchanged.
+func withStreamIDFallback(opts session.SessionOptions, id string) session.SessionOptions {
+	onComplete := opts.OnComplete
+	if onComplete == nil || id == "" {
+		return opts
+	}
+	opts.OnComplete = func(ctx context.Context, streamID string, err error) {
+		if streamID == "" {
+			streamID = id
+		}
+		onComplete(ctx, streamID, err)
+	}
+	return opts
 }
 
 // computeStreamDuration returns time.Since(Stream.Timestamp) for the

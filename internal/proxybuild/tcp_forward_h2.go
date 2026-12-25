@@ -460,7 +460,7 @@ func dispatchForwardH2Stream(
 		), nil
 	}
 
-	if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, sessOpts); err != nil &&
+	if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, withStreamIDFallback(sessOpts, ch.StreamID())); err != nil &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		logger.Debug("tcp forward h2 stream exchange ended with error",
 			"target", target, "stream_id", ch.StreamID(), "error", err)
