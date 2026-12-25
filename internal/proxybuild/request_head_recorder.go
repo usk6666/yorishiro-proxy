@@ -72,7 +72,7 @@ type requestHeadRecorder func(ctx context.Context, f requestHeadFailure)
 // Writes run synchronously on a background-derived context bounded by
 // requestHeadRecordTimeout so a cancelled connection does not abort the
 // audit record. Nil store yields a nil recorder.
-func buildRequestHeadRecorder(store flow.Writer, scope *flow.RecordScope, listenerName string, logger *slog.Logger) requestHeadRecorder {
+func buildRequestHeadRecorder(store flow.Writer, scope *flow.RecordScope, listenerName string, recordCap int64, logger *slog.Logger) requestHeadRecorder {
 	if store == nil {
 		return nil
 	}

@@ -71,6 +71,12 @@ const (
 	// Envelope.Raw is a prefix only. The wire was still sent the complete
 	// header section.
 	AnomalyRawHeaderTruncated AnomalyType = "RawHeaderTruncated"
+	// AnomalyBodyTooLarge indicates that a message body which had to be
+	// buffered whole exceeded max_body_size, so the body held is its
+	// leading max_body_size bytes only (USK-1422). Detail is
+	// "max_body_size=N". The proxy refused the request (413) and did not
+	// forward it.
+	AnomalyBodyTooLarge AnomalyType = "BodyTooLarge"
 
 	// HTTP/2 specific anomalies.
 	H2DuplicatePseudoHeader    AnomalyType = "H2DuplicatePseudoHeader"

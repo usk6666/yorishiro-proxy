@@ -522,7 +522,7 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	// USK-1181: recorder for request heads the HTTP/1 Layer closes itself
 	// (header deadline with bytes received, 414, 431) before any Envelope
 	// exists. Called from every HTTP/1 exchange loop.
-	headRecorder := buildRequestHeadRecorder(deps.FlowStore, deps.RecordScope, listenerName, logger)
+	headRecorder := buildRequestHeadRecorder(deps.FlowStore, deps.RecordScope, listenerName, deps.RecordMaxBodySize, logger)
 
 	// Recorder for connections a listener-level gate refuses before any
 	// Envelope exists: the tcp_forwards scope and rate-limit gates, and the

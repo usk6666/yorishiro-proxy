@@ -63,7 +63,7 @@ func TestBuildTLSStackBuildErrorRecorder_StampsListenerName(t *testing.T) {
 
 func TestRequestHeadRecorder_StampsListenerName(t *testing.T) {
 	store := &headRecStore{}
-	rec := buildRequestHeadRecorder(store, nil, "worker-a", silentLogger())
+	rec := buildRequestHeadRecorder(store, nil, "worker-a", 0, silentLogger())
 	rec(context.Background(), requestHeadFailure{
 		ConnID: "conn-1", ClientAddr: "127.0.0.1:5555", Target: "example.test:443", Head: timeoutHead(),
 	})
