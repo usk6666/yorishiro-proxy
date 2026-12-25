@@ -21,6 +21,7 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 	"github.com/usk6666/yorishiro-proxy/internal/envelope/bodybuf"
 	"github.com/usk6666/yorishiro-proxy/internal/layer"
+	"github.com/usk6666/yorishiro-proxy/internal/layer/http1"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/httpaggregator"
 )
@@ -1720,13 +1721,14 @@ func countSpillFiles(dir string) int {
 	return n
 }
 
-// TestNext_ReleasesInboundH2RawBuffer (USK-1401 U1): a buffered gRPC-Web
-// request arriving over HTTP/2 carries its DATA payloads in
-// Envelope.RawBuffer, spilled to a file past body_spill_threshold. Only the
-// gRPC-Web envelopes built from it reach the session, so the gRPC-Web Layer
-// must release that capture itself, or every large message leaks a spill
-// file. Driven through a real http2 Layer (ServerRole) and httpaggregator.
-func TestNext_ReleasesInboundH2RawBuffer(t *testing.T) {
+// TestNext_ReleasesInboundH2Buffers (USK-1401 U1, USK-1429): a buffered
+// gRPC-Web request arriving over HTTP/2 carries its decoded body in a
+// BodyBuffer and its DATA payloads in Envelope.RawBuffer, both spilled to
+// files past body_spill_threshold. Only the gRPC-Web envelopes built from
+// it reach the session, so the gRPC-Web Layer must release both itself, or
+// every large message leaks spill files. Driven through a real http2 Layer
+// (ServerRole) and httpaggregator.
+func TestNext_ReleasesInboundH2Buffers(t *testing.T) {
 	dir := t.TempDir()
 	cliConn, srvConn := net.Pipe()
 	t.Cleanup(func() { _ = cliConn.Close(); _ = srvConn.Close() })
@@ -1813,13 +1815,109 @@ func TestNext_ReleasesInboundH2RawBuffer(t *testing.T) {
 	if probe.rawBuf.IsFileBacked() {
 		t.Error("inbound Envelope.RawBuffer is still file-backed after the gRPC-Web Layer consumed the message")
 	}
-	// The decoded body's BodyBuffer is not this test's subject: drop it if
-	// it is still held, so the directory check below isolates the raw
-	// capture's spill file.
 	if probe.bodyBuf.IsFileBacked() {
-		_ = probe.bodyBuf.Release()
+		t.Error("inbound HTTPMessage.BodyBuffer is still file-backed after the gRPC-Web Layer consumed the message")
 	}
 	if n := countSpillFiles(dir); n != 0 {
-		t.Errorf("%d spill files remain after the message was consumed, want 0 (the raw capture's file removed)", n)
+		t.Errorf("%d spill files remain after the message was consumed, want 0 (body and raw capture files removed)", n)
 	}
+}
+
+// nextOverH1SpilledRequest drives one gRPC-Web request with the given body
+// through a real client-facing http1 Layer (envelope.Send) whose spill
+// threshold is 1 KiB, wraps the exchange Channel in the gRPC-Web Layer
+// (RoleServer) and returns the first envelope it emits plus the probe that
+// saw the inbound HTTPMessage.
+func nextOverH1SpilledRequest(t *testing.T, dir string, body []byte) (*envelope.Envelope, *rawBufferProbe) {
+	t.Helper()
+	cliConn, srvConn := net.Pipe()
+	t.Cleanup(func() { _ = cliConn.Close(); _ = srvConn.Close() })
+
+	l := http1.New(srvConn, "grpcweb-h1-bodybuf", envelope.Send,
+		http1.WithBodySpillDir(dir), http1.WithBodySpillThreshold(1<<10))
+	t.Cleanup(func() { _ = l.Close() })
+
+	req := "POST /pkg.Svc/Method HTTP/1.1\r\n" +
+		"Host: origin.test\r\n" +
+		"Content-Type: application/grpc-web+proto\r\n" +
+		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n"
+	go func() {
+		_, _ = cliConn.Write(append([]byte(req), body...))
+		// Drain anything the Layer writes back so it never blocks.
+		_, _ = io.Copy(io.Discard, cliConn)
+	}()
+
+	var stream layer.Channel
+	select {
+	case stream = <-l.Channels():
+	case <-time.After(5 * time.Second):
+		t.Fatal("no exchange channel within 5s")
+	}
+	probe := &rawBufferProbe{Channel: stream, dir: dir}
+	ch := Wrap(probe, RoleServer)
+	t.Cleanup(func() { _ = ch.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	env, err := ch.Next(ctx)
+	if err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	if probe.bodyBuf == nil || probe.filesAtEntry < 1 {
+		t.Fatalf("spill files when the inbound message arrived = %d (BodyBuffer %v), want >= 1; fixture did not exercise the spilled body",
+			probe.filesAtEntry, probe.bodyBuf)
+	}
+	return env, probe
+}
+
+// assertInboundBuffersReleased checks that the gRPC-Web Layer dropped every
+// spill-backed buffer of the inbound message the probe saw.
+func assertInboundBuffersReleased(t *testing.T, dir string, probe *rawBufferProbe) {
+	t.Helper()
+	if probe.bodyBuf.IsFileBacked() {
+		t.Error("inbound HTTPMessage.BodyBuffer is still file-backed after the gRPC-Web Layer consumed the message")
+	}
+	if probe.rawBuf != nil && probe.rawBuf.IsFileBacked() {
+		t.Error("inbound Envelope.RawBuffer is still file-backed after the gRPC-Web Layer consumed the message")
+	}
+	if n := countSpillFiles(dir); n != 0 {
+		t.Errorf("%d spill files remain after the message was consumed, want 0", n)
+	}
+}
+
+// TestNext_ReleasesInboundH1Buffers (USK-1429): a buffered gRPC-Web request
+// arriving over HTTP/1.x past body_spill_threshold carries its decoded body
+// in a file-backed HTTPMessage.BodyBuffer. Only the gRPC-Web envelopes built
+// from it reach the session, so the gRPC-Web Layer must release it (and any
+// RawBuffer) itself.
+func TestNext_ReleasesInboundH1Buffers(t *testing.T) {
+	dir := t.TempDir()
+	body := EncodeFrame(false, false, bytes.Repeat([]byte{0x0a}, 4<<10))
+	env, probe := nextOverH1SpilledRequest(t, dir, body)
+	if _, ok := env.Message.(*envelope.GRPCStartMessage); !ok {
+		t.Fatalf("first envelope = %T, want *GRPCStartMessage", env.Message)
+	}
+	assertInboundBuffersReleased(t, dir, probe)
+}
+
+// TestNext_ReleasesInboundH1BuffersOnMalformedBody (USK-1429): the release
+// also covers the malformed-body path, where the gRPC-Web Layer emits an
+// anomaly passthrough Start instead of parsed LPMs. The body's single LPM
+// declares 8 KiB but carries only 4 KiB.
+func TestNext_ReleasesInboundH1BuffersOnMalformedBody(t *testing.T) {
+	dir := t.TempDir()
+	full := EncodeFrame(false, false, bytes.Repeat([]byte{0x0a}, 8<<10))
+	body := full[:5+4<<10]
+	env, probe := nextOverH1SpilledRequest(t, dir, body)
+	start, ok := env.Message.(*envelope.GRPCStartMessage)
+	if !ok {
+		t.Fatalf("first envelope = %T, want *GRPCStartMessage", env.Message)
+	}
+	if len(start.Anomalies) == 0 {
+		t.Fatal("anomaly Start carries no Anomalies; fixture did not exercise the malformed-body path")
+	}
+	if !bytes.Equal(env.Raw, body) {
+		t.Errorf("anomaly Start Raw = %d bytes, want the %d-byte inbound body verbatim", len(env.Raw), len(body))
+	}
+	assertInboundBuffersReleased(t, dir, probe)
 }
