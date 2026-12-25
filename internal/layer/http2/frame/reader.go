@@ -60,7 +60,7 @@ func (rd *Reader) MaxFrameSize() uint32 {
 
 // ReadFrame reads the next HTTP/2 frame from the underlying reader.
 //
-// It returns an error if the frame payload exceeds the current maximum
+// It returns a *SizeError if the frame payload exceeds the current maximum
 // frame size. The returned Frame's RawBytes contains the complete frame
 // (header + payload) for L4 recording.
 //
@@ -89,7 +89,7 @@ func (rd *Reader) ReadFrame() (*Frame, error) {
 	// Enforce frame size limit.
 	maxSize := rd.maxFrameSize.Load()
 	if hdr.Length > maxSize {
-		return nil, fmt.Errorf("read frame: payload length %d exceeds max frame size %d", hdr.Length, maxSize)
+		return nil, &SizeError{Header: hdr, Max: maxSize}
 	}
 
 	// Allocate raw bytes buffer: header + payload.

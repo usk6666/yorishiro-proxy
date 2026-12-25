@@ -547,6 +547,15 @@ func (c *channel) Next(ctx context.Context) (*envelope.Envelope, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-c.layer.shutdown:
+			// A stream error the reader delivered before closing shutdown
+			// (USK-1426: an oversized frame fails every open stream first)
+			// wins over the plain end of the connection; select would
+			// otherwise pick between the two ready cases at random.
+			select {
+			case se := <-c.errCh:
+				return nil, c.observeStreamError(se)
+			default:
+			}
 			return nil, io.EOF
 		}
 	}

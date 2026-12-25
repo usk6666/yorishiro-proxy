@@ -98,7 +98,10 @@ type writeSettings struct {
 
 // writeSettingsAck emits a SETTINGS ACK frame.
 type writeSettingsAck struct {
-	done chan error
+	// peerMaxFrameSize is the peer's SETTINGS_MAX_FRAME_SIZE after the
+	// SETTINGS being acknowledged; the writer adopts it as its send cap.
+	peerMaxFrameSize uint32
+	done             chan error
 }
 
 // writeGoAway emits a GOAWAY frame.
@@ -285,6 +288,15 @@ func (l *Layer) handleWriteSettings(req *writeSettings) {
 }
 
 func (l *Layer) handleWriteSettingsAck(req *writeSettingsAck) {
+	// USK-1426: the send cap follows every peer SETTINGS. Applied here, on
+	// the writer goroutine (frame.Writer is not concurrency-safe), and in
+	// queue order, so every frame written after this ACK respects it.
+	// HandleSettings already rejected out-of-range values; the range check
+	// keeps a zero snapshot (a request built without one) from lowering
+	// the cap below the RFC minimum.
+	if v := req.peerMaxFrameSize; v >= frame.DefaultMaxFrameSize && v <= frame.MaxAllowedFrameSize {
+		_ = l.frameWriter.SetMaxFrameSize(v)
+	}
 	err := l.frameWriter.WriteSettingsAck()
 	deliverDone(req.done, err)
 }
@@ -313,9 +325,6 @@ func (l *Layer) handleWriteHeaders(req *writeHeaders) {
 	if l.encoderTableSize != peer.HeaderTableSize {
 		l.encoder.SetMaxTableSize(peer.HeaderTableSize)
 		l.encoderTableSize = peer.HeaderTableSize
-	}
-	if peer.MaxFrameSize >= frame.DefaultMaxFrameSize && peer.MaxFrameSize <= frame.MaxAllowedFrameSize {
-		_ = l.frameWriter.SetMaxFrameSize(peer.MaxFrameSize)
 	}
 	maxFrameSize := l.frameWriter.MaxFrameSize()
 
