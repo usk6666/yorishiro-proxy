@@ -38,6 +38,9 @@ type framePeer struct {
 
 	mu      sync.Mutex
 	streams map[uint32]chan peerEv
+
+	// pingAcks receives one value per PING ACK read (see sync).
+	pingAcks chan struct{}
 }
 
 // peerEv is one non-control frame the peer read (payloads copied).
@@ -50,7 +53,7 @@ type peerEv struct {
 }
 
 func newFramePeer(c net.Conn) *framePeer {
-	p := &framePeer{conn: c, fr: xhttp2.NewFramer(c, c), streams: make(map[uint32]chan peerEv)}
+	p := &framePeer{conn: c, fr: xhttp2.NewFramer(c, c), streams: make(map[uint32]chan peerEv), pingAcks: make(chan struct{}, 16)}
 	p.enc = hpack.NewEncoder(&p.buf)
 	p.fr.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
 	return p
@@ -84,6 +87,12 @@ func (p *framePeer) readLoop() {
 			}
 			continue
 		case *xhttp2.PingFrame:
+			if ff.IsAck() {
+				select {
+				case p.pingAcks <- struct{}{}:
+				default:
+				}
+			}
 			continue
 		case *xhttp2.MetaHeadersFrame:
 			id, ev = ff.StreamID, peerEv{kind: "headers", end: ff.StreamEnded(), fields: append([]hpack.HeaderField(nil), ff.Fields...)}
@@ -137,6 +146,23 @@ func (p *framePeer) rst(t *testing.T, id uint32, code xhttp2.ErrCode) {
 	defer p.wmu.Unlock()
 	if err := p.fr.WriteRSTStream(id, code); err != nil {
 		t.Fatalf("peer RST_STREAM: %v", err)
+	}
+}
+
+// sync writes a PING and waits for its ACK: the Layer's reader handles
+// frames in order, so every frame the peer wrote before has been processed.
+func (p *framePeer) sync(t *testing.T) {
+	t.Helper()
+	p.wmu.Lock()
+	err := p.fr.WritePing(false, [8]byte{'s', 'y', 'n', 'c'})
+	p.wmu.Unlock()
+	if err != nil {
+		t.Fatalf("peer PING: %v", err)
+	}
+	select {
+	case <-p.pingAcks:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer: no PING ACK within 5s")
 	}
 }
 
