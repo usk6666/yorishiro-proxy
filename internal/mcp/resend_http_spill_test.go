@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -397,4 +398,40 @@ func TestResendBufferRelease_Accounting(t *testing.T) {
 		release()
 		release()
 	})
+}
+
+// The h2c twin of TestResendHTTP_SpilledH1Response_TruncatedBody: the
+// upstream sends HEADERS and more than the threshold of DATA, then resets
+// the stream (http.ErrAbortHandler -> RST_STREAM). Whatever the tool
+// reports, no spill file remains — the h2 Layer releases the partial
+// buffers itself on that error path.
+func TestResendHTTP_SpilledH2CResponse_TruncatedBody(t *testing.T) {
+	dir := useSpillTempDir(t)
+	body := spillBody()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)+1<<20))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetHTTP1(true)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true)
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.Start()
+	t.Cleanup(srv.Close)
+	authority := srv.Listener.Addr().String()
+
+	cs, store := setupReplaySession(t)
+	id := saveVersionedHTTPFlow(t, store, "http://"+authority+"/big", "h2c", map[string][]string{"user-agent": {"spill-test"}})
+
+	_, _ = callReplayResend(t, cs, map[string]any{"flow_id": id, "timeout_ms": 30000})
+	if got := countResendSpillFiles(t, dir); got != 0 {
+		t.Errorf("spill files left after a truncated h2c resend_http response = %d, want 0", got)
+	}
 }
