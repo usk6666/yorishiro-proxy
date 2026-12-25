@@ -3,6 +3,7 @@ package http2
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -284,5 +285,93 @@ func TestLayer_SendMaxFrameSize_RisesWithoutNewHeaders(t *testing.T) {
 	}
 	if want := []uint32{32768}; !equalLengths(got, want) {
 		t.Errorf("DATA frame lengths = %v, want %v (the peer's raised MAX_FRAME_SIZE)", got, want)
+	}
+}
+
+// TestLayer_RecvMaxFrameSize_FinishedSiblingEndsWithEOF: an oversized frame
+// fails only the streams whose receive half is still open. Stream 1 has
+// received its whole response (HEADERS with END_STREAM) but the consumer
+// has not drained it yet; the oversized DATA arrives on stream 3. Stream 1
+// must still end with its HEADERS and io.EOF, not the FRAME_SIZE_ERROR of
+// its sibling, while stream 3 ends with that StreamError.
+func TestLayer_RecvMaxFrameSize_FinishedSiblingEndsWithEOF(t *testing.T) {
+	l, p := startWindowPeer(t, startClientLayer)
+	ctx, cancel := context.WithTimeout(context.Background(), wfTimeout)
+	defer cancel()
+
+	ch1, err := l.OpenStream(context.Background())
+	if err != nil {
+		t.Fatalf("OpenStream 1: %v", err)
+	}
+	if err := ch1.Send(ctx, getHeadersEnvelope()); err != nil {
+		t.Fatalf("Send HEADERS 1: %v", err)
+	}
+	p.until(t, func(f wfFrame) bool { return f.typ == frame.TypeHeaders && f.streamID == 1 })
+	status := p.statusHeaders()
+	p.write(t, func(wr *frame.Writer) error { return wr.WriteHeaders(1, true, true, status) })
+
+	ch3, err := l.OpenStream(context.Background())
+	if err != nil {
+		t.Fatalf("OpenStream 3: %v", err)
+	}
+	if err := ch3.Send(ctx, getHeadersEnvelope()); err != nil {
+		t.Fatalf("Send HEADERS 3: %v", err)
+	}
+	p.until(t, func(f wfFrame) bool { return f.typ == frame.TypeHeaders && f.streamID == 3 })
+	status = p.statusHeaders()
+	p.write(t, func(wr *frame.Writer) error { return wr.WriteHeaders(3, false, true, status) })
+	// Stream 3's HEADERS reaching Next means the reader has processed
+	// stream 1's END_STREAM HEADERS too (frames are read in order).
+	if env, err := nextWithin(ch3, wfTimeout); err != nil {
+		t.Fatalf("Next 3 (response HEADERS): %v", err)
+	} else if _, ok := env.Message.(*H2HeadersEvent); !ok {
+		t.Fatalf("stream 3 first event = %T, want *H2HeadersEvent", env.Message)
+	}
+
+	writeOversizedData(p, 3, int(frame.DefaultMaxFrameSize)+1)
+	expectFrameSizeGoAway(t, p, 0)
+
+	env, err := nextWithin(ch1, wfTimeout)
+	if err != nil {
+		t.Fatalf("Next 1 (response HEADERS): %v", err)
+	}
+	if _, ok := env.Message.(*H2HeadersEvent); !ok {
+		t.Fatalf("stream 1 first event = %T, want *H2HeadersEvent", env.Message)
+	}
+	if env, err := nextWithin(ch1, wfTimeout); !errors.Is(err, io.EOF) {
+		t.Fatalf("Next 1 after response = (%v, %v), want io.EOF", env, err)
+	}
+	var se *layer.StreamError
+	if errors.As(ch1.Err(), &se) {
+		t.Fatalf("stream 1 Err() = %v, want no StreamError for a finished stream", ch1.Err())
+	}
+
+	_, err = nextWithin(ch3, wfTimeout)
+	if !errors.As(err, &se) || se.Code != layer.ErrorProtocol || !strings.Contains(se.Reason, "FRAME_SIZE_ERROR") {
+		t.Fatalf("Next 3 = %v, want ErrorProtocol StreamError naming FRAME_SIZE_ERROR", err)
+	}
+}
+
+// TestChannel_Next_ShutdownPrefersQueuedStreamError: when the connection
+// shuts down with a StreamError already in errCh (the reader fails open
+// streams before it closes shutdown), Next must return that error, never a
+// plain io.EOF. With both select cases ready, a Next that ignores errCh on
+// the shutdown branch returns io.EOF about half the time, so the check
+// repeats on fresh channels.
+func TestChannel_Next_ShutdownPrefersQueuedStreamError(t *testing.T) {
+	l := &Layer{shutdown: make(chan struct{})}
+	close(l.shutdown)
+	want := &layer.StreamError{Code: layer.ErrorProtocol, Reason: "FRAME_SIZE_ERROR: test"}
+	for i := 0; i < 100; i++ {
+		c := newChannel(l, 1)
+		c.errCh <- want
+		_, err := c.Next(context.Background())
+		var se *layer.StreamError
+		if !errors.As(err, &se) || se != want {
+			t.Fatalf("iteration %d: Next = %v, want the queued StreamError", i, err)
+		}
+		if c.Err() != want {
+			t.Fatalf("iteration %d: Err() = %v, want the queued StreamError", i, c.Err())
+		}
 	}
 }
