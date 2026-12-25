@@ -295,7 +295,15 @@ func (s *Server) buildResendHTTPEnvelope(ctx context.Context, input *resendHTTPI
 type resendHTTPEnvelopeMeta struct {
 	HostInjected    bool
 	UserHeaderCount int
+	// Warnings are operator-visible notes about the built request (e.g.
+	// the inherited request body was truncated at record time; USK-1400).
+	Warnings []string
 }
+
+// resendHTTPTruncatedWarningPrefix is the stable part of the warning
+// resend_http / fuzz_http attach when the inherited request body was cut
+// at record time (USK-1400).
+const resendHTTPTruncatedWarningPrefix = "recorded request body was truncated at record time (max_record_body_size)"
 
 // buildResendHTTPEnvelopeWithMeta is the metadata-bearing variant of
 // buildResendHTTPEnvelope used by fuzz_http. It never replays the

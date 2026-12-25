@@ -85,6 +85,9 @@ type resendHTTPResult struct {
 	BodyEncoding string     `json:"body_encoding"`
 	DurationMs   int64      `json:"duration_ms"`
 	Tag          string     `json:"tag,omitempty"`
+	// Warnings lists non-fatal notes about the resend, e.g. that the
+	// recorded request body was truncated at record time (USK-1400).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // registerResendHTTP wires the resend_http tool into the MCP server.

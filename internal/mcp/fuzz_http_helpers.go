@@ -207,6 +207,8 @@ type fuzzHTTPPlan struct {
 	totalVariants   int
 	hostInjected    bool
 	userHeaderCount int
+	// warnings is surfaced as fuzzHTTPResult.Warnings (USK-1400).
+	warnings []string
 }
 
 // buildFuzzHTTPPlan resolves the base envelope (delegating to

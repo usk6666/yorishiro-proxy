@@ -63,6 +63,12 @@ func (s *HTTPResendSource) Next(ctx context.Context) (*envelope.Envelope, error)
 	return env, nil
 }
 
+// BodyTruncated reports whether the envelope returned by Next carries a
+// request body that was truncated at record time and not overridden.
+func (s *HTTPResendSource) BodyTruncated() bool {
+	return false
+}
+
 // fetchSendFlow retrieves the first send-direction flow for the stream.
 func (s *HTTPResendSource) fetchSendFlow(ctx context.Context) (*flow.Flow, error) {
 	flows, err := s.reader.GetFlows(ctx, s.streamID, flow.FlowListOptions{
