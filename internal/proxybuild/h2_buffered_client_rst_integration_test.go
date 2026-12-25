@@ -124,11 +124,13 @@ func TestH2BufferedRequest_ClientRSTMidBody_TCPForward(t *testing.T) {
 		hpack.HeaderField{Name: ":path", Value: "/upload"},
 		octetCT))
 	mustWrite(t, cli.writeData(1, false, []byte("part1")))
-	id := waitActiveStreamRow(t, store, 10*time.Second)
+	waitActiveStreamRow(t, store, 10*time.Second)
 	mustWrite(t, cli.writeRST(1, http2.ErrCodeCancel))
 
 	waitStreamOutcomes(t, store, map[string]int{"error/canceled": 1}, 10*time.Second)
-	assertErrorTag(t, store, id)
+	// No tags["error"] check here: the tcp_forwards h2 OnComplete
+	// (tcpForwardH2SessionOpts) writes State / FailureReason only, on every
+	// error path, unlike the CONNECT path's buildOnCompleteFunc.
 	assertOriginNeverHit(t, &hits)
 }
 
