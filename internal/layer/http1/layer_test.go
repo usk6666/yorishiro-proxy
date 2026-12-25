@@ -1149,6 +1149,40 @@ func TestReadBodyWithThreshold_MaxBodyExceeded(t *testing.T) {
 	}
 }
 
+// TestReadBodyWithThreshold_MaxBodyExceededBelowThreshold verifies that a
+// body over maxBody is refused even when the spill threshold is larger than
+// maxBody and the body ends before the in-memory read fills (USK-1422
+// review F-1), and that a body of exactly maxBody is still accepted.
+func TestReadBodyWithThreshold_MaxBodyExceededBelowThreshold(t *testing.T) {
+	const maxBody = 128
+	const threshold = 4 * maxBody
+
+	payload := bytes.Repeat([]byte("A"), 2*maxBody)
+	r := bytes.NewReader(payload)
+	bb, body, err := readBodyWithThreshold(r, r, "", threshold, maxBody)
+	var tooLarge *bodyTooLargeError
+	if !errors.As(err, &tooLarge) {
+		t.Fatalf("err = %T %v, want *bodyTooLargeError (bb=%v, body=%d bytes)", err, err, bb != nil, len(body))
+	}
+	defer tooLarge.release()
+	if !bytes.Equal(tooLarge.body, payload[:maxBody]) {
+		t.Errorf("tooLarge.body = %d bytes, want the leading %d bytes", len(tooLarge.body), maxBody)
+	}
+
+	exact := bytes.Repeat([]byte("B"), maxBody)
+	r = bytes.NewReader(exact)
+	bb, body, err = readBodyWithThreshold(r, r, "", threshold, maxBody)
+	if err != nil {
+		t.Fatalf("exactly maxBody: err = %v, want nil", err)
+	}
+	if bb != nil {
+		defer func() { _ = bb.Release() }()
+	}
+	if !bytes.Equal(bytesOf(t, body, bb), exact) {
+		t.Errorf("exactly maxBody: body = %d bytes, want %d", len(body), maxBody)
+	}
+}
+
 func TestExtractStatusReason(t *testing.T) {
 	tests := []struct {
 		status string
