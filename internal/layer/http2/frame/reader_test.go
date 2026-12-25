@@ -165,6 +165,29 @@ func TestReader_ReadFrame(t *testing.T) {
 		}
 	})
 
+	// USK-1426: the oversize error is typed so the Layer can turn it into
+	// a FRAME_SIZE_ERROR connection error, and carries the header fields
+	// the anomaly reports.
+	t.Run("oversized payload returns typed SizeError", func(t *testing.T) {
+		oversized := make([]byte, DefaultMaxFrameSize+1)
+		raw := buildRawFrame(TypeData, FlagEndStream, 5, oversized)
+
+		r := NewReader(bytes.NewReader(raw))
+		_, err := r.ReadFrame()
+		var se *SizeError
+		if !errors.As(err, &se) {
+			t.Fatalf("ReadFrame() error = %v (%T), want *SizeError", err, err)
+		}
+		if se.Header.Length != DefaultMaxFrameSize+1 || se.Max != DefaultMaxFrameSize ||
+			se.Header.StreamID != 5 || se.Header.Type != TypeData || se.Header.Flags != FlagEndStream {
+			t.Errorf("SizeError = %+v, want length %d, max %d, DATA on stream 5 with END_STREAM", *se, DefaultMaxFrameSize+1, DefaultMaxFrameSize)
+		}
+		want := "read frame: payload length 16385 exceeds max frame size 16384"
+		if err.Error() != want {
+			t.Errorf("error text = %q, want %q", err.Error(), want)
+		}
+	})
+
 	t.Run("payload within custom max frame size", func(t *testing.T) {
 		payload := make([]byte, DefaultMaxFrameSize+100)
 		raw := buildRawFrame(TypeData, 0, 1, payload)

@@ -747,6 +747,18 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		streamEventCap:     streamEventCapFor(local.InitialWindowSize),
 		streamHeaderBudget: uint64(local.InitialWindowSize),
 	}
+	// USK-1426: the receive cap is the MAX_FRAME_SIZE we advertise (RFC
+	// 9113 §4.2), never the peer's. It applies from the first frame, not
+	// from the peer's ACK of our SETTINGS: until that ACK the peer may
+	// still assume the 16384 default, so a value above 16384 would accept
+	// frames a stricter endpoint rejects. Every production path advertises
+	// 16384 (the Firefox fingerprint and DefaultSettings), so the gap is
+	// not reachable today; re-open (ACK-gate the raise) when one advertises
+	// more. SetLocalSettings already range-checked the value.
+	if err := l.frameReader.SetMaxFrameSize(local.MaxFrameSize); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http2: receive max frame size: %w", err)
+	}
 	if role == ServerRole && o.clientIdleTimeout != nil {
 		l.streamsChanged = make(chan struct{}, 1)
 		l.idleDone = make(chan struct{})

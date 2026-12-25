@@ -24,7 +24,7 @@ func (l *Layer) readerLoop() {
 	for {
 		f, err := l.frameReader.ReadFrame()
 		if err != nil {
-			l.handleReadError(err)
+			l.handleReadError(l.frameSizeConnError(err))
 			return
 		}
 
@@ -78,13 +78,12 @@ func (l *Layer) handleSettingsFrame(f *frame.Frame) error {
 		// SETTINGS ACK — already recorded by Conn.
 		return nil
 	}
-	// Apply peer's settings to our reader/writer state.
+	// The peer's MAX_FRAME_SIZE caps what WE send (RFC 9113 §6.5.2); the
+	// writer applies it when it writes the ACK, so it holds from the first
+	// frame after the ACK on. Our receive cap is the value we advertised
+	// and is never touched here (RFC 9113 §4.2, USK-1426).
 	peer := l.conn.PeerSettings()
-	if peer.MaxFrameSize >= frame.DefaultMaxFrameSize && peer.MaxFrameSize <= frame.MaxAllowedFrameSize {
-		_ = l.frameReader.SetMaxFrameSize(peer.MaxFrameSize)
-	}
-	// Send SETTINGS ACK.
-	l.enqueueWrite(writeRequest{settingsAck: &writeSettingsAck{}})
+	l.enqueueWrite(writeRequest{settingsAck: &writeSettingsAck{peerMaxFrameSize: peer.MaxFrameSize}})
 	// If the peer adjusted INITIAL_WINDOW_SIZE, the writer may have new
 	// capacity; signal it.
 	l.signalWindowUpdate()
@@ -859,6 +858,54 @@ func (l *Layer) signalWindowUpdate() {
 	select {
 	case l.windowUpdated <- struct{}{}:
 	default:
+	}
+}
+
+// frameSizeConnError turns a frame larger than the MAX_FRAME_SIZE we
+// advertised into a FRAME_SIZE_ERROR connection error (RFC 9113 §4.2) and
+// fails every open stream with a StreamError naming it, so the anomaly is
+// recorded with each stream instead of the streams ending with a plain
+// io.EOF. It runs on the reader goroutine before handleReadError closes
+// shutdown, so broadcastShutdown's later markTerminated(io.EOF) is a no-op
+// for those streams. Any other error is returned unchanged.
+//
+// Only the 9-byte header of the oversized frame was read, so the Reason
+// lists the header fields; the payload never reached us.
+func (l *Layer) frameSizeConnError(err error) error {
+	var sizeErr *frame.SizeError
+	if !errors.As(err, &sizeErr) {
+		return err
+	}
+	h := sizeErr.Header
+	reason := fmt.Sprintf("FRAME_SIZE_ERROR: %s frame (flags 0x%02x) on stream %d of %d bytes exceeds advertised MAX_FRAME_SIZE %d",
+		h.Type, uint8(h.Flags), h.StreamID, h.Length, sizeErr.Max)
+	l.failOpenStreams(&layer.StreamError{Code: layer.ErrorProtocol, Reason: reason})
+	return &ConnError{Code: ErrCodeFrameSize, Reason: reason}
+}
+
+// failOpenStreams fails every stream whose receive half is still open with
+// se (see failStream). A stream that already received its END_STREAM stays
+// in l.channels until the consumer closes it; it finished cleanly, so it is
+// left for broadcastShutdown to end with io.EOF rather than being recorded
+// with a sibling's error. recvEndStream is set on this (reader) goroutine.
+func (l *Layer) failOpenStreams(se *layer.StreamError) {
+	l.mu.Lock()
+	chs := make(map[uint32]*channel, len(l.channels))
+	for id, ch := range l.channels {
+		chs[id] = ch
+	}
+	l.mu.Unlock()
+	ids := make([]uint32, 0, len(chs))
+	for id, ch := range chs {
+		ch.mu.Lock()
+		ended := ch.recvEndStream
+		ch.mu.Unlock()
+		if !ended {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		l.failStream(id, se)
 	}
 }
 

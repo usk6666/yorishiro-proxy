@@ -39,6 +39,8 @@ type wfFrame struct {
 	inc      uint32  // WINDOW_UPDATE increment
 	code     uint32  // RST_STREAM / GOAWAY error code
 	ping     [8]byte // PING data
+	length   uint32  // payload length (frame header)
+	last     uint32  // GOAWAY last_stream_id
 }
 
 // wfPeer is an h2Peer whose inbound frames are read continuously by a
@@ -72,14 +74,14 @@ func (p *wfPeer) readLoop() {
 		if err != nil {
 			return
 		}
-		s := wfFrame{typ: f.Header.Type, streamID: f.Header.StreamID, flags: f.Header.Flags}
+		s := wfFrame{typ: f.Header.Type, streamID: f.Header.StreamID, flags: f.Header.Flags, length: f.Header.Length}
 		switch f.Header.Type {
 		case frame.TypeWindowUpdate:
 			s.inc, _ = f.WindowUpdateIncrement()
 		case frame.TypeRSTStream:
 			s.code, _ = f.RSTStreamErrorCode()
 		case frame.TypeGoAway:
-			_, s.code, _, _ = f.GoAwayInfo()
+			s.last, s.code, _, _ = f.GoAwayInfo()
 		case frame.TypePing:
 			s.ping, _ = f.PingData()
 		}
