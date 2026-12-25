@@ -23,7 +23,7 @@ The schema mirrors `resend_http` plus a `positions[]` list. The cartesian produc
 
 ### Mode A: replay-fuzz (`flow_id` set)
 
-When `flow_id` is set, the recorded send seeds the per-variant base envelope; user-supplied fields override before any positions apply. Same behaviour as `resend_http` `flow_id` mode, including truncated recordings: when the recorded request body was cut at record time (`max_record_body_size`), the base request sends the recorded bytes with `Content-Length` set to their length and the result carries one `warnings` entry. A `body` position replaces the whole body in every variant, so it gives no warning.
+When `flow_id` is set, the recorded send seeds the per-variant base envelope; user-supplied fields override before any positions apply. Same behaviour as `resend_http` `flow_id` mode, including truncated recordings: when the recorded request body was cut at record time (`max_record_body_size`), the base request sends the recorded bytes with `Content-Length` set to their length and the result carries one `warnings` entry. `fuzz_http` always sends synthetically, so an inherited `Transfer-Encoding` header is kept as it is (see the `resend_http` help on truncated recordings). A `body` position replaces the whole body in every variant, so it gives no warning.
 
 ### Mode B: from-scratch fuzz (`flow_id` empty)
 

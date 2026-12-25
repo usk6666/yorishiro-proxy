@@ -358,3 +358,89 @@ func TestResendHTTP_NotTruncatedNoWarnings(t *testing.T) {
 		t.Errorf("fuzz_http result has a warnings key for a complete recording: %s", text)
 	}
 }
+
+// TestAlignResendHTTPContentLength covers the header rewrite helper
+// directly: every Content-Length (any casing) is rewritten in place with
+// count, casing and position kept; none is added when absent; the input
+// slice is never mutated.
+func TestAlignResendHTTPContentLength(t *testing.T) {
+	tests := []struct {
+		name         string
+		in           []envelope.KeyValue
+		want         []envelope.KeyValue
+		wantAdjusted bool
+	}{
+		{
+			name: "several Content-Length headers with mixed casing",
+			in: []envelope.KeyValue{
+				{Name: "Host", Value: "h"},
+				{Name: "content-length", Value: "200"},
+				{Name: "X-F", Value: "f"},
+				{Name: "CONTENT-Length", Value: "999"},
+			},
+			want: []envelope.KeyValue{
+				{Name: "Host", Value: "h"},
+				{Name: "content-length", Value: "100"},
+				{Name: "X-F", Value: "f"},
+				{Name: "CONTENT-Length", Value: "100"},
+			},
+			wantAdjusted: true,
+		},
+		{
+			name: "no Content-Length present, none added",
+			in: []envelope.KeyValue{
+				{Name: "Host", Value: "h"},
+				{Name: "Transfer-Encoding", Value: "chunked"},
+			},
+			want: []envelope.KeyValue{
+				{Name: "Host", Value: "h"},
+				{Name: "Transfer-Encoding", Value: "chunked"},
+			},
+			wantAdjusted: false,
+		},
+		{
+			name:         "nil headers",
+			in:           nil,
+			want:         nil,
+			wantAdjusted: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := append([]envelope.KeyValue(nil), tt.in...)
+			got, adjusted := alignResendHTTPContentLength(tt.in, 100)
+			if adjusted != tt.wantAdjusted {
+				t.Errorf("adjusted = %v, want %v", adjusted, tt.wantAdjusted)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %d headers %v, want %d %v", len(got), got, len(tt.want), tt.want)
+			}
+			for i := range tt.want {
+				if got[i] != tt.want[i] {
+					t.Errorf("header[%d] = %+v, want %+v", i, got[i], tt.want[i])
+				}
+			}
+			for i := range orig {
+				if tt.in[i] != orig[i] {
+					t.Errorf("input header[%d] mutated: %+v, was %+v", i, tt.in[i], orig[i])
+				}
+			}
+		})
+	}
+}
+
+// TestAlignResendHTTPTruncatedSynthetic_NoContentLengthWarning covers
+// the warning variant with an empty note: a synthetic send whose
+// inherited headers carry no Content-Length warns without claiming any
+// Content-Length change.
+func TestAlignResendHTTPTruncatedSynthetic_NoContentLengthWarning(t *testing.T) {
+	in := []envelope.KeyValue{{Name: "Host", Value: "h"}}
+	got, warnings := alignResendHTTPTruncatedSynthetic(&resendHTTPInput{FlowID: "fid"}, in, 100)
+	if len(got) != 1 || got[0] != in[0] {
+		t.Errorf("headers = %+v, want %+v", got, in)
+	}
+	want := "flow fid: " + resendHTTPTruncatedWarningPrefix + "; sent the recorded 100 bytes"
+	if len(warnings) != 1 || warnings[0] != want {
+		t.Errorf("warnings = %q, want [%q]", warnings, want)
+	}
+}
