@@ -385,7 +385,7 @@ func TestResendBufferRelease_Accounting(t *testing.T) {
 			_ = in.Clone() // Pipeline snapshot: Retains both buffers.
 			out := c.mutate(in)
 
-			release := resendBufferRelease(pre, preRaw, out)
+			release := resendBufferRelease(pre, preRaw, out, nil)
 			release()
 			release() // idempotent: a second call must not Release again (that would panic)
 			if got := countResendSpillFiles(t, dir); got != 0 {
@@ -394,9 +394,27 @@ func TestResendBufferRelease_Accounting(t *testing.T) {
 		})
 	}
 	t.Run("no_buffers", func(t *testing.T) {
-		release := resendBufferRelease(nil, nil, &envelope.Envelope{Message: &envelope.HTTPMessage{}})
+		release := resendBufferRelease(nil, nil, &envelope.Envelope{Message: &envelope.HTTPMessage{}}, nil)
 		release()
 		release()
+	})
+	// A Respond outcome's synthetic response holds its own references
+	// (one each, as session.bodyBufRegistry.trackEnvelope releases).
+	t.Run("respond_response_buffers", func(t *testing.T) {
+		dir := t.TempDir()
+		in := &envelope.Envelope{Message: &envelope.HTTPMessage{Status: 200}}
+		resp := &envelope.Envelope{
+			Direction: envelope.Receive,
+			Protocol:  envelope.ProtocolHTTP,
+			RawBuffer: newFile(t, dir),
+			Message:   &envelope.HTTPMessage{Status: 403, BodyBuffer: newFile(t, dir)},
+		}
+		release := resendBufferRelease(nil, nil, in, resp)
+		release()
+		release()
+		if got := countResendSpillFiles(t, dir); got != 0 {
+			t.Errorf("spill files left = %d, want 0", got)
+		}
 	})
 }
 

@@ -138,12 +138,16 @@ func (l *Layer) applyPending() {
 	l.sched.mu.Lock()
 	pending := l.sched.pending
 	forget := l.sched.forget
-	credit := l.sched.credit
-	l.sched.pending = make(map[uint32]error)
-	l.sched.forget = make(map[uint32]struct{})
-	if len(credit) > 0 {
+	// Take credit only when there is some, and then swap in a fresh map:
+	// ranging over the live map after Unlock would race grantStreamCredit
+	// and write any credit added meanwhile twice.
+	var credit map[uint32]uint32
+	if len(l.sched.credit) > 0 {
+		credit = l.sched.credit
 		l.sched.credit = make(map[uint32]uint32)
 	}
+	l.sched.pending = make(map[uint32]error)
+	l.sched.forget = make(map[uint32]struct{})
 	l.sched.hasPending.Store(false)
 	l.sched.mu.Unlock()
 	for id, err := range pending {

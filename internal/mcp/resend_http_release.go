@@ -30,14 +30,19 @@ func runResendPipeline(ctx context.Context, p *pipeline.Pipeline, env *envelope.
 	if m, ok := env.Message.(*envelope.HTTPMessage); ok && m != nil {
 		pre = m.BodyBuffer
 	}
-	out, _, _ := p.Run(ctx, env)
-	return out, resendBufferRelease(pre, preRaw, out)
+	o := p.RunDetailed(ctx, env)
+	var resp *envelope.Envelope
+	if o.Action == pipeline.Respond {
+		resp = o.Response
+	}
+	return o.Envelope, resendBufferRelease(pre, preRaw, o.Envelope, resp)
 }
 
 // resendBufferRelease returns an idempotent func that releases the
 // references one Pipeline run left on the input envelope's buffers: pre is
 // the input's HTTPMessage.BodyBuffer and preRaw its Envelope.RawBuffer,
-// both captured before the run; out is the run's output.
+// both captured before the run; out is the run's output, and resp the
+// synthetic response of a Respond outcome (nil otherwise).
 //
 // It applies the same accounting as session.runPipelineTracked — keep the
 // two in step:
@@ -53,12 +58,16 @@ func runResendPipeline(ctx context.Context, p *pipeline.Pipeline, env *envelope.
 //     internal/pipeline/plugin_dispatch.go), so out.RawBuffer says
 //     nothing about the outstanding references. An h2 RawBuffer may be
 //     memory-backed; it is refcounted all the same.
+//   - resp (Respond only): its BodyBuffer and RawBuffer once each, as
+//     session.bodyBufRegistry.trackEnvelope does. Under the same contract
+//     a synthesizer must not alias the input's buffers without an extra
+//     Retain. No Step attaches buffers to a receive-side Respond today.
 //
 // The decision is taken now, from out as the run returned it. Do not use
 // out.ReleaseBuffers() instead: it releases once and reads the output's
 // fields, which misses the snapshot reference and the RawBuffer a
 // substitute dropped.
-func resendBufferRelease(pre, preRaw *bodybuf.BodyBuffer, out *envelope.Envelope) func() {
+func resendBufferRelease(pre, preRaw *bodybuf.BodyBuffer, out, resp *envelope.Envelope) func() {
 	bodyReleases := 0
 	if pre != nil {
 		bodyReleases = 1
@@ -66,6 +75,13 @@ func resendBufferRelease(pre, preRaw *bodybuf.BodyBuffer, out *envelope.Envelope
 			if m, ok := out.Message.(*envelope.HTTPMessage); ok && m != nil && m.BodyBuffer == pre {
 				bodyReleases = 2
 			}
+		}
+	}
+	var respBody, respRaw *bodybuf.BodyBuffer
+	if resp != nil {
+		respRaw = resp.RawBuffer
+		if m, ok := resp.Message.(*envelope.HTTPMessage); ok && m != nil {
+			respBody = m.BodyBuffer
 		}
 	}
 	var once sync.Once
@@ -77,6 +93,12 @@ func resendBufferRelease(pre, preRaw *bodybuf.BodyBuffer, out *envelope.Envelope
 			if preRaw != nil {
 				_ = preRaw.Release()
 				_ = preRaw.Release()
+			}
+			if respBody != nil {
+				_ = respBody.Release()
+			}
+			if respRaw != nil {
+				_ = respRaw.Release()
 			}
 		})
 	}
