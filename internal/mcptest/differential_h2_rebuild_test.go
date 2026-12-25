@@ -248,4 +248,29 @@ func TestCompareDifferentialH2_OverlayByteCut(t *testing.T) {
 	if _, _, ms := compareDifferentialH2(bad); len(ms) == 0 {
 		t.Error("flagged row not a prefix of the sent frame: no mismatch, want a (iii) report")
 	}
+
+	flag := map[string]string{h2MetaRawBodyTruncated: "capped"}
+	// Only an earlier, whole row is marked; the last row is whole and unmarked.
+	firstOnly := diffH2TestOverlayCutObservation(10, false)
+	firstOnly.Recorded.Messages[2].Metadata = flag
+	// The last row is marked and cut, and an earlier whole row is marked too.
+	both := diffH2TestOverlayCutObservation(4, true)
+	both.Recorded.Messages[2].Metadata = flag
+	// The overlay cut is marked, but the semantic row is not: an overlay
+	// cut means the payloads exceeded max_record_body_size, so the raw dump
+	// (header block + payloads) must have been cut and flagged too. The raw
+	// dump here holds the recorded payloads whole, so only that rule fires.
+	semUnflagged := diffH2TestOverlayCutObservation(4, true)
+	semUnflagged.Recorded.Messages[4].Metadata = nil
+	full := diffH2TestRaw(semUnflagged.Response)
+	semUnflagged.Recorded.RawResponse = full[:len(full)-len(semUnflagged.Response.Data[2])-len(semUnflagged.Response.Data[1])+4]
+	for name, o := range map[string]differentialH2Observation{
+		"marked row 0, last row unmarked": firstOnly,
+		"marked row 0 and the last row":   both,
+		"overlay cut, semantic unflagged": semUnflagged,
+	} {
+		if _, _, ms := compareDifferentialH2(o); len(ms) == 0 {
+			t.Errorf("%s: no mismatch, want a (iii) report", name)
+		}
+	}
 }
