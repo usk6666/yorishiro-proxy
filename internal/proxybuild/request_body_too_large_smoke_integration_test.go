@@ -88,6 +88,14 @@ func (u *usk1422Upstream) received() int {
 // max_body_size and spill threshold spilling into spillDir.
 func startUSK1422Manager(t *testing.T, ctx context.Context, store flow.Writer, spillDir string) (*proxybuild.Manager, string) {
 	t.Helper()
+	return startUSK1422ManagerSpill(t, ctx, store, spillDir, usk1422Spill)
+}
+
+// startUSK1422ManagerSpill is startUSK1422Manager with the given
+// body_spill_threshold (0 leaves the default, which is above
+// usk1422MaxBody).
+func startUSK1422ManagerSpill(t *testing.T, ctx context.Context, store flow.Writer, spillDir string, spill int64) (*proxybuild.Manager, string) {
+	t.Helper()
 	logger := testutil.DiscardLogger()
 	ca := &cert.CA{}
 	if err := ca.Generate(); err != nil {
@@ -103,7 +111,7 @@ func startUSK1422Manager(t *testing.T, ctx context.Context, store flow.Writer, s
 		InsecureSkipVerify: true,
 		MaxBodySize:        usk1422MaxBody,
 		BodySpillDir:       spillDir,
-		BodySpillThreshold: usk1422Spill,
+		BodySpillThreshold: spill,
 	}
 	mgr, err := proxybuild.NewManager(proxybuild.ManagerConfig{
 		Logger: logger,

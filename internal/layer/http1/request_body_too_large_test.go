@@ -125,6 +125,9 @@ func TestChannelNext_RequestBodyTooLarge_Answers413AndReturnsError(t *testing.T)
 	}{
 		{name: "file branch (spill threshold below max)", spill: 16 << 10},
 		{name: "memory branch (spill threshold equals max)", spill: tooLargeMax},
+		// Spill threshold above max with a body between the two: the
+		// body ends before the in-memory read fills (review F-1).
+		{name: "memory branch (spill threshold above max)", spill: 4 * tooLargeMax},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

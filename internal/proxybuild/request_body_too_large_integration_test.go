@@ -140,3 +140,34 @@ func TestProxybuild_TCPForward_RequestBodyTooLargeRecorded(t *testing.T) {
 		t.Errorf("upstream received %d bytes; want the refused request never forwarded", n)
 	}
 }
+
+// TestProxybuild_PlainHTTP_RequestBodyTooLargeRecorded_DefaultSpill leaves
+// body_spill_threshold at its default, far above max_body_size, so the
+// over-limit body ends before the in-memory read fills (review F-1).
+func TestProxybuild_PlainHTTP_RequestBodyTooLargeRecorded_DefaultSpill(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	upstream := startUSK1422Upstream(t)
+	spillDir := t.TempDir()
+	store := &usk1181Store{}
+	_, proxyAddr := startUSK1422ManagerSpill(t, ctx, store, spillDir, 0)
+
+	conn, err := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+
+	body := usk1422Body(2 * usk1422MaxBody)
+	head := "POST http://" + upstream.addr() + "/upload HTTP/1.1\r\nHost: " + upstream.addr() +
+		"\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n"
+	got := usk1422Exchange(t, conn, append([]byte(head), body...))
+
+	send := usk1422Recorded(t, store, "http", got, spillDir)
+	if !bytes.Equal(send.Body, body[:usk1422MaxBody]) {
+		t.Errorf("send Body = %d bytes, want the leading %d body bytes", len(send.Body), usk1422MaxBody)
+	}
+	if n := upstream.received(); n != 0 {
+		t.Errorf("upstream received %d bytes; want the refused request never forwarded", n)
+	}
+}
