@@ -130,7 +130,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 		return nil, nil, err
 	}
 
-	env, err := s.buildResendHTTPEnvelope(ctx, &input)
+	env, meta, err := s.buildResendHTTPEnvelopeCore(ctx, &input, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -208,5 +208,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	}
 
 	duration := time.Since(start)
-	return nil, s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration), nil
+	result := s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration)
+	result.Warnings = meta.Warnings
+	return nil, result, nil
 }

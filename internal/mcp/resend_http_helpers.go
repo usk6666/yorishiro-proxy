@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -342,14 +343,10 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 		return nil, resendHTTPEnvelopeMeta{}, err
 	}
 
+	sendsTruncated := resendHTTPSendsTruncated(input, &f)
+
 	if allowReplay && f.replay != nil && input.Headers == nil && httpVersion == f.replayVersion {
-		env, err := buildResendHTTPReplayEnvelope(input, &f, path, rawQuery)
-		if err != nil {
-			return nil, resendHTTPEnvelopeMeta{}, err
-		}
-		return env, resendHTTPEnvelopeMeta{
-			UserHeaderCount: len(env.Message.(*envelope.HTTPMessage).Headers),
-		}, nil
+		return buildResendHTTPReplayEnvelopeWithMeta(input, &f, path, rawQuery, sendsTruncated)
 	}
 
 	headers := origHeaders
@@ -372,6 +369,11 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 		return nil, resendHTTPEnvelopeMeta{}, err
 	}
 
+	var warnings []string
+	if sendsTruncated {
+		headers, warnings = alignResendHTTPTruncatedSynthetic(input, headers, len(body))
+	}
+
 	env := http1.BuildSendEnvelope(method, scheme, authority, path, rawQuery, headers, body)
 	// The resolved version is the send plan: the dial and the encoder
 	// registry key off it, and RecordStep projects it onto the new Send
@@ -384,7 +386,94 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 	return env, resendHTTPEnvelopeMeta{
 		HostInjected:    injected,
 		UserHeaderCount: preInjectionCount,
+		Warnings:        warnings,
 	}, nil
+}
+
+// resendHTTPSendsTruncated reports whether the request will carry an
+// inherited body that was cut at record time (USK-1400): the send Flow
+// is BodyTruncated and the caller did not replace the body as a whole
+// (the same condition resolveResendHTTPBody uses). body_patches edit the
+// recorded prefix and still count.
+func resendHTTPSendsTruncated(input *resendHTTPInput, f *resendHTTPBaseFields) bool {
+	return f.bodyTruncated && input.Body == "" && !input.BodySet
+}
+
+// buildResendHTTPReplayEnvelopeWithMeta wraps buildResendHTTPReplayEnvelope
+// with the envelope metadata, including the USK-1400 warning when
+// sendsTruncated.
+func buildResendHTTPReplayEnvelopeWithMeta(input *resendHTTPInput, f *resendHTTPBaseFields, path, rawQuery string, sendsTruncated bool) (*envelope.Envelope, resendHTTPEnvelopeMeta, error) {
+	env, err := buildResendHTTPReplayEnvelope(input, f, path, rawQuery)
+	if err != nil {
+		return nil, resendHTTPEnvelopeMeta{}, err
+	}
+	msg := env.Message.(*envelope.HTTPMessage)
+	meta := resendHTTPEnvelopeMeta{UserHeaderCount: len(msg.Headers)}
+	if sendsTruncated {
+		meta.Warnings = resendHTTPReplayTruncatedWarnings(input.FlowID, f, len(msg.Body))
+	}
+	return env, meta, nil
+}
+
+// resendHTTPReplayTruncatedWarnings is the USK-1400 warning for the
+// replay path. The replay Channel already re-frames a cut raw body with
+// Content-Length = len(body) (http1 replayReframed), so no header is
+// rewritten here.
+func resendHTTPReplayTruncatedWarnings(flowID string, f *resendHTTPBaseFields, n int) []string {
+	note := ""
+	if f.rawBodyCut {
+		note = fmt.Sprintf(", Content-Length set to %d", n)
+	}
+	return []string{resendHTTPTruncatedWarning(flowID, n, note)}
+}
+
+// alignResendHTTPTruncatedSynthetic handles a synthetic request that
+// carries a body truncated at record time (USK-1400): inherited
+// Content-Length values are set to n, while an explicit headers list is
+// the operator's wire plan (smuggling tests set Content-Length on
+// purpose) and is never rewritten. Returns the headers and the warning.
+func alignResendHTTPTruncatedSynthetic(input *resendHTTPInput, headers []envelope.KeyValue, n int) ([]envelope.KeyValue, []string) {
+	var note string
+	if input.Headers != nil {
+		note = "; Content-Length not adjusted because headers were given explicitly"
+	} else {
+		var adjusted bool
+		headers, adjusted = alignResendHTTPContentLength(headers, n)
+		if adjusted {
+			note = fmt.Sprintf(", Content-Length set to %d", n)
+		}
+	}
+	return headers, []string{resendHTTPTruncatedWarning(input.FlowID, n, note)}
+}
+
+// resendHTTPTruncatedWarning renders the USK-1400 warning for a request
+// that carries a body truncated at record time. note describes what
+// happened to Content-Length ("" when nothing is claimed).
+func resendHTTPTruncatedWarning(flowID string, n int, note string) string {
+	return fmt.Sprintf("flow %s: %s; sent the recorded %d bytes%s", flowID, resendHTTPTruncatedWarningPrefix, n, note)
+}
+
+// alignResendHTTPContentLength returns headers with the value of every
+// Content-Length header (case-insensitive name match) replaced by n. Name
+// casing, position and count are kept; none is added when absent. The
+// input slice is not modified. adjusted reports whether any header was
+// present (USK-1400).
+func alignResendHTTPContentLength(headers []envelope.KeyValue, n int) ([]envelope.KeyValue, bool) {
+	var out []envelope.KeyValue
+	value := strconv.Itoa(n)
+	for i, kv := range headers {
+		if !strings.EqualFold(kv.Name, "Content-Length") {
+			continue
+		}
+		if out == nil {
+			out = append([]envelope.KeyValue(nil), headers...)
+		}
+		out[i].Value = value
+	}
+	if out == nil {
+		return headers, false
+	}
+	return out, true
 }
 
 // resendHTTPBaseFields are the request fields a resend starts from: the
@@ -403,6 +492,12 @@ type resendHTTPBaseFields struct {
 	// replayVersion is its version. USK-1430.
 	replay        *envelope.Envelope
 	replayVersion string
+	// bodyTruncated mirrors the recorded send Flow's BodyTruncated: body
+	// is only the leading bytes the recorder kept (USK-1400).
+	bodyTruncated bool
+	// rawBodyCut is true when the recorded raw body was cut at a cap;
+	// the replay envelope then re-frames with Content-Length = len(body).
+	rawBodyCut bool
 }
 
 // buildResendHTTPReplayEnvelope applies the caller's overrides to the
@@ -515,6 +610,8 @@ func (s *Server) inheritResendHTTPFlow(ctx context.Context, flowID string, f *re
 	}
 	f.body = sendFlow.Body
 	f.httpVersion = sendFlow.HTTPVersion
+	f.bodyTruncated = sendFlow.BodyTruncated
+	f.rawBodyCut = sendFlow.Metadata[resendHTTPRawBodyCutKey] != ""
 	return nil
 }
 

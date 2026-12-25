@@ -233,5 +233,6 @@ func (s *Server) handleFuzzHTTP(ctx context.Context, _ *gomcp.CallToolRequest, i
 		Variants:          rows,
 		DurationMs:        duration.Milliseconds(),
 		Tag:               input.Tag,
+		Warnings:          plan.warnings,
 	}, nil
 }
