@@ -85,6 +85,9 @@ type resendHTTPResult struct {
 	BodyEncoding string     `json:"body_encoding"`
 	DurationMs   int64      `json:"duration_ms"`
 	Tag          string     `json:"tag,omitempty"`
+	// Warnings lists non-fatal notes about the resend, e.g. that the
+	// recorded request body was truncated at record time (USK-1400).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // registerResendHTTP wires the resend_http tool into the MCP server.
@@ -127,7 +130,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 		return nil, nil, err
 	}
 
-	env, err := s.buildResendHTTPEnvelope(ctx, &input)
+	env, meta, err := s.buildResendHTTPEnvelopeCore(ctx, &input, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,5 +208,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	}
 
 	duration := time.Since(start)
-	return nil, s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration), nil
+	result := s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration)
+	result.Warnings = meta.Warnings
+	return nil, result, nil
 }

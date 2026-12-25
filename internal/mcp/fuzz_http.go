@@ -136,6 +136,9 @@ type fuzzHTTPResult struct {
 	Variants          []fuzzHTTPVariantRow `json:"variants"`
 	DurationMs        int64                `json:"duration_ms"`
 	Tag               string               `json:"tag,omitempty"`
+	// Warnings lists non-fatal notes about the base request, e.g. that
+	// the recorded request body was truncated at record time (USK-1400).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // fuzzHTTPVariantRow is one variant's compact result row.
@@ -230,5 +233,6 @@ func (s *Server) handleFuzzHTTP(ctx context.Context, _ *gomcp.CallToolRequest, i
 		Variants:          rows,
 		DurationMs:        duration.Milliseconds(),
 		Tag:               input.Tag,
+		Warnings:          plan.warnings,
 	}, nil
 }

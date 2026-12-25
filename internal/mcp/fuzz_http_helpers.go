@@ -207,6 +207,8 @@ type fuzzHTTPPlan struct {
 	totalVariants   int
 	hostInjected    bool
 	userHeaderCount int
+	// warnings is surfaced as fuzzHTTPResult.Warnings (USK-1400).
+	warnings []string
 }
 
 // buildFuzzHTTPPlan resolves the base envelope (delegating to
@@ -246,8 +248,14 @@ func (s *Server) buildFuzzHTTPPlan(ctx context.Context, input *fuzzHTTPInput) (*
 	}
 
 	totalVariants := 1
+	warnings := meta.Warnings
 	for _, p := range input.Positions {
 		totalVariants *= len(p.Payloads)
+		if p.Path == "body" {
+			// Every variant replaces the whole body, so none sends the
+			// truncated recording (USK-1400).
+			warnings = nil
+		}
 	}
 
 	return &fuzzHTTPPlan{
@@ -261,6 +269,7 @@ func (s *Server) buildFuzzHTTPPlan(ctx context.Context, input *fuzzHTTPInput) (*
 		totalVariants:   totalVariants,
 		hostInjected:    meta.HostInjected,
 		userHeaderCount: meta.UserHeaderCount,
+		warnings:        warnings,
 	}, nil
 }
 
