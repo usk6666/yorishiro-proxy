@@ -183,11 +183,61 @@ func compareDifferentialH2Tracked(obs differentialH2Observation) (recReq, recRes
 	if recResp.End.Kind == H2EndReset && obs.Response.End.Kind == H2EndReset {
 		recResp.End.Code = obs.Response.End.Code
 	}
-	out = append(out, compareH2Message("(iii)", "recorded request (got) vs client sent (want)", recReq, r.Request)...)
-	out = append(out, compareH2Message("(iii)", "recorded response (got) vs upstream sent (want)", recResp, obs.Response)...)
+	wantReq, ms := allowH2OverlayByteCut("send", rec.Messages, recReq, r.Request)
+	out = append(out, ms...)
+	wantResp, ms := allowH2OverlayByteCut("receive", rec.Messages, recResp, obs.Response)
+	out = append(out, ms...)
+	out = append(out, compareH2Message("(iii)", "recorded request (got) vs client sent (want)", recReq, wantReq)...)
+	out = append(out, compareH2Message("(iii)", "recorded response (got) vs upstream sent (want)", recResp, wantResp)...)
 	out = append(out, compareH2HeaderMap("request_headers", rec.RequestHeaders, r.Request.Headers)...)
 	out = append(out, compareH2HeaderMap("response_headers", rec.ResponseHeaders, obs.Response.Headers)...)
 	return recReq, recResp, out, sendLost || recvLost
+}
+
+// allowH2OverlayByteCut applies the allowed difference of the per-stream
+// overlay byte budget (max_record_body_size bounds the payload bytes
+// across a direction's h2-frame rows, USK-1427): when dir's last h2-frame
+// row is marked http_anomaly_raw_body_truncated, the recorded DATA list is
+// the frames sent up to the one that crossed the budget, that last one
+// cut to a strict, non-empty prefix, and the later frames have no row. It
+// returns want with its DATA trimmed to that shape, so compareH2Message
+// still checks every recorded byte; a marked row that is not the last, or
+// a cut that is not such a prefix, is a mismatch. Without a mark it
+// returns want unchanged.
+func allowH2OverlayByteCut(dir string, msgs []differentialMessage, got, want H2Message) (H2Message, []DifferentialMismatch) {
+	var overlays []differentialMessage
+	for _, m := range msgs {
+		if m.Direction == dir && m.WireLevel == "h2-frame" {
+			overlays = append(overlays, m)
+		}
+	}
+	sort.SliceStable(overlays, func(i, j int) bool { return overlays[i].Sequence < overlays[j].Sequence })
+	cutAt := -1
+	for i, m := range overlays {
+		if _, ok := m.Metadata[h2MetaRawBodyTruncated]; ok {
+			cutAt = i
+		}
+	}
+	if cutAt < 0 {
+		return want, nil
+	}
+	bad := func(format string, args ...any) (H2Message, []DifferentialMismatch) {
+		return want, []DifferentialMismatch{{Invariant: "(iii)", Detail: fmt.Sprintf("recorded %s: ", dir) + fmt.Sprintf(format, args...)}}
+	}
+	n := len(got.Data)
+	if cutAt != len(overlays)-1 || n != len(overlays) {
+		return bad("h2-frame row %d of %d is marked %s, but only the last recorded row may be cut", cutAt, len(overlays), h2MetaRawBodyTruncated)
+	}
+	if n > len(want.Data) {
+		return bad("%d h2-frame rows, more than the %d DATA frames sent", n, len(want.Data))
+	}
+	last, sent := got.Data[n-1], want.Data[n-1]
+	if len(last) == 0 || len(last) >= len(sent) || !bytes.HasPrefix(sent, last) {
+		return bad("h2-frame row %d is marked %s but is not a strict, non-empty prefix of DATA frame %d: %s", n-1, h2MetaRawBodyTruncated, n-1, diffBytes(last, sent))
+	}
+	trimmed := want
+	trimmed.Data = append(append([][]byte(nil), want.Data[:n-1]...), sent[:len(last):len(last)])
+	return trimmed, nil
 }
 
 // checkDifferentialH2MultiStream compares stream i (0-based) of one
@@ -297,9 +347,11 @@ const (
 // When dir's semantic row carries http_anomaly_raw_body_truncated, the
 // stored raw dump was cut at max_record_body_size
 // (pipeline/record_step_stream.go finishStreamedFlow,
-// pipeline/record_step.go readCappedWireBytes) while the overlay rows are
-// not: raw must then be the header block followed by a strict, non-empty
-// prefix of the payloads. Without the flag a cut dump is a mismatch.
+// pipeline/record_step.go readCappedWireBytes); the overlay rows hold up
+// to max_record_body_size payload bytes (more than the dump keeps after
+// its header block), the last one cut when that budget was crossed
+// (allowH2OverlayByteCut): raw must then be the header block followed by
+// a strict, non-empty prefix of the payloads. Without the flag a cut dump is a mismatch.
 //
 // The end is RST_STREAM (code 0: the recording keeps none) when the flow
 // state is "error" and the row carries http_anomaly_truncated_body, and

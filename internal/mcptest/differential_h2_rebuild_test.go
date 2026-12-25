@@ -191,3 +191,61 @@ func TestCompareDifferentialH2_RefusedAfterHeadersAllowance(t *testing.T) {
 		})
 	}
 }
+
+// diffH2TestOverlayCutObservation is the good observation of a response
+// of three DATA frames whose receive overlays were cut by the per-stream
+// overlay byte budget (max_record_body_size, USK-1427): the first frame
+// whole, then the leading cutLen bytes of the second, marked
+// raw_body_truncated; the third frame has no row. The raw dump is cut too
+// (one byte into the second frame), as the record cap cuts it.
+func diffH2TestOverlayCutObservation(cutLen int, flagLast bool) differentialH2Observation {
+	obs := diffH2TestGoodObservation()
+	resp := obs.Response
+	body := diffH2CounterBody(30)
+	resp.Data = [][]byte{body[:10], body[10:20], body[20:]}
+	resp.Headers = []H2Field{{":status", "200"}, {"content-type", "text/plain"}}
+	obs.Response, obs.Result.ClientViaDirect, obs.Result.ClientViaProxy = resp, resp, resp
+	var cutMeta map[string]string
+	if flagLast {
+		cutMeta = map[string]string{h2MetaRawBodyTruncated: "capped"}
+	}
+	msgs := obs.Recorded.Messages[:2:2]
+	msgs = append(msgs,
+		differentialMessage{Direction: "receive", WireLevel: "h2-frame", Sequence: 0, RawBytes: resp.Data[0]},
+		differentialMessage{Direction: "receive", WireLevel: "h2-frame", Sequence: 1, RawBytes: resp.Data[1][:cutLen], Metadata: cutMeta},
+		differentialMessage{Direction: "receive", WireLevel: "semantic", Sequence: 2, Metadata: map[string]string{h2MetaRawBodyTruncated: "capped"}},
+	)
+	obs.Recorded.Messages = msgs
+	full := diffH2TestRaw(resp)
+	obs.Recorded.RawResponse = full[:len(full)-len(resp.Data[2])-len(resp.Data[1])+1]
+	obs.Recorded.ResponseHeaders = diffH2TestHeaderMap(resp)
+	return obs
+}
+
+// U-cut: overlay rows cut by the overlay byte budget are an allowed
+// difference only when the last recorded row is marked raw_body_truncated
+// and is a strict, non-empty prefix of the frame the upstream sent; the
+// rebuilt response keeps the recorded (cut) DATA.
+func TestCompareDifferentialH2_OverlayByteCut(t *testing.T) {
+	obs := diffH2TestOverlayCutObservation(4, true)
+	_, recResp, ms := compareDifferentialH2(obs)
+	if len(ms) != 0 {
+		t.Fatalf("compareDifferentialH2(overlay cut) = %+v, want no mismatch", ms)
+	}
+	if len(recResp.Data) != 2 || len(recResp.Data[1]) != 4 {
+		t.Errorf("rebuilt response DATA = %q, want the 2 recorded rows (second cut to 4 bytes)", recResp.Data)
+	}
+	for name, o := range map[string]differentialH2Observation{
+		"cut row without flag":      diffH2TestOverlayCutObservation(4, false),
+		"flagged row not shortened": diffH2TestOverlayCutObservation(10, true),
+	} {
+		if _, _, ms := compareDifferentialH2(o); len(ms) == 0 {
+			t.Errorf("%s: no mismatch, want a (iii) report", name)
+		}
+	}
+	bad := diffH2TestOverlayCutObservation(4, true)
+	bad.Recorded.Messages[3].RawBytes = []byte("XXXX")
+	if _, _, ms := compareDifferentialH2(bad); len(ms) == 0 {
+		t.Error("flagged row not a prefix of the sent frame: no mismatch, want a (iii) report")
+	}
+}

@@ -30,7 +30,9 @@ import (
 // compareDifferentialH2): REFUSED_STREAM after the response HEADERS
 // reaching the client as CANCEL, and a recorded reset carrying no code.
 // A raw dump cut at max_record_body_size is accepted only when flagged
-// http_anomaly_raw_body_truncated (see rebuildH2Recorded). Nothing else is
+// http_anomaly_raw_body_truncated (see rebuildH2Recorded), and so are
+// h2-frame overlay rows cut by the same limit, which bounds their payload
+// bytes per direction (see allowH2OverlayByteCut). Nothing else is
 // allowed.
 //
 // A Response ending with RST_STREAM is checked in streamed body mode
