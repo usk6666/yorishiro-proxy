@@ -128,8 +128,11 @@ type RawBodyProvider interface {
 // zero-size chunk. detail describes the shortfall for the
 // AnomalyTruncatedBody anomaly. EOF-delimited bodies (HTTP/1.0 /
 // Connection: close without Content-Length) are complete by definition and
-// never report truncation. The reader still returns io.EOF at the cut so
-// existing drain loops are unchanged; callers that care consult this.
+// never report truncation. A cut is the connection ending (FIN) or being
+// reset (ECONNRESET; USK-1412) — not a read deadline, a conn the proxy
+// closed, or a framing error. The reader still returns the read error
+// (io.EOF, or the reset) unchanged at the cut so existing drain loops are
+// unchanged; callers that care consult this.
 type BodyTruncationProvider interface {
 	BodyTruncated() (truncated bool, detail string)
 }

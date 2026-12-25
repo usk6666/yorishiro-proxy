@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope/bodybuf"
 )
@@ -916,10 +917,12 @@ type identityBodyReader struct {
 	// expected is the declared Content-Length, or -1 when the body is not
 	// length-framed (EOF-delimited, or a forced-empty body). read counts
 	// the bytes delivered; truncated is set when the underlying reader hit
-	// EOF before expected bytes arrived (USK-1229).
+	// EOF (USK-1229) or a connection reset (USK-1412, reset set) before
+	// expected bytes arrived.
 	expected  int64
 	read      int64
 	truncated bool
+	reset     bool
 }
 
 // newIdentityBodyReaderWithCap constructs an identityBodyReader whose body
@@ -967,9 +970,8 @@ func (ir *identityBodyReader) Read(p []byte) (int, error) {
 		ir.rawCapture.write(p[:n])
 		ir.read += int64(n)
 	}
-	if err != nil && ir.expected >= 0 && ir.read < ir.expected &&
-		(errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
-		ir.truncated = true
+	if err != nil && ir.expected >= 0 && ir.read < ir.expected && !ir.truncated {
+		ir.truncated, ir.reset = classifyBodyCut(err)
 	}
 	return n, err
 }
@@ -979,7 +981,32 @@ func (ir *identityBodyReader) BodyTruncated() (bool, string) {
 	if !ir.truncated {
 		return false, ""
 	}
-	return true, fmt.Sprintf("connection closed after %d of %d Content-Length body bytes", ir.read, ir.expected)
+	return true, fmt.Sprintf("connection %s after %d of %d Content-Length body bytes", cutVerb(ir.reset), ir.read, ir.expected)
+}
+
+// classifyBodyCut reports whether err, ending a body read before the body
+// framed by the message's own headers was complete, means the peer cut
+// the connection: a FIN (io.EOF / io.ErrUnexpectedEOF; USK-1229) or a TCP
+// reset (ECONNRESET, seen through *net.OpError and tls.Conn; USK-1412,
+// reset true). A read deadline, a conn the proxy closed (net.ErrClosed)
+// and a framing error are proxy-initiated aborts or protocol errors, not
+// cuts. The error itself is returned to the caller unchanged.
+func classifyBodyCut(err error) (cut, reset bool) {
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return true, false
+	case errors.Is(err, syscall.ECONNRESET):
+		return true, true
+	}
+	return false, false
+}
+
+// cutVerb words a cut for the BodyTruncated detail.
+func cutVerb(reset bool) string {
+	if reset {
+		return "reset"
+	}
+	return "closed"
 }
 
 // RawBody returns the on-wire body bytes captured during reads when the body
