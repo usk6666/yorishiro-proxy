@@ -1014,3 +1014,37 @@ func TestRecordStep_H2FrameByteBudget_CountDropConsumesNoBytes(t *testing.T) {
 		t.Errorf("records_truncated tag updates = %d, want 1 (count cap only)", n)
 	}
 }
+
+// TestRecordStep_H2FrameByteBudget_LazyCache: the byte cache is allocated
+// on the first h2-frame envelope even with every row-count cap at zero,
+// and never touches countCache's allocation contract.
+func TestRecordStep_H2FrameByteBudget_LazyCache(t *testing.T) {
+	s := NewRecordStep(&mockWriter{}, nil)
+	if s.byteCache != nil {
+		t.Fatal("byteCache allocated before any h2-frame envelope")
+	}
+	s.Process(context.Background(), h2FrameWireEnvelope("s1", envelope.Receive, 0, []byte("abcd")))
+	if s.byteCache == nil {
+		t.Error("byteCache nil after an h2-frame envelope")
+	}
+	if s.countCache != nil {
+		t.Error("countCache allocated without any cap Option")
+	}
+}
+
+// TestRecordByteCache_Eviction: the LRU stays bounded and an evicted
+// Stream restarts its budget.
+func TestRecordByteCache_Eviction(t *testing.T) {
+	c := newRecordByteCache(2)
+	if room, hit := c.consume("a", envelope.Send, 5, 4); room != 4 || !hit {
+		t.Fatalf("consume a = (%d, %v), want (4, true)", room, hit)
+	}
+	c.consume("b", envelope.Send, 1, 4)
+	c.consume("c", envelope.Send, 1, 4) // evicts a
+	if got := c.lru.Len(); got != 2 {
+		t.Errorf("cache entries = %d, want 2", got)
+	}
+	if room, hit := c.consume("a", envelope.Send, 3, 4); room != 3 || hit {
+		t.Errorf("consume a after eviction = (%d, %v), want (3, false)", room, hit)
+	}
+}
