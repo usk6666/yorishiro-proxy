@@ -37,9 +37,9 @@ func resetErr() error {
 	return &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
 }
 
-// drainTruncation reads body to its end and returns the final read error
-// and the BodyTruncated report.
-func drainTruncation(t *testing.T, body io.Reader) (error, bool, string) {
+// drainTruncation reads body to its end and returns the BodyTruncated
+// report and the final read error.
+func drainTruncation(t *testing.T, body io.Reader) (bool, string, error) {
 	t.Helper()
 	_, err := io.ReadAll(body)
 	tp, ok := body.(BodyTruncationProvider)
@@ -47,7 +47,7 @@ func drainTruncation(t *testing.T, body io.Reader) (error, bool, string) {
 		t.Fatalf("body %T does not implement BodyTruncationProvider", body)
 	}
 	trunc, detail := tp.BodyTruncated()
-	return err, trunc, detail
+	return trunc, detail, err
 }
 
 func parseBodyOf(t *testing.T, request bool, head, body string, err error) io.Reader {
@@ -83,7 +83,7 @@ func TestBodyTruncated_ContentLengthReset(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := parseBodyOf(t, tc.request, tc.head, "0123456789", resetErr())
-			err, trunc, detail := drainTruncation(t, body)
+			trunc, detail, err := drainTruncation(t, body)
 			if !errors.Is(err, syscall.ECONNRESET) {
 				t.Errorf("read error = %v, want it to still be ECONNRESET", err)
 			}
@@ -116,7 +116,7 @@ func TestBodyTruncated_ChunkedReset(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := parseBodyOf(t, false, head, tc.body, resetErr())
-			err, trunc, detail := drainTruncation(t, body)
+			trunc, detail, err := drainTruncation(t, body)
 			if !errors.Is(err, syscall.ECONNRESET) {
 				t.Errorf("read error = %v, want it to still be ECONNRESET", err)
 			}
@@ -155,7 +155,7 @@ func TestBodyTruncated_NotACut(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := parseBodyOf(t, false, tc.head, tc.body, tc.err)
-			err, trunc, detail := drainTruncation(t, body)
+			trunc, detail, err := drainTruncation(t, body)
 			if err == nil {
 				t.Fatal("drain succeeded, want the read error")
 			}
@@ -176,7 +176,7 @@ func TestBodyTruncated_NotACut(t *testing.T) {
 	for _, tc := range finCases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := parseBodyOf(t, false, tc.head, tc.body, io.EOF)
-			_, trunc, detail := drainTruncation(t, body)
+			trunc, detail, _ := drainTruncation(t, body)
 			if !trunc || detail != tc.want {
 				t.Errorf("BodyTruncated = %v, %q; want true, %q", trunc, detail, tc.want)
 			}

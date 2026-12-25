@@ -283,7 +283,7 @@ func (c *channel) probeBody(body io.Reader, declared, limit int64) (probe *probe
 	var rerr error
 	probe.body, rerr = readUpTo(body, memCap, hint)
 	if rerr != nil {
-		if isBodyEnd(rerr) {
+		if bodyEndedOrCut(body, rerr) {
 			probe.ended = true
 			if probe.body == nil {
 				probe.body = []byte{}
@@ -312,7 +312,7 @@ func (c *channel) probeBody(body io.Reader, declared, limit int64) (probe *probe
 	switch {
 	case cerr == nil:
 		return probe, nil
-	case isBodyEnd(cerr):
+	case bodyEndedOrCut(body, cerr):
 		probe.ended = true
 		return probe, nil
 	default:
@@ -345,6 +345,24 @@ func readUpTo(r io.Reader, n, hint int64) ([]byte, error) {
 // (clean, or truncated — truncation is surfaced via bodyTruncationAnomaly).
 func isBodyEnd(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// bodyEndedOrCut reports whether err, from reading (or copying out of) the
+// parser body reader parserBody, marks the body's end: a clean end, or a
+// cut the parser flagged (BodyTruncated) — a FIN, or a connection reset
+// whose error is returned unchanged (USK-1412). A buffered body then ends
+// with the bytes received, as on the streamed path; the truncation is
+// surfaced via bodyTruncationAnomaly. A BodyBuffer write error (max size)
+// is never an end.
+func bodyEndedOrCut(parserBody io.Reader, err error) bool {
+	if isBodyEnd(err) {
+		return true
+	}
+	if err == nil || errors.Is(err, bodybuf.ErrMaxSizeExceeded) {
+		return false
+	}
+	_, cut := bodyTruncationAnomaly(parserBody)
+	return cut
 }
 
 // bodyWriteErr maps a BodyBuffer write / copy error the way

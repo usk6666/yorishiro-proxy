@@ -2193,7 +2193,12 @@ func (c *channel) writeBody(msg *envelope.HTTPMessage) error {
 	return nil
 }
 
-func readBodyWithThreshold(r io.Reader, spillDir string, spillThreshold, maxBody int64) (bb *bodybuf.BodyBuffer, body []byte, retErr error) {
+// readBodyWithThreshold reads r into memory, or into a BodyBuffer file
+// past spillThreshold. parserBody is the parser body reader r reads from
+// (r itself, or behind a probe's prefix): a read error it flagged as a cut
+// (bodyEndedOrCut; USK-1412) ends the body with the bytes received. nil
+// parserBody treats only io.EOF / io.ErrUnexpectedEOF as the end.
+func readBodyWithThreshold(r, parserBody io.Reader, spillDir string, spillThreshold, maxBody int64) (bb *bodybuf.BodyBuffer, body []byte, retErr error) {
 	if r == nil {
 		return nil, nil, nil
 	}
@@ -2207,7 +2212,7 @@ func readBodyWithThreshold(r io.Reader, spillDir string, spillThreshold, maxBody
 	scratch := make([]byte, spillThreshold+1)
 	n, readErr := io.ReadFull(r, scratch)
 
-	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+	if readErr != nil && bodyEndedOrCut(parserBody, readErr) {
 		if n == 0 {
 			return nil, []byte{}, nil
 		}
@@ -2240,14 +2245,8 @@ func readBodyWithThreshold(r io.Reader, spillDir string, spillThreshold, maxBody
 		return nil, nil, fmt.Errorf("http1: write body: %w", werr)
 	}
 
-	if _, cerr := io.Copy(bb, r); cerr != nil {
-		if errors.Is(cerr, bodybuf.ErrMaxSizeExceeded) {
-			return nil, nil, &layer.StreamError{
-				Code:   layer.ErrorInternalError,
-				Reason: "http1: body exceeds max size",
-			}
-		}
-		return nil, nil, fmt.Errorf("http1: read body: %w", cerr)
+	if _, cerr := io.Copy(bb, r); cerr != nil && !bodyEndedOrCut(parserBody, cerr) {
+		return nil, nil, bodyWriteErr(cerr)
 	}
 
 	return bb, nil, nil
@@ -2532,18 +2531,18 @@ func concatWireBytes(headerBytes, bodyBytes []byte) []byte {
 func (c *channel) drainBody(r io.Reader, probe *probedBody) (*bodybuf.BodyBuffer, []byte, error) {
 	switch {
 	case probe == nil:
-		return readBodyWithThreshold(r, c.bodyOpts.spillDir, c.bodyOpts.spillThreshold, c.bodyOpts.maxBody)
+		return readBodyWithThreshold(r, r, c.bodyOpts.spillDir, c.bodyOpts.spillThreshold, c.bodyOpts.maxBody)
 	case probe.ended:
 		return probe.bb, probe.body, nil
 	case probe.bb != nil:
 		bb := probe.bb
-		if _, err := io.Copy(bb, r); err != nil {
+		if _, err := io.Copy(bb, r); err != nil && !bodyEndedOrCut(r, err) {
 			_ = bb.Release()
 			return nil, nil, bodyWriteErr(err)
 		}
 		return bb, nil, nil
 	default:
-		return readBodyWithThreshold(io.MultiReader(bytes.NewReader(probe.body), r),
+		return readBodyWithThreshold(io.MultiReader(bytes.NewReader(probe.body), r), r,
 			c.bodyOpts.spillDir, c.bodyOpts.spillThreshold, c.bodyOpts.maxBody)
 	}
 }

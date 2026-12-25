@@ -3,7 +3,6 @@ package parser
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -162,10 +161,12 @@ type dechunkedReader struct {
 	trailers         RawHeaders
 	trailerAnomalies []Anomaly
 
-	// truncated is set when the underlying reader hit EOF before the
-	// terminal zero-size chunk was read (USK-1229). decoded counts the
-	// chunk-data bytes delivered, for the anomaly detail.
+	// truncated is set when the underlying reader hit EOF (USK-1229) or a
+	// connection reset (USK-1412, reset set) before the terminal zero-size
+	// chunk was read. decoded counts the chunk-data bytes delivered, for
+	// the anomaly detail.
 	truncated bool
+	reset     bool
 	decoded   int64
 
 	// rawCapture accumulates the on-wire body bytes (chunk framing + data +
@@ -352,11 +353,12 @@ func (dr *dechunkedReader) RawBodyTruncated() bool {
 }
 
 // noteEOF records truncation when err shows the stream ended before the
-// terminal chunk (USK-1229). Called only at reads of the underlying stream,
-// so a malformed chunk-size line is not mistaken for a cut connection.
+// terminal chunk: a FIN (USK-1229) or a connection reset (USK-1412; see
+// classifyBodyCut). Called only at reads of the underlying stream, so a
+// malformed chunk-size line is not mistaken for a cut connection.
 func (dr *dechunkedReader) noteEOF(err error) {
-	if !dr.done && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
-		dr.truncated = true
+	if !dr.done && !dr.truncated {
+		dr.truncated, dr.reset = classifyBodyCut(err)
 	}
 }
 
@@ -365,7 +367,7 @@ func (dr *dechunkedReader) BodyTruncated() (bool, string) {
 	if !dr.truncated {
 		return false, ""
 	}
-	return true, fmt.Sprintf("connection closed before the terminal chunk after %d decoded body bytes", dr.decoded)
+	return true, fmt.Sprintf("connection %s before the terminal chunk after %d decoded body bytes", cutVerb(dr.reset), dr.decoded)
 }
 
 // Read implements io.Reader. It returns decoded chunk data without markers.

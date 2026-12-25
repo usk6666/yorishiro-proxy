@@ -1056,7 +1056,7 @@ func TestApplyHeaderPatch_HeaderRemoved(t *testing.T) {
 
 func TestReadBodyWithThreshold_SmallBody(t *testing.T) {
 	r := strings.NewReader("hello world")
-	bb, body, err := readBodyWithThreshold(r, "", 1024, 1<<20)
+	bb, body, err := readBodyWithThreshold(r, r, "", 1024, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1069,7 +1069,7 @@ func TestReadBodyWithThreshold_SmallBody(t *testing.T) {
 }
 
 func TestReadBodyWithThreshold_NilReader(t *testing.T) {
-	bb, body, err := readBodyWithThreshold(nil, "", 1024, 1<<20)
+	bb, body, err := readBodyWithThreshold(nil, nil, "", 1024, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1083,7 +1083,7 @@ func TestReadBodyWithThreshold_NilReader(t *testing.T) {
 
 func TestReadBodyWithThreshold_EmptyBody(t *testing.T) {
 	r := strings.NewReader("")
-	bb, body, err := readBodyWithThreshold(r, "", 1024, 1<<20)
+	bb, body, err := readBodyWithThreshold(r, r, "", 1024, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1103,7 +1103,7 @@ func TestReadBodyWithThreshold_LargeBodyReturnsBuffer(t *testing.T) {
 	payload := bytes.Repeat([]byte("A"), threshold+1024)
 	r := bytes.NewReader(payload)
 
-	bb, body, err := readBodyWithThreshold(r, "", threshold, 1<<20)
+	bb, body, err := readBodyWithThreshold(r, r, "", threshold, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1130,7 +1130,7 @@ func TestReadBodyWithThreshold_MaxBodyExceeded(t *testing.T) {
 	payload := bytes.Repeat([]byte("A"), maxBody+1024)
 	r := bytes.NewReader(payload)
 
-	bb, body, err := readBodyWithThreshold(r, "", threshold, maxBody)
+	bb, body, err := readBodyWithThreshold(r, r, "", threshold, maxBody)
 	if err == nil {
 		t.Fatal("expected error for oversize body")
 	}
