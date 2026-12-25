@@ -396,7 +396,7 @@ func TestLayer_Receive_TruncatedBody(t *testing.T) {
 					}
 
 					_, err = ch.Next(ctx)
-					requireAborted(t, err, "mid-body")
+					requireAborted(t, err, "upstream closed the connection mid-body")
 				})
 			}
 		}
