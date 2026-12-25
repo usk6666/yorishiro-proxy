@@ -201,21 +201,18 @@ func compareDifferentialH2Tracked(obs differentialH2Observation) (recReq, recRes
 // the frames sent up to the one that crossed the budget, that last one
 // cut to a strict, non-empty prefix, and the later frames have no row. It
 // returns want with its DATA trimmed to that shape, so compareH2Message
-// still checks every recorded byte; a marked row that is not the last, or
-// a cut that is not such a prefix, is a mismatch. Without a mark it
-// returns want unchanged.
+// still checks every recorded byte; more than one marked row, a marked
+// row that is not the last, a cut that is not such a prefix, or a cut
+// whose semantic row lacks the same mark (the raw dump shares the cap, so
+// it must be cut too) is a mismatch. Without a mark it returns want
+// unchanged.
 func allowH2OverlayByteCut(dir string, msgs []differentialMessage, got, want H2Message) (H2Message, []DifferentialMismatch) {
-	var overlays []differentialMessage
-	for _, m := range msgs {
-		if m.Direction == dir && m.WireLevel == "h2-frame" {
-			overlays = append(overlays, m)
-		}
-	}
-	sort.SliceStable(overlays, func(i, j int) bool { return overlays[i].Sequence < overlays[j].Sequence })
-	cutAt := -1
+	overlays, semMeta := h2DirRows(dir, msgs)
+	cutAt, marked := -1, 0
 	for i, m := range overlays {
 		if _, ok := m.Metadata[h2MetaRawBodyTruncated]; ok {
 			cutAt = i
+			marked++
 		}
 	}
 	if cutAt < 0 {
@@ -225,8 +222,14 @@ func allowH2OverlayByteCut(dir string, msgs []differentialMessage, got, want H2M
 		return want, []DifferentialMismatch{{Invariant: "(iii)", Detail: fmt.Sprintf("recorded %s: ", dir) + fmt.Sprintf(format, args...)}}
 	}
 	n := len(got.Data)
-	if cutAt != len(overlays)-1 || n != len(overlays) {
-		return bad("h2-frame row %d of %d is marked %s, but only the last recorded row may be cut", cutAt, len(overlays), h2MetaRawBodyTruncated)
+	if marked != 1 || cutAt != len(overlays)-1 || n != len(overlays) {
+		return bad("%d of %d h2-frame rows are marked %s (the last at row %d), but only the last recorded row may be cut", marked, len(overlays), h2MetaRawBodyTruncated, cutAt)
+	}
+	// The overlay budget and the raw-dump cap are the same
+	// max_record_body_size: payloads past it put the dump (header block +
+	// payloads) past it too, so the semantic row must be flagged as well.
+	if _, ok := semMeta[h2MetaRawBodyTruncated]; !ok {
+		return bad("h2-frame row %d is marked %s, but the semantic row is not: an overlay cut implies the raw dump was cut too", cutAt, h2MetaRawBodyTruncated)
 	}
 	if n > len(want.Data) {
 		return bad("%d h2-frame rows, more than the %d DATA frames sent", n, len(want.Data))
@@ -238,6 +241,22 @@ func allowH2OverlayByteCut(dir string, msgs []differentialMessage, got, want H2M
 	trimmed := want
 	trimmed.Data = append(append([][]byte(nil), want.Data[:n-1]...), sent[:len(last):len(last)])
 	return trimmed, nil
+}
+
+// h2DirRows returns dir's h2-frame overlay rows in Sequence order and the
+// metadata of its semantic row.
+func h2DirRows(dir string, msgs []differentialMessage) (overlays []differentialMessage, semMeta map[string]string) {
+	for _, m := range msgs {
+		switch {
+		case m.Direction != dir:
+		case m.WireLevel == "h2-frame":
+			overlays = append(overlays, m)
+		case m.WireLevel == "" || m.WireLevel == "semantic":
+			semMeta = m.Metadata
+		}
+	}
+	sort.SliceStable(overlays, func(i, j int) bool { return overlays[i].Sequence < overlays[j].Sequence })
+	return overlays, semMeta
 }
 
 // checkDifferentialH2MultiStream compares stream i (0-based) of one
