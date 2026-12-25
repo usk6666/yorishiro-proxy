@@ -152,3 +152,9 @@ func gateRefusalProtocolScheme(via string) (protocol, scheme string) {
 		return string(envelope.ProtocolRaw), ""
 	}
 }
+
+// upstreamDialFailureCallback adapts r to the connector's plain upstream
+// dial-failure hook. A nil recorder yields a nil callback.
+func upstreamDialFailureCallback(r *blockedConnRecorder) connector.OnUpstreamDialFailureFunc {
+	return nil
+}

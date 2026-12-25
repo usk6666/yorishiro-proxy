@@ -750,6 +750,12 @@ func TestTransparent_DialFailure(t *testing.T) {
 	if st.ConnInfo != nil && st.ConnInfo.ServerAddr != "" {
 		t.Errorf("ServerAddr = %q, want empty", st.ConnInfo.ServerAddr)
 	}
+	// USK-1482: the transparent path keeps exactly its own record — no
+	// second (e.g. upstream_dial_failed) Stream for the same dial.
+	time.Sleep(200 * time.Millisecond)
+	if all := p.store.allStreams(); len(all) != 1 {
+		t.Errorf("%d Streams, want exactly 1: %s", len(all), describeStreams(p.store))
+	}
 }
 
 // T19: a policy change that denies the original destination closes a
