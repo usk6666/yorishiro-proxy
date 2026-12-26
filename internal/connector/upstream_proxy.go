@@ -16,6 +16,35 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+// UpstreamProxyError reports a failure on the hop to the upstream proxy
+// (USK-1483): the proxy could not be reached, the CONNECT exchange failed
+// or was answered with a non-200 status, or the SOCKS5 handshake / reply
+// failed. Dial sites classify it with errors.As to log a throttled Warn
+// (LogUpstreamProxyFailure); a direct dial to the origin never carries it.
+//
+// Error returns Err's message unchanged, so wrapping does not alter any
+// error text callers (MCP resend / fuzz, Stream tags) already surface, and
+// Unwrap exposes Err for errors.Is / errors.As on the underlying cause.
+type UpstreamProxyError struct {
+	// Proxy is the upstream proxy as "scheme://host:port". It never
+	// carries userinfo (proxyEndpoint).
+	Proxy string
+	// Target is the address the tunnel was requested for.
+	Target string
+	// StatusCode is the proxy's CONNECT response status when it was not
+	// 200 (e.g. 407, 502), and 0 for every other failure.
+	StatusCode int
+	// Err is the failure, carrying the message the dial returned before
+	// USK-1483.
+	Err error
+}
+
+// Error returns the wrapped error's message.
+func (e *UpstreamProxyError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the wrapped error.
+func (e *UpstreamProxyError) Unwrap() error { return e.Err }
+
 // supportedUpstreamSchemes defines the valid schemes for upstream proxy URLs.
 var supportedUpstreamSchemes = map[string]bool{
 	"http":   true,
