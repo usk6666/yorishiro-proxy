@@ -57,7 +57,7 @@ func (c *Config) Validate() error {
 	if err := c.validateMCPTools(); err != nil {
 		return err
 	}
-	return nil
+	return c.validateMCPHTTPS()
 }
 
 // validateExportDir checks an operator-supplied ExportDir: it must exist

@@ -13,6 +13,7 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -55,6 +56,9 @@ var EnvVarMap = map[string]string{
 	"log-file":           "YP_LOG_FILE",
 	"mcp-http-addr":      "YP_MCP_HTTP_ADDR",
 	"mcp-http-token":     "YP_MCP_HTTP_TOKEN",
+	"mcp-https-addr":     "YP_MCP_HTTPS_ADDR",
+	"mcp-https-cert":     "YP_MCP_HTTPS_CERT",
+	"mcp-https-key":      "YP_MCP_HTTPS_KEY",
 	"ui-dir":             "YP_UI_DIR",
 	"export-dir":         "YP_EXPORT_DIR",
 	"mcp-tools":          "YP_MCP_TOOLS",
@@ -193,7 +197,14 @@ func registerFlags(fs *flag.FlagSet, cfg *config.Config) *serverFlags {
 		defaultMCPHTTPAddr = cfg.MCPHTTPAddr
 	}
 	fs.StringVar(&cfg.MCPHTTPAddr, "mcp-http-addr", defaultMCPHTTPAddr, "Streamable HTTP MCP listen address; use 0 for OS-assigned port (env: YP_MCP_HTTP_ADDR)")
-	fs.StringVar(&cfg.MCPHTTPToken, "mcp-http-token", cfg.MCPHTTPToken, "HTTP Bearer auth token, auto-generated if empty (env: YP_MCP_HTTP_TOKEN)")
+	fs.StringVar(&cfg.MCPHTTPToken, "mcp-http-token", cfg.MCPHTTPToken, "HTTP Bearer auth token, auto-generated if empty; also guards -mcp-https-addr (env: YP_MCP_HTTP_TOKEN)")
+	// HTTPS MCP transport: off unless -mcp-https-addr is set. Unlike the
+	// plain listener it may bind a non-loopback address.
+	fs.StringVar(&cfg.MCPHTTPSAddr, "mcp-https-addr", cfg.MCPHTTPSAddr,
+		"HTTPS MCP listen address, off when empty. May be non-loopback (e.g. 0.0.0.0:8443), unlike -mcp-http-addr.\n"+
+			"    Needs -mcp-https-cert and -mcp-https-key; TLS 1.3 only; /mcp requires the Bearer token (env: YP_MCP_HTTPS_ADDR)")
+	fs.StringVar(&cfg.MCPHTTPSCertPath, "mcp-https-cert", cfg.MCPHTTPSCertPath, "PEM certificate (chain) file for -mcp-https-addr (env: YP_MCP_HTTPS_CERT)")
+	fs.StringVar(&cfg.MCPHTTPSKeyPath, "mcp-https-key", cfg.MCPHTTPSKeyPath, "PEM private key file for -mcp-https-addr (env: YP_MCP_HTTPS_KEY)")
 	fs.StringVar(&cfg.UIDir, "ui-dir", cfg.UIDir, "directory for WebUI static files, overrides embedded assets (env: YP_UI_DIR)")
 	fs.StringVar(&cfg.ExportDir, "export-dir", cfg.ExportDir,
 		"directory confining manage export_flows / import_flows file paths; relative paths resolve against it,\n"+
@@ -203,7 +214,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config.Config) *serverFlags {
 	// USK-1120: MCP tool allowlist. Unset exposes every tool.
 	fs.Func("mcp-tools",
 		"comma-separated allowlist of MCP tools to expose (default: all tools). Unlisted tools are absent\n"+
-			"    from tools/list and calling one fails as an unknown tool, on stdio and HTTP. Names are exact,\n"+
+			"    from tools/list and calling one fails as an unknown tool, on stdio, HTTP and HTTPS. Names are exact,\n"+
 			"    e.g. resend_http,fuzz_http,query,docs (include docs so the agent can read the help).\n"+
 			"    The Web UI uses the same /mcp endpoint and needs the full tool set (env: YP_MCP_TOOLS)",
 		func(v string) error {
@@ -218,7 +229,7 @@ func registerFlags(fs *flag.FlagSet, cfg *config.Config) *serverFlags {
 	fs.BoolVar(&f.stdioMCP, "stdio-mcp", false, "start stdio MCP transport in addition to HTTP MCP (env: YP_STDIO_MCP)")
 
 	// -no-http-mcp disables HTTP MCP transport (opt-out).
-	fs.BoolVar(&f.noHTTPMCP, "no-http-mcp", false, "disable HTTP MCP transport (env: YP_NO_HTTP_MCP)")
+	fs.BoolVar(&f.noHTTPMCP, "no-http-mcp", false, "disable the plain HTTP MCP transport; -mcp-https-addr is unaffected (env: YP_NO_HTTP_MCP)")
 
 	// SafetyFilter enable/disable override. When set via flag or env var,
 	// it overrides the config file's safety_filter.enabled value.
@@ -311,7 +322,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, args []string, opts RunOptions) 
 		return err
 	}
 
-	exportDir, err := checkResolvedConfig(cfg, proxyCfg, configFile, targetPolicyFile)
+	resolved, err := checkResolvedConfig(cfg, proxyCfg, configFile, targetPolicyFile)
 	if err != nil {
 		return err
 	}
@@ -335,7 +346,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, args []string, opts RunOptions) 
 	if err := InitFlowSink(store, proxyCfg, logger); err != nil {
 		return err
 	}
-	prepareExportDir(exportDir, logger)
+	prepareExportDir(resolved.exportDir, logger)
 
 	// Initialize CA and certificate issuer for HTTPS MITM.
 	ca, err := InitCA(cfg, logger)
@@ -399,7 +410,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, args []string, opts RunOptions) 
 	return assembleAndRunMCPServer(ctx, cfg, proxyCfg, ca, issuer, store, pluginv2Engine,
 		holdQueue, releaseTracker, holdTracker, httpInterceptEngine, wsInterceptEngine, grpcInterceptEngine,
 		sseInterceptEngine, httpTransformEngine, sseTransformEngine, passthrough,
-		targetScopePolicy, targetScopePolicySource, reload, openBrowser, stdioMCP, versionStr, opts, logger)
+		targetScopePolicy, targetScopePolicySource, reload, resolved.https, openBrowser, stdioMCP, versionStr, opts, logger)
 }
 
 // parseFlagsOnly parses args into fs and refuses any positional argument.
@@ -418,29 +429,69 @@ func parseFlagsOnly(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-// applyMCPTransportFlags clears the HTTP MCP address when -no-http-mcp is
-// set, then refuses a configuration with no MCP transport enabled.
+// applyMCPTransportFlags clears the plain HTTP MCP address when
+// -no-http-mcp is set (the HTTPS listener is unaffected), then refuses a
+// configuration with no MCP transport enabled, and an HTTPS-only server
+// whose Bearer token nobody could learn.
 func applyMCPTransportFlags(cfg *config.Config, stdioMCP, noHTTPMCP bool) error {
 	if noHTTPMCP {
 		cfg.MCPHTTPAddr = ""
 	}
-	return checkMCPTransports(cfg, stdioMCP)
-}
-
-// checkMCPTransports refuses a configuration with neither the HTTP nor the
-// stdio MCP transport enabled.
-func checkMCPTransports(cfg *config.Config, stdioMCP bool) error {
-	if !stdioMCP && cfg.MCPHTTPAddr == "" {
-		return fmt.Errorf("no MCP transport enabled: use -stdio-mcp or remove -no-http-mcp")
+	if err := checkMCPTransports(cfg, stdioMCP); err != nil {
+		return err
+	}
+	// A generated token is published only through server.json, which only
+	// the plain listener writes.
+	if cfg.MCPHTTPSAddr != "" && cfg.MCPHTTPAddr == "" && cfg.MCPHTTPToken == "" {
+		return fmt.Errorf("set -mcp-http-token / YP_MCP_HTTP_TOKEN: with only the HTTPS MCP listener there is no server.json to read the generated token from")
 	}
 	return nil
+}
+
+// checkMCPTransports refuses a configuration with none of the HTTP, HTTPS
+// and stdio MCP transports enabled.
+func checkMCPTransports(cfg *config.Config, stdioMCP bool) error {
+	if !stdioMCP && cfg.MCPHTTPAddr == "" && cfg.MCPHTTPSAddr == "" {
+		return fmt.Errorf("no MCP transport enabled: use -stdio-mcp or remove -no-http-mcp (or set -mcp-https-addr)")
+	}
+	return nil
+}
+
+// resolvedBoot is what checkResolvedConfig resolved for the rest of boot.
+type resolvedBoot struct {
+	exportDir exportDirSetting
+	https     httpsListenerSetting
+}
+
+// httpsListenerSetting is the HTTPS MCP listener resolved at boot: its
+// address and the certificate pair loaded from -mcp-https-cert /
+// -mcp-https-key. The zero value (addr "") means the listener is off.
+type httpsListenerSetting struct {
+	addr string
+	cert tls.Certificate
+}
+
+// loadHTTPSListener loads the HTTPS listener's certificate pair, so a bad
+// path or a mismatched pair refuses boot before anything is created.
+// Config.Validate has already checked that addr, cert and key come
+// together.
+func loadHTTPSListener(cfg *config.Config) (httpsListenerSetting, error) {
+	if cfg.MCPHTTPSAddr == "" {
+		return httpsListenerSetting{}, nil
+	}
+	cert, err := tls.LoadX509KeyPair(cfg.MCPHTTPSCertPath, cfg.MCPHTTPSKeyPath)
+	if err != nil {
+		return httpsListenerSetting{}, fmt.Errorf("invalid configuration: load -mcp-https-cert %s / -mcp-https-key %s: %w",
+			cfg.MCPHTTPSCertPath, cfg.MCPHTTPSKeyPath, err)
+	}
+	return httpsListenerSetting{addr: cfg.MCPHTTPSAddr, cert: cert}, nil
 }
 
 // checkResolvedConfig runs the boot checks that need both the CLI Config
 // and the loaded ProxyConfig, before any infrastructure is created (so a
 // refused boot leaves nothing on disk). Extracted from Run to keep it
 // under the gocyclo budget.
-func checkResolvedConfig(cfg *config.Config, proxyCfg *config.ProxyConfig, configFile, targetPolicyFile string) (exportDirSetting, error) {
+func checkResolvedConfig(cfg *config.Config, proxyCfg *config.ProxyConfig, configFile, targetPolicyFile string) (resolvedBoot, error) {
 	// Cross-struct invariant: the resolved BodySpillThreshold (RAM cap on
 	// Config) must not exceed the resolved MaxBodySize (wire cap on
 	// ProxyConfig). Config.Validate enforces the raw BodySpillThreshold
@@ -450,18 +501,26 @@ func checkResolvedConfig(cfg *config.Config, proxyCfg *config.ProxyConfig, confi
 	resolvedThreshold := config.ResolveBodySpillThreshold(cfg)
 	resolvedMaxBody := config.ResolveMaxBodySize(proxyCfg)
 	if resolvedThreshold > resolvedMaxBody {
-		return exportDirSetting{}, fmt.Errorf("invalid configuration: body_spill_threshold (%d) must be <= max_body_size (%d)", resolvedThreshold, resolvedMaxBody)
+		return resolvedBoot{}, fmt.Errorf("invalid configuration: body_spill_threshold (%d) must be <= max_body_size (%d)", resolvedThreshold, resolvedMaxBody)
 	}
 
 	// USK-1120: every -mcp-tools entry must name a real MCP tool.
 	if err := mcp.ValidateToolAllowlist(cfg.MCPTools); err != nil {
-		return exportDirSetting{}, fmt.Errorf("invalid configuration: %w", err)
+		return resolvedBoot{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 
 	// USK-1127: resolve the export directory and refuse to start when it
 	// contains an operator-owned path (policy / config / CA / DB / log /
-	// UI / plugin scripts / TLS material).
-	return setupExportDir(cfg, configFile, targetPolicyFile, proxyCfg)
+	// UI / plugin scripts / TLS material, including the HTTPS listener's).
+	exportDir, err := setupExportDir(cfg, configFile, targetPolicyFile, proxyCfg)
+	if err != nil {
+		return resolvedBoot{}, err
+	}
+	https, err := loadHTTPSListener(cfg)
+	if err != nil {
+		return resolvedBoot{}, err
+	}
+	return resolvedBoot{exportDir: exportDir, https: https}, nil
 }
 
 // assembleAndRunMCPServer is the hot final phase of Run: build the live
@@ -489,6 +548,7 @@ func assembleAndRunMCPServer(
 	targetScopePolicy *config.TargetScopePolicyConfig,
 	targetScopePolicySource string,
 	reload policyReloadWiring,
+	https httpsListenerSetting,
 	openBrowserFlag, stdioMCP bool,
 	version string,
 	hooks RunOptions,
@@ -618,8 +678,8 @@ func assembleAndRunMCPServer(
 		}
 	}
 
-	logger.Info("starting MCP server", "http_mcp_addr", cfg.MCPHTTPAddr, "stdio_mcp", stdioMCP)
-	return startServers(ctx, cfg, mcpServer, webUIToken, openBrowserFlag, stdioMCP, hooks.OnHTTPListening, logger)
+	logger.Info("starting MCP server", "http_mcp_addr", cfg.MCPHTTPAddr, "https_mcp_addr", https.addr, "stdio_mcp", stdioMCP)
+	return startServers(ctx, cfg, mcpServer, webUIToken, https, openBrowserFlag, stdioMCP, hooks, logger)
 }
 
 // ApplyEnvFallback checks each flag in EnvVarMap; if the flag was not
@@ -851,11 +911,12 @@ func buildMCPComponents(
 		opts = append(opts, mcp.WithToolAllowlist(cfg.MCPTools))
 		logToolAllowlist(logger, cfg.MCPTools)
 	}
-	// Set up Bearer token authentication middleware for HTTP transport.
-	// This is always configured when HTTP MCP is enabled (MCPHTTPAddr != "").
-	// The WebUI URL is logged from startServers once the actual port is known.
+	// Set up Bearer token authentication middleware for the HTTP and HTTPS
+	// transports. It is always configured when either listener is enabled;
+	// both share one token and one middleware. The WebUI URL is logged from
+	// startServers once the actual port is known.
 	var webUIToken string
-	if cfg.MCPHTTPAddr != "" {
+	if cfg.MCPHTTPAddr != "" || cfg.MCPHTTPSAddr != "" {
 		token, err := ResolveHTTPToken(cfg.MCPHTTPToken, logger)
 		if err != nil {
 			return nil, "", nil, fmt.Errorf("MCP HTTP token: %w", err)
@@ -869,12 +930,14 @@ func buildMCPComponents(
 	return mc, webUIToken, opts, nil
 }
 
-// startServers launches the MCP HTTP and optional stdio servers using an
+// startServers launches the MCP HTTP, HTTPS and stdio servers using an
 // errgroup. When cfg.MCPHTTPAddr is non-empty, the HTTP MCP server is
-// started (default). When stdioMCP is true, the stdio MCP transport is
+// started (default). When https.addr is non-empty, the HTTPS MCP server
+// is started too. When stdioMCP is true, the stdio MCP transport is
 // also started. server.json is written once the HTTP server starts
-// listening and removed on exit.
-func startServers(ctx context.Context, cfg *config.Config, mcpServer *mcp.Server, webUIToken string, openBrowserFlag bool, stdioMCP bool, onHTTPListening func(addr string), logger *slog.Logger) error {
+// listening and removed on exit; the HTTPS listener writes none.
+func startServers(ctx context.Context, cfg *config.Config, mcpServer *mcp.Server, webUIToken string, https httpsListenerSetting, openBrowserFlag bool, stdioMCP bool, hooks RunOptions, logger *slog.Logger) error {
+	onHTTPListening := hooks.OnHTTPListening
 	// Run refuses this configuration before boot; re-checked here so a
 	// future caller cannot reach g.Wait with nothing to wait on.
 	if err := checkMCPTransports(cfg, stdioMCP); err != nil {
@@ -895,6 +958,13 @@ func startServers(ctx context.Context, cfg *config.Config, mcpServer *mcp.Server
 				return fmt.Errorf("MCP stdio server: %w", err)
 			}
 			return nil
+		})
+	}
+
+	// Start HTTPS MCP transport (opt-in via -mcp-https-addr).
+	if https.addr != "" {
+		g.Go(func() error {
+			return runHTTPSListener(gctx, mcpServer, https, webUIToken, hooks.OnHTTPSListening, logger)
 		})
 	}
 
@@ -960,6 +1030,28 @@ func startServers(ctx context.Context, cfg *config.Config, mcpServer *mcp.Server
 	}
 
 	return g.Wait()
+}
+
+// runHTTPSListener runs the HTTPS MCP listener until ctx is cancelled. Once
+// bound it logs the WebUI URL (the token-bearing URL only at Debug) and
+// fires onListening. It writes no server.json and opens no browser: both
+// belong to the plain listener the CLI client discovers.
+func runHTTPSListener(ctx context.Context, mcpServer *mcp.Server, https httpsListenerSetting, token string, onListening func(addr string), logger *slog.Logger) error {
+	notify := func(addr string) {
+		logger.Info("WebUI available", "url", fmt.Sprintf("https://%s/", addr))
+		logger.Debug("WebUI available (with token)", "url", fmt.Sprintf("https://%s/?token=%s", addr, url.QueryEscape(token)))
+		if onListening != nil {
+			onListening(addr)
+		}
+	}
+	if err := mcpServer.RunHTTPS(ctx, https.addr, https.cert, notify); err != nil {
+		if ctx.Err() != nil {
+			logger.Info("MCP HTTPS server stopped")
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // timeNow returns the current UTC time. It is a variable to allow test

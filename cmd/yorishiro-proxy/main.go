@@ -146,6 +146,8 @@ func printServerUsage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintf(w, "  yorishiro-proxy server -stdio-mcp                # HTTP MCP + stdio MCP\n")
 	fmt.Fprintf(w, "  yorishiro-proxy server -no-http-mcp -stdio-mcp   # stdio MCP only\n")
 	fmt.Fprintf(w, "  yorishiro-proxy server -mcp-http-addr 127.0.0.1:3000  # fixed port\n")
+	fmt.Fprintf(w, "  yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 -mcp-https-cert mcp.crt -mcp-https-key mcp.key\n")
+	fmt.Fprintf(w, "                                                   # also serve MCP over HTTPS (non-loopback OK)\n")
 	fmt.Fprintf(w, "  yorishiro-proxy server -open-browser             # open WebUI on start\n")
 	fmt.Fprintf(w, "  yorishiro-proxy install                          # install all components\n")
 	fmt.Fprintf(w, "  yorishiro-proxy install mcp                      # register MCP config only\n")

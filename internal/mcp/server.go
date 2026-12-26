@@ -345,7 +345,34 @@ func (s *Server) RunHTTP(ctx context.Context, addr string, onListening ...func(a
 	if err := validateLoopbackAddr(addr); err != nil {
 		return fmt.Errorf("MCP HTTP server: %w", err)
 	}
+	return s.serveHTTP(ctx, "MCP HTTP", addr, nil, onListening)
+}
 
+// RunHTTPS serves the same mux as RunHTTP — /mcp behind the HTTP
+// middleware, the WebUI at / — over TLS 1.3 with cert. Unlike RunHTTP the
+// address may be non-loopback (e.g. "0.0.0.0:8443"): the transport is
+// encrypted and /mcp is authenticated. RunHTTPS therefore refuses to start
+// when no middleware is installed (WithMiddleware), so it can never expose
+// /mcp unauthenticated. No HSTS header is sent: it would also lock
+// browsers out of a plain listener on the same host name.
+//
+// onListening and shutdown behave as in RunHTTP.
+func (s *Server) RunHTTPS(ctx context.Context, addr string, cert tls.Certificate, onListening ...func(addr string)) error {
+	if s.httpMiddleware == nil {
+		return errors.New("MCP HTTPS server: refusing to serve /mcp without the Bearer authentication middleware")
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+	}
+	return s.serveHTTP(ctx, "MCP HTTPS", addr, tlsCfg, onListening)
+}
+
+// serveHTTP binds addr and serves the MCP mux on it until ctx is
+// cancelled. label ("MCP HTTP" / "MCP HTTPS") prefixes logs and errors.
+// A non-nil tlsCfg serves TLS through http.Server.ServeTLS, which keeps
+// the h2 + http/1.1 ALPN offer.
+func (s *Server) serveHTTP(ctx context.Context, label, addr string, tlsCfg *tls.Config, onListening []func(addr string)) error {
 	// Snapshot shutdownTimeout at function entry so the shutdown goroutine
 	// closes over a local copy. Without this, the goroutine reads the
 	// package-level variable at shutdown time, which races with tests that
@@ -354,45 +381,31 @@ func (s *Server) RunHTTP(ctx context.Context, addr string, onListening ...func(a
 	// surfaced the latent race).
 	shutdownDeadline := shutdownTimeout
 
-	// Build MCP handler with auth middleware.
-	var mcpHandler http.Handler = gomcp.NewStreamableHTTPHandler(func(_ *http.Request) *gomcp.Server {
-		return s.server
-	}, nil)
-	if s.httpMiddleware != nil {
-		mcpHandler = s.httpMiddleware(mcpHandler)
+	mux, err := s.httpMux()
+	if err != nil {
+		return fmt.Errorf("%s server: %w", label, err)
 	}
-
-	// Build WebUI handler.
-	var uiHandler http.Handler
-	if s.uiDir != "" {
-		var err error
-		uiHandler, err = webui.NewFSHandler(s.uiDir)
-		if err != nil {
-			return fmt.Errorf("MCP HTTP server: %w", err)
-		}
-	} else {
-		uiHandler = webui.DefaultHandler()
-	}
-
-	// Route: /mcp -> MCP handler, / -> WebUI handler.
-	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpHandler)
-	mux.Handle("/", uiHandler)
 
 	httpServer := &http.Server{
 		Handler: mux,
 		// ReadHeaderTimeout protects against Slowloris attacks (CWE-400).
 		// ReadTimeout is intentionally not set to avoid breaking SSE streams.
+		// It also bounds the TLS handshake on the HTTPS listener.
 		ReadHeaderTimeout: 30 * time.Second,
 		BaseContext: func(_ net.Listener) context.Context {
 			return ctx
 		},
+		// Accept / TLS handshake errors from remote clients are not
+		// proxy faults: keep them at Debug instead of the stdlib's
+		// unconditional stderr line.
+		ErrorLog:  slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
+		TLSConfig: tlsCfg,
 	}
 
 	// Bind the listener explicitly so we can notify the caller before serving.
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("MCP HTTP server: %w", err)
+		return fmt.Errorf("%s server: %w", label, err)
 	}
 
 	listenAddr := ln.Addr().String()
@@ -406,13 +419,13 @@ func (s *Server) RunHTTP(ctx context.Context, addr string, onListening ...func(a
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownDeadline)
 		defer cancel()
 
-		slog.Info("shutting down MCP HTTP server", "addr", listenAddr)
+		slog.Info("shutting down "+label+" server", "addr", listenAddr)
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			slog.Warn("MCP HTTP server shutdown error", "error", err)
+			slog.Warn(label+" server shutdown error", "error", err)
 		}
 	}()
 
-	slog.Info("starting MCP HTTP server", "addr", listenAddr)
+	slog.Info("starting "+label+" server", "addr", listenAddr)
 
 	// Notify caller that the server is listening and ready to accept connections.
 	for _, cb := range onListening {
@@ -421,8 +434,13 @@ func (s *Server) RunHTTP(ctx context.Context, addr string, onListening ...func(a
 		}
 	}
 
-	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
-		return fmt.Errorf("MCP HTTP server: %w", err)
+	if tlsCfg != nil {
+		err = httpServer.ServeTLS(ln, "", "")
+	} else {
+		err = httpServer.Serve(ln)
+	}
+	if err != nil && err != http.ErrServerClosed {
+		return fmt.Errorf("%s server: %w", label, err)
 	}
 
 	// Wait for the shutdown goroutine to finish.
@@ -430,10 +448,31 @@ func (s *Server) RunHTTP(ctx context.Context, addr string, onListening ...func(a
 	return nil
 }
 
-// RunHTTPS serves the same mux as RunHTTP over TLS 1.3 with cert.
-// Not implemented yet.
-func (s *Server) RunHTTPS(ctx context.Context, addr string, cert tls.Certificate, onListening ...func(addr string)) error {
-	return errors.New("not implemented")
+// httpMux routes /mcp to the Streamable HTTP handler (behind the HTTP
+// middleware, when set) and / to the WebUI.
+func (s *Server) httpMux() (*http.ServeMux, error) {
+	var mcpHandler http.Handler = gomcp.NewStreamableHTTPHandler(func(_ *http.Request) *gomcp.Server {
+		return s.server
+	}, nil)
+	if s.httpMiddleware != nil {
+		mcpHandler = s.httpMiddleware(mcpHandler)
+	}
+
+	var uiHandler http.Handler
+	if s.uiDir != "" {
+		var err error
+		uiHandler, err = webui.NewFSHandler(s.uiDir)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		uiHandler = webui.DefaultHandler()
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/", uiHandler)
+	return mux, nil
 }
 
 // toolNames is the canonical list of tool names registered by

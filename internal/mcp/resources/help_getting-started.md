@@ -28,6 +28,22 @@ yorishiro-proxy server -mcp-http-addr 127.0.0.1:3000 -open-browser
 
 The connection info, including the auth token, is written to `~/.yorishiro-proxy/server.json`.
 
+### Serving MCP over HTTPS
+
+The plain HTTP listener (`-mcp-http-addr`) only binds loopback. To reach MCP from another host, add the HTTPS listener with a certificate you supply:
+
+```bash
+yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
+  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key \
+  -mcp-http-token "$TOKEN"
+```
+
+- Flags / env: `-mcp-https-addr` (`YP_MCP_HTTPS_ADDR`), `-mcp-https-cert` (`YP_MCP_HTTPS_CERT`), `-mcp-https-key` (`YP_MCP_HTTPS_KEY`). All three go together; a missing one, an unreadable file or a cert/key that do not match stops the server at startup. The address must name a host (`0.0.0.0:8443` or a specific IP, not `:8443`).
+- TLS 1.3 only. The certificate is yours: the MITM root CA does not issue it.
+- `/mcp` requires the same Bearer token as the plain listener (`Authorization: Bearer <token>`), and `-mcp-tools` applies the same way.
+- The Web UI is served at `https://<addr>/` with the same security headers. No HSTS header is sent, so a plain listener on the same host name stays reachable.
+- The plain listener keeps running on loopback. Add `-no-http-mcp` to run HTTPS only; then set the token explicitly with `-mcp-http-token` / `YP_MCP_HTTP_TOKEN`, because only the plain listener writes `server.json`, so a generated token could not be read.
+
 ### Limiting the exposed tools
 
 An operator can start the server with `-mcp-tools` (env `YP_MCP_TOOLS`), a comma-separated allowlist of tool names, to give an agent only some tools:
@@ -36,7 +52,7 @@ An operator can start the server with `-mcp-tools` (env `YP_MCP_TOOLS`), a comma
 yorishiro-proxy server -stdio-mcp -no-http-mcp -mcp-tools resend_http,fuzz_http,query,docs
 ```
 
-- Unlisted tools are absent from `tools/list`, and calling one fails with `unknown tool "<name>"`, the same error as a tool that does not exist. This applies to stdio and HTTP alike.
+- Unlisted tools are absent from `tools/list`, and calling one fails with `unknown tool "<name>"`, the same error as a tool that does not exist. This applies to stdio, HTTP and HTTPS alike.
 - Names are exact and case-sensitive; an unknown name or an empty entry (`a,,b`) stops the server at startup. Unset means every tool.
 - `docs` is not added for you. Include it so the agent can still read this help.
 - No MCP tool can change the list; it is fixed until a restart.
