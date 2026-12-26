@@ -444,7 +444,10 @@ func TestHTTP1_BufferedRequest_ExpectContinue_ProxyContinue(t *testing.T) {
 	select {
 	case h := <-upHead:
 		t.Fatalf("upstream received %q before the client sent the body; the buffered request must not be forwarded early", h)
-	default:
+	case <-time.After(200 * time.Millisecond):
+		// A bounded wait, not a non-blocking poll: an early forward may still
+		// be in flight through the proxy and the upstream's read when the 100
+		// reaches the client.
 	}
 	if _, err := io.WriteString(conn, body); err != nil {
 		t.Fatalf("write body: %v", err)

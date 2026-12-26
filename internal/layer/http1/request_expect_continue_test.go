@@ -61,7 +61,7 @@ func expectLayer(t *testing.T, opts ...Option) (net.Conn, *Layer, <-chan nextRes
 	return client, l, res
 }
 
-// readExactly reads n bytes from r within d.
+// readContinueBytes reads n bytes from r within d.
 func readContinueBytes(t *testing.T, conn net.Conn, r io.Reader, n int, d time.Duration) ([]byte, error) {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(d))
