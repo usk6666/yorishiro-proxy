@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -444,5 +445,122 @@ func TestReaderStall_CloseRacesTeardown(t *testing.T) {
 			_ = peer.conn.Close()
 			<-pings
 		})
+	}
+}
+
+// blockedInEnqueueWrite counts goroutines parked in enqueueWrite.
+func blockedInEnqueueWrite() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	count := 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "http2.(*Layer).enqueueWrite(") {
+			count++
+		}
+	}
+	return count
+}
+
+// Test 7 (review F-1): the bound is on the writer making no progress, not on
+// the reader's wait for a queue slot. Here the peer reads slowly but
+// steadily (one frame per paceInterval, well inside the timeout), while
+// other senders queued ahead of the reader keep it waiting for a slot far
+// longer than the timeout. A writer that keeps making progress must not get
+// the connection ended.
+func TestReaderStall_SlowProgressKeepsConnection(t *testing.T) {
+	const (
+		timeout      = 100 * time.Millisecond
+		paceInterval = 10 * time.Millisecond
+		ahead        = 30 // senders queued ahead of the reader: ~ahead*paceInterval of wait
+	)
+	parkedOpt, parked := withReaderParkedSignal()
+	l, peer, cleanup := startServerLayer(t, withReaderEnqueueTimeout(timeout), parkedOpt)
+	defer cleanup()
+	_, ch3 := handshakeAndOpenStreams(t, l, peer)
+
+	// The writer takes the first PING ACK and blocks writing it; the next
+	// cap(writerQueue) ACKs fill the queue exactly.
+	if err := waitErr(writePings(peer, cap(l.writerQueue)+1)); err != nil {
+		t.Fatalf("precondition: write PINGs: %v", err)
+	}
+	waitWriterQueueFull(t, l)
+
+	// Park `ahead` senders on the full queue before the reader needs a slot.
+	for i := 0; i < ahead; i++ {
+		go l.enqueueWrite(writeRequest{pingAck: &writePingAck{}})
+	}
+	deadline := time.Now().Add(stallBound)
+	for blockedInEnqueueWrite() < ahead {
+		if time.Now().After(deadline) {
+			t.Fatalf("precondition: only %d of %d senders parked on the full writer queue", blockedInEnqueueWrite(), ahead)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// One more PING: the reader must queue its ACK behind all of them.
+	if err := waitErr(writePings(peer, 1)); err != nil {
+		t.Fatalf("precondition: write PING: %v", err)
+	}
+	waitClosed(t, parked, "precondition: reader never found the writer queue full")
+
+	// Resume reading slowly: one frame per paceInterval until every ACK
+	// (the queued ones, the parked senders' and the reader's) is read.
+	total := cap(l.writerQueue) + 1 + ahead + 1
+	readDone := make(chan error, 1)
+	go func() {
+		for n := 0; n < total; {
+			f, err := peer.rd.ReadFrame()
+			if err != nil {
+				readDone <- err
+				return
+			}
+			if f.Header.Type == frame.TypePing && f.Header.Flags.Has(frame.FlagAck) {
+				n++
+			}
+			time.Sleep(paceInterval)
+		}
+		readDone <- nil
+	}()
+	select {
+	case err := <-readDone:
+		if err != nil {
+			t.Fatalf("peer read while draining slowly: %v (LastReaderError = %v)", err, l.LastReaderError())
+		}
+	case <-time.After(time.Duration(total)*paceInterval + 5*time.Second):
+		t.Fatalf("peer never read all %d PING ACKs", total)
+	}
+
+	if l.IsShutdown() {
+		t.Fatalf("IsShutdown() = true (LastReaderError = %v): the connection was ended although the writer kept making progress", l.LastReaderError())
+	}
+
+	// The connection still carries traffic: the peer now reads freely.
+	go func() {
+		for {
+			if _, err := peer.rd.ReadFrame(); err != nil {
+				return
+			}
+		}
+	}()
+	hello := []byte("hello")
+	if err := waitErr(func() <-chan error {
+		c := make(chan error, 1)
+		go func() { c <- peer.wr.WriteData(3, false, hello) }()
+		return c
+	}()); err != nil {
+		t.Fatalf("peer write DATA: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stallBound)
+	defer cancel()
+	got, err := nextUntilData(ctx, ch3)
+	if err != nil || string(got) != string(hello) {
+		t.Fatalf("stream 3 DATA = %q, %v; want %q", got, err, hello)
 	}
 }
