@@ -294,6 +294,7 @@ func NewHTTP1ForwardHandler(cfg HTTP1ForwardHandlerConfig) HandlerFunc {
 		upstreamConn, _, derr := DialUpstreamRaw(dialCtx, target, dialOpts)
 		if derr != nil {
 			connLogger.Debug("plain HTTP upstream dial failed", "error", derr)
+			LogUpstreamProxyFailure(ctx, connLogger, cfg.BuildCfg, "http1-forward", derr)
 			writeForwardErrorResponse(pc, 502, "Bad Gateway",
 				"yorishiro-proxy: upstream dial failed")
 			reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, "http1-forward", target, pc.RemoteAddr(), innerProtocolHTTP.protocol, innerProtocolHTTP.scheme, derr)

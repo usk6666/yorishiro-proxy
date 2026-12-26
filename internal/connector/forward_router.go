@@ -139,6 +139,7 @@ func (r *ForwardRouter) Retarget(ctx context.Context, stale *http1.Layer, target
 			detail = "yorishiro-proxy: upstream proxy rotation failed"
 		} else {
 			logger.Debug("plain HTTP upstream dial failed", "error", err)
+			LogUpstreamProxyFailure(ctx, logger, r.buildCfg, "http1-forward", err)
 		}
 		return nil, &ForwardRefusal{Target: target, Status: 502, Err: err,
 			Response: forwardErrorResponse(502, "Bad Gateway", detail)}

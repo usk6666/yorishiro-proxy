@@ -10,11 +10,41 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/net/proxy"
 )
+
+// UpstreamProxyError reports a failure on the hop to the upstream proxy
+// (USK-1483): the proxy could not be reached, the CONNECT exchange failed
+// or was answered with a non-200 status, or the SOCKS5 handshake / reply
+// failed. Dial sites classify it with errors.As to log a throttled Warn
+// (LogUpstreamProxyFailure); a direct dial to the origin never carries it.
+//
+// Error returns Err's message unchanged, so wrapping does not alter any
+// error text callers (MCP resend / fuzz, Stream tags) already surface, and
+// Unwrap exposes Err for errors.Is / errors.As on the underlying cause.
+type UpstreamProxyError struct {
+	// Proxy is the upstream proxy as "scheme://host:port". It never
+	// carries userinfo (proxyEndpoint).
+	Proxy string
+	// Target is the address the tunnel was requested for.
+	Target string
+	// StatusCode is the proxy's CONNECT response status when it was not
+	// 200 (e.g. 407, 502), and 0 for every other failure.
+	StatusCode int
+	// Err is the failure, carrying the message the dial returned before
+	// USK-1483.
+	Err error
+}
+
+// Error returns the wrapped error's message.
+func (e *UpstreamProxyError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the wrapped error.
+func (e *UpstreamProxyError) Unwrap() error { return e.Err }
 
 // supportedUpstreamSchemes defines the valid schemes for upstream proxy URLs.
 var supportedUpstreamSchemes = map[string]bool{
@@ -181,10 +211,14 @@ func dialViaHTTPProxy(ctx context.Context, proxyURL *url.URL, targetAddr string,
 		return nil, fmt.Errorf("invalid target address: contains CR/LF characters")
 	}
 
+	hopErr := func(err error, status int) error {
+		return &UpstreamProxyError{Proxy: proxyEndpoint(proxyURL), Target: targetAddr, StatusCode: status, Err: err}
+	}
+
 	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", proxyURL.Host)
 	if err != nil {
-		return nil, fmt.Errorf("dial HTTP proxy %s: %w", proxyURL.Host, err)
+		return nil, hopErr(fmt.Errorf("dial HTTP proxy %s: %w", proxyURL.Host, err), 0)
 	}
 	notifyDialSocket(ctx, conn)
 
@@ -194,24 +228,24 @@ func dialViaHTTPProxy(ctx context.Context, proxyURL *url.URL, targetAddr string,
 	// if the proxy accepts the TCP connection but hangs during the HTTP exchange.
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("set CONNECT deadline on proxy %s: %w", proxyURL.Host, err)
+		return nil, hopErr(fmt.Errorf("set CONNECT deadline on proxy %s: %w", proxyURL.Host, err), 0)
 	}
 
 	if _, err := conn.Write([]byte(connectReq)); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("write CONNECT to proxy %s: %w", proxyURL.Host, err)
+		return nil, hopErr(fmt.Errorf("write CONNECT to proxy %s: %w", proxyURL.Host, err), 0)
 	}
 
-	if err := readAndValidateCONNECTResponse(conn, targetAddr, proxyURL.Host); err != nil {
+	if status, err := readAndValidateCONNECTResponse(conn, targetAddr, proxyURL.Host); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, hopErr(err, status)
 	}
 
 	// Clear the deadline so subsequent I/O on the tunneled connection is not
 	// constrained by the CONNECT handshake timeout.
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("reset deadline after CONNECT to proxy %s: %w", proxyURL.Host, err)
+		return nil, hopErr(fmt.Errorf("reset deadline after CONNECT to proxy %s: %w", proxyURL.Host, err), 0)
 	}
 
 	return conn, nil
@@ -235,13 +269,15 @@ func buildCONNECTRequest(targetAddr string, proxyURL *url.URL) string {
 
 // readAndValidateCONNECTResponse reads the HTTP CONNECT response from the proxy
 // connection byte by byte and validates that it indicates success (200 status).
-func readAndValidateCONNECTResponse(conn net.Conn, targetAddr, proxyHost string) error {
+// On a non-200 response it also returns the status code (0 when the status
+// field is not numeric); every other failure returns 0.
+func readAndValidateCONNECTResponse(conn net.Conn, targetAddr, proxyHost string) (int, error) {
 	var respBuf [4096]byte
 	total := 0
 	for total < len(respBuf) {
 		n, err := conn.Read(respBuf[total : total+1])
 		if err != nil {
-			return fmt.Errorf("read CONNECT response from proxy %s: %w", proxyHost, err)
+			return 0, fmt.Errorf("read CONNECT response from proxy %s: %w", proxyHost, err)
 		}
 		total += n
 
@@ -257,7 +293,7 @@ func readAndValidateCONNECTResponse(conn net.Conn, targetAddr, proxyHost string)
 
 	respStr := string(respBuf[:total])
 	if len(respStr) < 12 {
-		return fmt.Errorf("incomplete CONNECT response from proxy %s", proxyHost)
+		return 0, fmt.Errorf("incomplete CONNECT response from proxy %s", proxyHost)
 	}
 
 	// Status line format: HTTP/1.x SSS reason
@@ -267,10 +303,11 @@ func readAndValidateCONNECTResponse(conn net.Conn, targetAddr, proxyHost string)
 		if len(truncated) > 64 {
 			truncated = truncated[:64]
 		}
-		return fmt.Errorf("CONNECT to %s via proxy %s failed: %s", targetAddr, proxyHost, truncated)
+		status, _ := strconv.Atoi(statusCode)
+		return status, fmt.Errorf("CONNECT to %s via proxy %s failed: %s", targetAddr, proxyHost, truncated)
 	}
 
-	return nil
+	return 0, nil
 }
 
 // dialViaSOCKS5Proxy dials the target through a SOCKS5 proxy.
@@ -296,14 +333,16 @@ func dialViaSOCKS5Proxy(ctx context.Context, proxyURL *url.URL, targetAddr strin
 		// Fallback to non-context-aware dialing.
 		conn, dialErr := dialer.Dial("tcp", targetAddr)
 		if dialErr != nil {
-			return nil, fmt.Errorf("SOCKS5 dial %s via %s: %w", targetAddr, proxyURL.Host, dialErr)
+			return nil, &UpstreamProxyError{Proxy: proxyEndpoint(proxyURL), Target: targetAddr,
+				Err: fmt.Errorf("SOCKS5 dial %s via %s: %w", targetAddr, proxyURL.Host, dialErr)}
 		}
 		return conn, nil
 	}
 
 	conn, err := ctxDialer.DialContext(ctx, "tcp", targetAddr)
 	if err != nil {
-		return nil, fmt.Errorf("SOCKS5 dial %s via %s: %w", targetAddr, proxyURL.Host, err)
+		return nil, &UpstreamProxyError{Proxy: proxyEndpoint(proxyURL), Target: targetAddr,
+			Err: fmt.Errorf("SOCKS5 dial %s via %s: %w", targetAddr, proxyURL.Host, err)}
 	}
 	return conn, nil
 }

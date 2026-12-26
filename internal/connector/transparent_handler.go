@@ -693,6 +693,8 @@ func (h *TransparentHandler) dial(ctx context.Context, pc *PeekConn, dst netip.A
 	openedMu.Unlock()
 	if err != nil {
 		logger.Debug("transparent upstream dial failed", "error", err)
+		// USK-1483: logger already carries via=transparent.
+		LogUpstreamProxyFailure(ctx, logger, h.cfg.BuildCfg, "", err)
 		h.dialFailed(ctx, pc, dst, route, err)
 		return nil, false
 	}

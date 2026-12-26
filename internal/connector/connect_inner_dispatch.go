@@ -532,6 +532,7 @@ func dispatchPlainInner(
 	if err != nil {
 		logger.Debug("inner plain upstream dial failed",
 			"target", target, "error", err)
+		LogUpstreamProxyFailure(ctx, logger, cfg.BuildCfg, cfg.Via, err)
 		remote := pc.RemoteAddr()
 		_ = pc.Close()
 		reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, cfg.Via, target, remote, proto.protocol, proto.scheme, err)

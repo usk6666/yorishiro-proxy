@@ -352,6 +352,11 @@ type BuildConfig struct {
 	// ClientMITMHandshakeCount; reset via ResetClientMITMHandshakeCount.
 	clientMITMHandshakes atomic.Uint64
 
+	// upstreamProxyWarn throttles the upstream-proxy hop failure Warn
+	// (USK-1483). Created on first use so a struct-literal BuildConfig
+	// works; read via upstreamProxyWarnLimiter.
+	upstreamProxyWarn atomic.Pointer[upstreamProxyWarnLimiter]
+
 	// DisableClientHelloPeek is a test-only opt-out for the sniff-first
 	// ClientHello peek (USK-997). When true, runTLSMITM skips
 	// peekClientHelloSNIAndALPN and threads an empty ClientHelloPeek into
