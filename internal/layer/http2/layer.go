@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -93,8 +94,8 @@ type options struct {
 	// WINDOW_UPDATE frame reached the socket. No production Option sets it.
 	afterWindowUpdateWrite func(streamID uint32)
 	// readerEnqueueTimeout overrides readerEnqueueTimeoutDefault: how long
-	// the reader waits for writer-queue space before it ends the
-	// connection (USK-1418). Test seam only; no production Option sets it.
+	// the writer may complete no socket write, while the reader waits for
+	// writer-queue space, before the connection is ended (USK-1418). Test seam only; no production Option sets it.
 	// Zero = use the default.
 	readerEnqueueTimeout time.Duration
 	// beforeReaderEnqueueWait is a test seam run by the reader when a frame
@@ -365,6 +366,10 @@ type Layer struct {
 	// send, and the connection is being ended (USK-1418). The reader
 	// returns at its next check.
 	writerStalled atomic.Bool
+	// writeProgress counts socket writes the writer completed (every
+	// frame goes through progressWriter). readerEnqueue reads it to tell a
+	// writer that is slow from one that has stopped (USK-1418 review F-1).
+	writeProgress atomic.Uint64
 
 	// goAwayObsMu protects goAwayObs and goAwayHit. Held only briefly:
 	//   - registration / cancellation: append / O(N) pointer-identity scan
@@ -599,10 +604,16 @@ func (l *Layer) RegisterGoAwayObserver(cb func()) (cancel func()) {
 // the next CONNECT, otherwise the pool fast-path immediately surfaces
 // "layer shutdown" failures.
 //
-// Implemented as a non-blocking select on the existing shutdown channel:
-// no new state, no new locks, safe to call concurrently with the writer
-// path that closes the channel via shutdownOnce.
+// Implemented as a non-blocking select on the existing shutdown channel,
+// plus the writerStalled flag the stall teardown sets before it fails the
+// open streams (USK-1418): no locks, safe to call concurrently with the
+// writer path that closes the channel via shutdownOnce.
 func (l *Layer) IsShutdown() bool {
+	if l.writerStalled.Load() {
+		// The stall teardown is ending the connection; it closes shutdown
+		// after failing the open streams (USK-1418).
+		return true
+	}
 	select {
 	case <-l.shutdown:
 		return true
@@ -748,7 +759,6 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		opts:               o,
 		conn:               httpConn,
 		frameReader:        frame.NewReader(conn),
-		frameWriter:        frame.NewWriter(conn),
 		decoder:            dec,
 		encoder:            enc,
 		channels:           make(map[uint32]*channel),
@@ -767,6 +777,7 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		streamEventCap:     streamEventCapFor(local.InitialWindowSize),
 		streamHeaderBudget: uint64(local.InitialWindowSize),
 	}
+	l.frameWriter = frame.NewWriter(&progressWriter{w: conn, n: &l.writeProgress})
 	// USK-1426: the receive cap is the MAX_FRAME_SIZE we advertise (RFC
 	// 9113 §4.2), never the peer's. It applies from the first frame, not
 	// from the peer's ACK of our SETTINGS: until that ACK the peer may
@@ -1041,11 +1052,14 @@ func (l *Layer) enqueueWrite(req writeRequest) {
 	}
 }
 
-// readerEnqueueTimeoutDefault bounds how long the reader waits for
-// writer-queue space for a frame it must send (USK-1418). The writer only
-// fails to drain the queue when a socket write blocks, i.e. the peer stopped
-// reading; once it has made no progress for this long the connection is
-// ended. Not user-configurable.
+// readerEnqueueTimeoutDefault bounds how long the writer may make no
+// progress while the reader waits for writer-queue space for a frame it
+// must send (USK-1418). The writer only stops draining the queue when a
+// socket write blocks, i.e. the peer stopped reading; once no write has
+// completed for this long the connection is ended. A writer that keeps
+// completing writes — a slow but reading peer, with other senders queued
+// ahead of the reader — does not end it, however long the reader waits.
+// Not user-configurable.
 const readerEnqueueTimeoutDefault = 30 * time.Second
 
 // errWriterStalled is the reader error recorded when the writer made no
@@ -1067,12 +1081,14 @@ func (l *Layer) readerEnqueueTimeout() time.Duration {
 // reader must not wait on the writer without bound (USK-1418): a writer
 // stuck in a socket write on a peer that stopped reading would otherwise
 // stop every other stream on the connection, and a pooled upstream Layer
-// would still look healthy. So the wait is bounded by
-// readerEnqueueTimeout; when it expires the connection is ended
-// (abortStalledWriter). Reader goroutine only.
+// would still look healthy. So the wait ends the connection
+// (abortStalledWriter) once the writer has completed no socket write for
+// readerEnqueueTimeout: each time the timer fires with writeProgress moved
+// it is re-armed, so the connection ends between one and two timeouts after
+// the writer's last completed write. Reader goroutine only.
 func (l *Layer) readerEnqueue(req writeRequest) {
 	d := l.readerEnqueueTimeout()
-	if _, timedOut := l.enqueueWriteWait(req, d, l.opts.beforeReaderEnqueueWait); timedOut {
+	if _, timedOut := l.enqueueWriteWait(req, d, l.opts.beforeReaderEnqueueWait, &l.writeProgress); timedOut {
 		l.abortStalledWriter(d)
 	}
 }
@@ -1084,7 +1100,8 @@ func (l *Layer) readerEnqueue(req writeRequest) {
 // open stream with ErrorAborted so its flow is recorded as an error, closes
 // shutdown and closes the connection: that unblocks the writer's socket
 // write, its drain fails the pending writes, and the reader returns at its
-// next check. Channels() is closed by broadcastShutdown when the reader
+// next check. IsShutdown reports true from the moment writerStalled is set,
+// so whoever sees a stream fail already finds the Layer shut down. Channels() is closed by broadcastShutdown when the reader
 // exits, and IsShutdown reports true, so pools evict the Layer. No GOAWAY is
 // sent: the peer is not reading, and this is not a protocol error.
 //
@@ -1112,6 +1129,22 @@ func (l *Layer) abortStalledWriter(timeout time.Duration) {
 	_ = l.closeNetConn()
 }
 
+// progressWriter counts the writes to w that completed (USK-1418 review
+// F-1). The frame writer writes through it, so n moves whenever a frame
+// reached the socket.
+type progressWriter struct {
+	w io.Writer
+	n *atomic.Uint64
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	n, err := pw.w.Write(p)
+	if err == nil {
+		pw.n.Add(1)
+	}
+	return n, err
+}
+
 // closeNetConn closes the underlying connection exactly once and returns
 // the result of that Close (USK-1418: Close and abortStalledWriter share
 // it).
@@ -1126,7 +1159,7 @@ func (l *Layer) closeNetConn() error {
 // ErrWriterClosed. Used by Close (USK-1180), which runs before shutdown is
 // closed and therefore cannot rely on enqueueWrite's `<-l.shutdown` escape.
 func (l *Layer) enqueueWriteBounded(req writeRequest, d time.Duration) bool {
-	ok, _ := l.enqueueWriteWait(req, d, nil)
+	ok, _ := l.enqueueWriteWait(req, d, nil, nil)
 	return ok
 }
 
@@ -1134,8 +1167,10 @@ func (l *Layer) enqueueWriteBounded(req writeRequest, d time.Duration) bool {
 // whether req was queued and, if not, whether the wait timed out (as opposed
 // to the writer exiting or shutdown closing). A request not queued is failed
 // with ErrWriterClosed. beforeWait, if non-nil, runs when the queue is
-// found full, before the wait starts (test seam).
-func (l *Layer) enqueueWriteWait(req writeRequest, d time.Duration, beforeWait func()) (ok, timedOut bool) {
+// found full, before the wait starts (test seam). If progress is non-nil,
+// d bounds the time without progress instead of the whole wait: when the
+// timer fires and progress has moved since it was armed, it is re-armed.
+func (l *Layer) enqueueWriteWait(req writeRequest, d time.Duration, beforeWait func(), progress *atomic.Uint64) (ok, timedOut bool) {
 	select {
 	case <-l.writerDone:
 		failWriteRequest(req, ErrWriterClosed)
@@ -1150,15 +1185,30 @@ func (l *Layer) enqueueWriteWait(req writeRequest, d time.Duration, beforeWait f
 	if beforeWait != nil {
 		beforeWait()
 	}
+	var mark uint64
+	if progress != nil {
+		mark = progress.Load()
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
-	select {
-	case l.writerQueue <- req:
-		return true, false
-	case <-l.writerDone:
-	case <-l.shutdown:
-	case <-timer.C:
-		timedOut = true
+wait:
+	for {
+		select {
+		case l.writerQueue <- req:
+			return true, false
+		case <-l.writerDone:
+		case <-l.shutdown:
+		case <-timer.C:
+			if progress != nil {
+				if p := progress.Load(); p != mark {
+					mark = p
+					timer.Reset(d)
+					continue wait
+				}
+			}
+			timedOut = true
+		}
+		break
 	}
 	failWriteRequest(req, ErrWriterClosed)
 	return false, timedOut
