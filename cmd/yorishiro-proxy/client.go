@@ -666,6 +666,9 @@ func printClientUsage(w io.Writer) {
 	fmt.Fprintf(w, "                            (env: YP_CLIENT_CA, https:// only). It replaces the system CA\n")
 	fmt.Fprintf(w, "                            pool; without it the system CA pool is used. A certificate that\n")
 	fmt.Fprintf(w, "                            does not verify is refused; there is no option to skip verification.\n")
+	fmt.Fprintf(w, "                            YP_CLIENT_CA is rejected with a plain host:port / http:// target\n")
+	fmt.Fprintf(w, "                            (including server.json auto-detect), so set it together with an\n")
+	fmt.Fprintf(w, "                            https:// YP_CLIENT_ADDR rather than globally in your shell.\n")
 	fmt.Fprintf(w, "                            HTTPS_PROXY / NO_PROXY apply as for any Go HTTP client.\n")
 	fmt.Fprintf(w, "  --token <token>           Bearer token for authentication\n")
 	fmt.Fprintf(w, "                            (env: YP_CLIENT_TOKEN, default: auto-detect from server.json)\n")
@@ -944,7 +947,7 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 	var flagQuiet bool
 	var flagRaw bool
 	fs.StringVar(&flagAddr, "server-addr", "", "server address: host:port, http://host:port or https://host:port")
-	fs.StringVar(&flagCA, "server-ca", "", "PEM file of the CA trusted for an https:// server; replaces the system CA pool (env: YP_CLIENT_CA)")
+	fs.StringVar(&flagCA, "server-ca", "", "PEM file of the CA trusted for an https:// server; replaces the system CA pool (env: YP_CLIENT_CA; rejected for plain targets, so do not export it globally)")
 	fs.StringVar(&flagToken, "token", "", "bearer token (prefer YP_CLIENT_TOKEN env var to avoid token appearing in process list)")
 	fs.StringVar(&flagFormat, "format", "", "output format: json, table, raw, or text (env: YP_CLIENT_FORMAT; docs defaults to text)")
 	fs.BoolVar(&flagQuiet, "quiet", false, "suppress output on success")
@@ -993,8 +996,14 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 	}
 
 	// Build HTTP client with Bearer auth transport and timeout (S-1).
+	// Redirects are not followed: the token is attached below net/http's
+	// redirect header stripping, so following a 3xx would send it to
+	// whatever host the redirect names. MCP Streamable HTTP needs none.
 	httpClient := &http.Client{
 		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &bearerRoundTripper{
 			token: token,
 			base:  base,

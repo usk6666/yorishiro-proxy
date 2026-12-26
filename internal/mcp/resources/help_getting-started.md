@@ -44,7 +44,7 @@ yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
 - `/mcp` requires the same Bearer token as the plain listener (`Authorization: Bearer <token>`), and `-mcp-tools` applies the same way.
 - The Web UI is served at `https://<addr>/` with the same security headers. No HSTS header is sent, so a plain listener on the same host name stays reachable.
 - The plain listener keeps running on loopback. Add `-no-http-mcp` to run HTTPS only; then set the token explicitly with `-mcp-http-token` / `YP_MCP_HTTP_TOKEN`, because only the plain listener writes `server.json`, so a generated token could not be read.
-- The CLI client connects with `-server-addr https://<host>:<port>` (`YP_CLIENT_ADDR`) and the token in `YP_CLIENT_TOKEN`. `-server-ca <file>` (`YP_CLIENT_CA`) names the PEM CA that signed the certificate and replaces the system CA pool; without it the system pool is used. A certificate that does not verify is refused, and there is no skip-verify option.
+- The CLI client connects with `-server-addr https://<host>:<port>` (`YP_CLIENT_ADDR`) and the token in `YP_CLIENT_TOKEN`. `-server-ca <file>` (`YP_CLIENT_CA`) names the PEM CA that signed the certificate and replaces the system CA pool; without it the system pool is used. `YP_CLIENT_CA` is rejected for a plain `host:port` / `http://` target (server.json auto-detect included), so set it alongside an `https://` `YP_CLIENT_ADDR` rather than exporting it globally. A certificate that does not verify is refused, and there is no skip-verify option.
 
 ### Limiting the exposed tools
 
