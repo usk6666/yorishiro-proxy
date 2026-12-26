@@ -77,6 +77,17 @@ const (
 	// "max_body_size=N". The proxy refused the request (413) and did not
 	// forward it.
 	AnomalyBodyTooLarge AnomalyType = "BodyTooLarge"
+	// AnomalyProxyContinue indicates that the proxy itself answered the
+	// request's "Expect: 100-continue" with "HTTP/1.1 100 Continue"
+	// (USK-1420). It is set on an HTTP/1.x request whose body the proxy
+	// had to read whole before forwarding anything (the buffered body
+	// path), so the client would otherwise have waited for a 100 the
+	// upstream could never send. Detail is the status line the proxy
+	// wrote. The interim response is not part of Envelope.Raw (the
+	// client's bytes) and is not recorded as a Receive flow; the Expect
+	// header is still forwarded to the upstream, whose own 100 (if any) is
+	// relayed to the client unchanged.
+	AnomalyProxyContinue AnomalyType = "ProxyContinue"
 
 	// HTTP/2 specific anomalies.
 	H2DuplicatePseudoHeader    AnomalyType = "H2DuplicatePseudoHeader"
