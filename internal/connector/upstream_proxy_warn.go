@@ -15,15 +15,18 @@ import (
 // rejection Warn (rejectWarnWindow).
 const upstreamProxyWarnWindow = 10 * time.Second
 
-// upstreamProxyWarnMaxKeys caps the limiter's per-key state. Past the cap,
-// expired keys are swept inline; if none expired, new keys share one
-// overflow bucket, so the map never exceeds upstreamProxyWarnMaxKeys+1.
+// upstreamProxyWarnMaxKeys caps the limiter's per-target state. Past the
+// cap, expired keys are swept inline; if none expired, the failure folds
+// into its listener's overflow bucket, so the map never exceeds
+// upstreamProxyWarnMaxKeys.
 const upstreamProxyWarnMaxKeys = 1024
 
-// upstreamProxyWarnOverflowKey is the shared bucket for keys arriving while
-// the limiter is full. It cannot collide with a real key, which always
-// contains a "\x00" between listener and a non-empty target.
-const upstreamProxyWarnOverflowKey = "\x00overflow"
+// upstreamProxyWarnMaxTargetsPerListener caps the per-target Warns one
+// listener logs per window (review S-1). The target comes from the client,
+// so without it a client rotating distinct targets would get one Warn per
+// target. Past the cap, failures to any target fold into the listener's
+// overflow bucket: one Warn per window labelled overflow=true.
+const upstreamProxyWarnMaxTargetsPerListener = 16
 
 // upstreamProxyWarnMessage is the Warn every entry point logs for an
 // upstream-proxy hop failure.
@@ -34,50 +37,11 @@ type upstreamProxyWarnEntry struct {
 	suppressed int64
 }
 
-// upstreamProxyWarnLimiter rate-limits the upstream-proxy hop failure Warn
-// per (listener, target). It holds no goroutine and is safe for concurrent
-// use.
-type upstreamProxyWarnLimiter struct {
-	window  time.Duration
-	maxKeys int
-	// now is time.Now; package tests replace it before use.
-	now func() time.Time
-
-	mu      sync.Mutex
-	entries map[string]*upstreamProxyWarnEntry
-}
-
-func newUpstreamProxyWarnLimiter() *upstreamProxyWarnLimiter {
-	return &upstreamProxyWarnLimiter{
-		window:  upstreamProxyWarnWindow,
-		maxKeys: upstreamProxyWarnMaxKeys,
-		now:     time.Now,
-		entries: make(map[string]*upstreamProxyWarnEntry),
-	}
-}
-
-// observe records one failure for key and reports whether it should be
-// logged at Warn, with the number of failures suppressed since the key's
-// previous Warn.
-func (l *upstreamProxyWarnLimiter) observe(key string) (warn bool, suppressed int64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	e, ok := l.entries[key]
-	if !ok {
-		if len(l.entries) >= l.maxKeys {
-			l.sweepLocked(now)
-		}
-		if len(l.entries) >= l.maxKeys {
-			key = upstreamProxyWarnOverflowKey
-			e, ok = l.entries[key]
-		}
-		if !ok {
-			e = &upstreamProxyWarnEntry{}
-			l.entries[key] = e
-		}
-	}
-	if e.lastWarn.IsZero() || now.Sub(e.lastWarn) >= l.window {
+// take reports whether e may warn at now and, if so, starts its window and
+// returns the failures suppressed since its previous Warn; otherwise it
+// counts this failure as suppressed.
+func (e *upstreamProxyWarnEntry) take(now time.Time, window time.Duration) (warn bool, suppressed int64) {
+	if e.lastWarn.IsZero() || now.Sub(e.lastWarn) >= window {
 		suppressed = e.suppressed
 		e.lastWarn = now
 		e.suppressed = 0
@@ -85,6 +49,101 @@ func (l *upstreamProxyWarnLimiter) observe(key string) (warn bool, suppressed in
 	}
 	e.suppressed++
 	return false, 0
+}
+
+// upstreamProxyWarnBudget is one listener's per-target Warn budget for the
+// current window, plus its overflow bucket.
+type upstreamProxyWarnBudget struct {
+	windowStart time.Time
+	warns       int
+	overflow    upstreamProxyWarnEntry
+}
+
+// upstreamProxyWarnLimiter rate-limits the upstream-proxy hop failure Warn
+// per (listener, target), with at most maxTargets per-target Warns per
+// listener per window. It holds no goroutine and is safe for concurrent
+// use.
+type upstreamProxyWarnLimiter struct {
+	window     time.Duration
+	maxKeys    int
+	maxTargets int
+	// now is time.Now; package tests replace it before use.
+	now func() time.Time
+
+	mu      sync.Mutex
+	entries map[string]*upstreamProxyWarnEntry
+	// budgets is keyed by listener name. Names come from the operator's
+	// config, so it is bounded by the number of listeners; past maxKeys
+	// names (unreachable from config) every new one shares fallback.
+	budgets  map[string]*upstreamProxyWarnBudget
+	fallback upstreamProxyWarnBudget
+}
+
+func newUpstreamProxyWarnLimiter() *upstreamProxyWarnLimiter {
+	return &upstreamProxyWarnLimiter{
+		window:     upstreamProxyWarnWindow,
+		maxKeys:    upstreamProxyWarnMaxKeys,
+		maxTargets: upstreamProxyWarnMaxTargetsPerListener,
+		now:        time.Now,
+		entries:    make(map[string]*upstreamProxyWarnEntry),
+		budgets:    make(map[string]*upstreamProxyWarnBudget),
+	}
+}
+
+// observe records one failure to target on listener and reports whether
+// it should be logged at Warn, with the number of failures suppressed
+// since that bucket's previous Warn. overflow is true when the Warn comes
+// from the listener's overflow bucket: its target is only the one that
+// arrived, and suppressed counts failures to any target.
+func (l *upstreamProxyWarnLimiter) observe(listener, target string) (warn bool, suppressed int64, overflow bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	key := listener + "\x00" + target
+	e, ok := l.entries[key]
+	if ok && now.Sub(e.lastWarn) < l.window {
+		e.suppressed++
+		return false, 0, false
+	}
+	b := l.budgetLocked(listener, now)
+	if b.warns < l.maxTargets {
+		if !ok {
+			if len(l.entries) >= l.maxKeys {
+				l.sweepLocked(now)
+			}
+			if len(l.entries) < l.maxKeys {
+				e = &upstreamProxyWarnEntry{}
+				l.entries[key] = e
+				ok = true
+			}
+		}
+		if ok {
+			b.warns++
+			warn, suppressed = e.take(now, l.window)
+			return warn, suppressed, false
+		}
+	}
+	warn, suppressed = b.overflow.take(now, l.window)
+	return warn, suppressed, warn
+}
+
+// budgetLocked returns listener's budget, restarting its window when the
+// previous one has passed. l.mu is held.
+func (l *upstreamProxyWarnLimiter) budgetLocked(listener string, now time.Time) *upstreamProxyWarnBudget {
+	b, ok := l.budgets[listener]
+	if !ok {
+		if len(l.budgets) >= l.maxKeys {
+			b = &l.fallback
+		} else {
+			b = &upstreamProxyWarnBudget{}
+			l.budgets[listener] = b
+		}
+	}
+	if b.windowStart.IsZero() || now.Sub(b.windowStart) >= l.window {
+		b.windowStart = now
+		b.warns = 0
+	}
+	return b
 }
 
 // sweepLocked drops every key whose window has passed. Its next failure
@@ -113,9 +172,11 @@ func (c *BuildConfig) upstreamProxyWarnLimiter() *upstreamProxyWarnLimiter {
 
 // LogUpstreamProxyFailure logs err at Warn when it carries an
 // *UpstreamProxyError, at most once per window per (listener, target)
-// through buildCfg's limiter (USK-1483). It reports whether err carried
-// one; for any other error it logs nothing, leaving the caller's own Debug
-// line as the only record. via names the entry point and is omitted when
+// through buildCfg's limiter (USK-1483), and at most
+// upstreamProxyWarnMaxTargetsPerListener targets per listener per window;
+// failures past that cap share one Warn labelled overflow=true. It
+// reports whether err carried one; for any other error it logs nothing,
+// leaving the caller's own Debug line as the only record. via names the entry point and is omitted when
 // empty (the logger already carries it).
 //
 // A dial canceled by its context (client gone, listener stopping) is not
@@ -129,14 +190,14 @@ func LogUpstreamProxyFailure(ctx context.Context, logger *slog.Logger, buildCfg 
 		return true
 	}
 	listener := ListenerNameFromContext(ctx)
-	warn, suppressed := true, int64(0)
+	warn, suppressed, overflow := true, int64(0), false
 	if l := buildCfg.upstreamProxyWarnLimiter(); l != nil {
-		warn, suppressed = l.observe(listener + "\x00" + pe.Target)
+		warn, suppressed, overflow = l.observe(listener, pe.Target)
 	}
 	if !warn {
 		return true
 	}
-	attrs := make([]any, 0, 14)
+	attrs := make([]any, 0, 16)
 	attrs = append(attrs, "listener", listener)
 	if via != "" {
 		attrs = append(attrs, "via", via)
@@ -150,6 +211,9 @@ func LogUpstreamProxyFailure(ctx context.Context, logger *slog.Logger, buildCfg 
 		attrs = append(attrs, "status", pe.StatusCode)
 	}
 	attrs = append(attrs, "suppressed", suppressed)
+	if overflow {
+		attrs = append(attrs, "overflow", true)
+	}
 	logger.Warn(upstreamProxyWarnMessage, attrs...)
 	return true
 }

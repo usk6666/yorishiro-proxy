@@ -316,14 +316,15 @@ func TestUpstreamProxyWarnLimiter_Window(t *testing.T) {
 		warn       bool
 		suppressed int64
 	}
-	step := func(key string, want obs) {
+	type key struct{ listener, target string }
+	step := func(k key, want obs) {
 		t.Helper()
-		w, s := l.observe(key)
-		if w != want.warn || s != want.suppressed {
-			t.Errorf("observe(%q) = (%v, %d), want (%v, %d)", key, w, s, want.warn, want.suppressed)
+		w, s, o := l.observe(k.listener, k.target)
+		if w != want.warn || s != want.suppressed || o {
+			t.Errorf("observe(%q, %q) = (%v, %d, overflow %v), want (%v, %d, false)", k.listener, k.target, w, s, o, want.warn, want.suppressed)
 		}
 	}
-	a, b, c := "L1\x00a:80", "L1\x00b:80", "L2\x00a:80"
+	a, b, c := key{"L1", "a:80"}, key{"L1", "b:80"}, key{"L2", "a:80"}
 	step(a, obs{warn: true})
 	step(a, obs{})
 	clk.Advance(9 * time.Second)
@@ -345,13 +346,13 @@ func TestUpstreamProxyWarnLimiter_Bounded(t *testing.T) {
 	l.now = clk.Now
 	l.maxKeys = 4
 	for i := range 4 {
-		if w, _ := l.observe(fmt.Sprintf("L\x00t%d:80", i)); !w {
+		if w, _, _ := l.observe("L", fmt.Sprintf("t%d:80", i)); !w {
 			t.Errorf("key %d: first failure did not warn", i)
 		}
 	}
 	warns := 0
 	for i := 4; i < 20; i++ {
-		if w, _ := l.observe(fmt.Sprintf("L\x00t%d:80", i)); w {
+		if w, _, _ := l.observe("L", fmt.Sprintf("t%d:80", i)); w {
 			warns++
 		}
 	}
@@ -361,12 +362,12 @@ func TestUpstreamProxyWarnLimiter_Bounded(t *testing.T) {
 	l.mu.Lock()
 	n := len(l.entries)
 	l.mu.Unlock()
-	if n > l.maxKeys+1 {
-		t.Errorf("limiter holds %d keys, want <= %d", n, l.maxKeys+1)
+	if n > l.maxKeys {
+		t.Errorf("limiter holds %d keys, want <= %d", n, l.maxKeys)
 	}
 	clk.Advance(upstreamProxyWarnWindow)
-	if w, s := l.observe("L\x00fresh:80"); !w || s != 0 {
-		t.Errorf("new key after the window = (%v, %d), want its own first Warn (true, 0)", w, s)
+	if w, s, o := l.observe("L", "fresh:80"); !w || s != 0 || o {
+		t.Errorf("new key after the window = (%v, %d, overflow %v), want its own first Warn (true, 0, false)", w, s, o)
 	}
 	l.mu.Lock()
 	_, own := l.entries["L\x00fresh:80"]
@@ -375,8 +376,8 @@ func TestUpstreamProxyWarnLimiter_Bounded(t *testing.T) {
 	if !own {
 		t.Error("expired keys were not swept: the fresh key went to the overflow bucket")
 	}
-	if n > l.maxKeys+1 {
-		t.Errorf("limiter holds %d keys after the sweep, want <= %d", n, l.maxKeys+1)
+	if n > l.maxKeys {
+		t.Errorf("limiter holds %d keys after the sweep, want <= %d", n, l.maxKeys)
 	}
 }
 
@@ -631,7 +632,7 @@ func TestLogUpstreamProxyFailure_OverflowLabelled(t *testing.T) {
 // plus one overflow Warn; another listener keeps its own budget, and the
 // budget refills after the window.
 func TestLogUpstreamProxyFailure_PerListenerTargetCap(t *testing.T) {
-	const wantPerTarget = 16 // upstreamProxyWarnMaxTargetsPerListener
+	const wantPerTarget = upstreamProxyWarnMaxTargetsPerListener
 	buildCfg := &BuildConfig{}
 	clk := newFakeClock()
 	buildCfg.upstreamProxyWarnLimiter().now = clk.Now
