@@ -1,6 +1,7 @@
 package http1
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -35,11 +36,44 @@ func (e *bodyTooLargeError) release() {
 }
 
 // streamError is the error a buffered body over max_body_size has always
-// surfaced as (the response path keeps it; USK-1422 D2 deferred).
-func (e *bodyTooLargeError) streamError() error {
+// surfaced as. On the response path it is the terminal error the upstream
+// Channel's Next returns after the partial response (USK-1486).
+func (e *bodyTooLargeError) streamError() *layer.StreamError {
+	return bodyTooLargeStreamError()
+}
+
+// bodyTooLargeStreamError is the internal error for a body over
+// max_body_size.
+func bodyTooLargeStreamError() *layer.StreamError {
 	return &layer.StreamError{
 		Code:   layer.ErrorInternalError,
 		Reason: "http1: body exceeds max size",
+	}
+}
+
+// withholdOverMaxResponse reports whether the client-facing Send must
+// write nothing for env: a buffered response whose body exceeded
+// max_body_size, of which only the leading bytes were read (USK-1486). The
+// proxy never synthesizes a response the upstream did not complete
+// (USK-1444): the exchange stays unanswered, so the client connection ends
+// (endAfterUnanswered), as it did before the response was recorded. Send
+// returns nil: an error would replace the upstream's terminal error as the
+// session's outcome. The producer (the HTTP/1.x upstream Channel or the
+// HTTP/2 aggregator) makes its next Next return that terminal error.
+func withholdOverMaxResponse(ctx context.Context, env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
+	if env.Direction != envelope.Receive || msg.BodyStream != nil || !hasAnomalyType(msg.Anomalies, envelope.AnomalyBodyTooLarge) {
+		return false
+	}
+	slog.DebugContext(ctx, "http1: response over max_body_size withheld from the client",
+		"stream_id", env.StreamID, "status", msg.Status)
+	return true
+}
+
+// anomaly is the BodyTooLarge anomaly recorded with the leading bytes.
+func (e *bodyTooLargeError) anomaly() envelope.Anomaly {
+	return envelope.Anomaly{
+		Type:   envelope.AnomalyBodyTooLarge,
+		Detail: fmt.Sprintf("max_body_size=%d", e.max),
 	}
 }
 
@@ -51,7 +85,7 @@ func (e *bodyTooLargeError) As(target any) bool {
 	if !ok {
 		return false
 	}
-	*se = e.streamError().(*layer.StreamError)
+	*se = e.streamError()
 	return true
 }
 
@@ -106,10 +140,7 @@ var contentTooLargeResponse = []byte("HTTP/1.1 413 Content Too Large\r\n" +
 func (c *channel) refuseBodyTooLarge(rawReq *parser.RawRequest, env *envelope.Envelope, msg *envelope.HTTPMessage, tl *bodyTooLargeError) error {
 	rawBody, rawBuf, rawCut := extractRawBody(rawReq.Body)
 	anomalies := append([]envelope.Anomaly(nil), msg.Anomalies...)
-	anomalies = append(anomalies, envelope.Anomaly{
-		Type:   envelope.AnomalyBodyTooLarge,
-		Detail: fmt.Sprintf("max_body_size=%d", tl.max),
-	})
+	anomalies = append(anomalies, tl.anomaly())
 	if rawCut {
 		anomalies = append(anomalies, envelope.Anomaly{
 			Type:   envelope.AnomalyRawBodyTruncated,

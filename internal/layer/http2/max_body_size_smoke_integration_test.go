@@ -181,11 +181,12 @@ func TestSmoke_HTTP2_MaxBodySize_BufferedStreamErrorOnExceed(t *testing.T) {
 	if resp != nil {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
+		// The proxy never synthesizes a response the upstream did not
+		// complete (USK-1444): the client gets no HEADERS, only a reset.
+		t.Errorf("client got a %d response, want none (a reset before HEADERS)", resp.StatusCode)
+	} else if err == nil {
+		t.Error("client request returned neither a response nor an error")
 	}
-	// Either a non-nil err or an incomplete-body read is consistent with
-	// RST_STREAM(INTERNAL_ERROR) on the wire; the definitive assertion is
-	// the Stream state below.
-	_ = err
 
 	deadline := time.Now().Add(10 * time.Second)
 	var erroredID string
@@ -214,6 +215,29 @@ func TestSmoke_HTTP2_MaxBodySize_BufferedStreamErrorOnExceed(t *testing.T) {
 			}
 		}
 		t.Fatalf("no stream reached error/internal_error; observed: %v", obs)
+	}
+
+	// USK-1486: the response is recorded with the leading max_body_size
+	// body bytes, marked BodyTooLarge.
+	var recv *flow.Flow
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && recv == nil; {
+		for _, f := range store.allFlows() {
+			if f.StreamID == erroredID && f.Direction == "receive" && (f.WireLevel == "" || f.WireLevel == flow.WireLevelSemantic) {
+				recv = f
+			}
+		}
+		if recv == nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if recv == nil {
+		t.Fatal("no receive flow recorded for the over-max response")
+	}
+	if len(recv.Body) != smokeMaxBodyCap || !bytes.Equal(recv.Body, respBody[:len(recv.Body)]) {
+		t.Errorf("recorded body = %d bytes, want the leading %d upstream body bytes", len(recv.Body), smokeMaxBodyCap)
+	}
+	if got, want := recv.Metadata["http_anomaly_body_too_large"], fmt.Sprintf("max_body_size=%d", smokeMaxBodyCap); got != want {
+		t.Errorf("receive flow http_anomaly_body_too_large = %q, want %q (metadata %v)", got, want, recv.Metadata)
 	}
 
 	time.Sleep(200 * time.Millisecond)

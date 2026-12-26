@@ -1363,9 +1363,11 @@ func (s *Server) formatResendHTTPResult(streamID string, respEnv *envelope.Envel
 }
 
 // resendHTTPResponseTruncatedWarnings returns a warning when the response
-// body ended before its declared end (AnomalyTruncatedBody: an upstream
-// reset or close mid-body, USK-1424), so the agent sees the body is partial
-// without querying the recorded flow.
+// body is partial, so the agent sees it without querying the recorded flow:
+// the body ended before its declared end (AnomalyTruncatedBody: an
+// upstream reset or close mid-body, USK-1424), or it exceeded
+// max_body_size and only its leading bytes were read (AnomalyBodyTooLarge,
+// USK-1486).
 func resendHTTPResponseTruncatedWarnings(respEnv *envelope.Envelope) []string {
 	if respEnv == nil {
 		return nil
@@ -1375,12 +1377,16 @@ func resendHTTPResponseTruncatedWarnings(respEnv *envelope.Envelope) []string {
 		return nil
 	}
 	for _, a := range msg.Anomalies {
-		if a.Type == envelope.AnomalyTruncatedBody {
+		switch a.Type {
+		case envelope.AnomalyTruncatedBody:
 			w := fmt.Sprintf("response body was truncated: the upstream ended it after %d bytes", len(msg.Body))
 			if a.Detail != "" {
 				w += " (" + a.Detail + ")"
 			}
 			return []string{w}
+		case envelope.AnomalyBodyTooLarge:
+			n := strings.TrimPrefix(a.Detail, "max_body_size=")
+			return []string{fmt.Sprintf("response body exceeded max_body_size (%s bytes); body is the leading %s bytes", n, n)}
 		}
 	}
 	return nil

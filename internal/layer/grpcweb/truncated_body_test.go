@@ -1,9 +1,13 @@
 package grpcweb
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/layer"
 )
 
 // TestRoundTrip_TruncatedBodyAnomalyReachesOppositeSide — USK-1229 review
@@ -40,5 +44,36 @@ func TestRoundTrip_TruncatedBodyAnomalyReachesOppositeSide(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("re-assembled response anomalies = %+v, want %s", hm.Anomalies, envelope.AnomalyTruncatedBody)
+	}
+}
+
+// TestNext_OverMaxBodySizeResponseNotSplit — USK-1486: an inner buffered
+// response carrying AnomalyBodyTooLarge (the HTTP/1.x Layer or the h2
+// aggregator emitted the leading max_body_size bytes, then ends with an
+// internal StreamError) is not split into gRPC-Web events: Next releases it
+// and returns the inner terminal error, so the client wire stays as before
+// (no response, the session resets / closes) and the Stream ends in error.
+// Recording the partial as gRPC-Web flows is a documented gap.
+func TestNext_OverMaxBodySizeResponseNotSplit(t *testing.T) {
+	const ct = "application/grpc-web+proto"
+	resp := mustHTTPResponseEnv("s-overmax",
+		[]envelope.KeyValue{{Name: "Content-Type", Value: ct}},
+		EncodeFrame(false, false, []byte("hello!!")), 200)
+	resp.Message.(*envelope.HTTPMessage).Anomalies = []envelope.Anomaly{
+		{Type: envelope.AnomalyBodyTooLarge, Detail: "max_body_size=12"},
+	}
+	terminal := &layer.StreamError{Code: layer.ErrorInternalError, Reason: "http1: body exceeds max size"}
+	inner := newMockChannel("s-overmax", resp)
+	inner.queErr = []error{terminal}
+
+	up := Wrap(inner, RoleClient)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	env, err := up.Next(ctx)
+	if env != nil {
+		t.Fatalf("Next emitted %T; want no gRPC-Web event for an over-max response", env.Message)
+	}
+	if !errors.Is(err, terminal) {
+		t.Errorf("Next error = %v, want the inner terminal StreamError", err)
 	}
 }

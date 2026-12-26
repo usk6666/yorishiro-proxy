@@ -67,7 +67,7 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 	if !ok {
 		return fmt.Errorf("httpaggregator: Send requires *HTTPMessage, got %T", env.Message)
 	}
-	if withholdTruncated(ctx, env, msg) {
+	if withholdIncomplete(ctx, env, msg) {
 		return nil
 	}
 	if msg.BodyStream != nil {
@@ -155,27 +155,31 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 	return a.sendBodyAndTrailers(ctx, env, msg, hasBody, hasTrailers)
 }
 
-// withholdTruncated reports whether Send must write nothing for env: a
-// buffered response the upstream cut before END_STREAM (USK-1424). The
-// proxy never synthesizes a response the upstream did not complete, and on
-// HTTP/2 a body cannot be ended short without looking complete. The
-// upstream's next Next returns the terminal error, and the session's
-// teardown resets this stream with the upstream's code (CANCEL for a
-// close). Send returns nil, not an error: an error would replace that
-// upstream error as the session's outcome.
+// withholdIncomplete reports whether Send must write nothing for env: a
+// buffered response the upstream did not complete — cut before END_STREAM
+// (AnomalyTruncatedBody, USK-1424) or over max_body_size, of which only the
+// leading bytes were read (AnomalyBodyTooLarge, USK-1486). The proxy never
+// synthesizes a response the upstream did not complete, and on HTTP/2 a
+// body cannot be ended short without looking complete. The upstream's next
+// Next returns the terminal error, and the session's teardown resets this
+// stream (the upstream's code for a reset, CANCEL otherwise). Send returns
+// nil, not an error: an error would replace that upstream error as the
+// session's outcome.
 //
-// Invariant: whoever produces a buffered Receive message carrying
-// AnomalyTruncatedBody must make its next Next return a terminal error, so
-// the session resets this client stream. Today emitTruncated (phaseTerminated
-// with termErr) and gRPC-Web's carryTruncatedBody (the inner aggregator's
-// terminal error follows) both do. A path that forwarded such a message
-// without that error would leave the client stream with neither a response
-// nor RST_STREAM until a timeout.
-func withholdTruncated(ctx context.Context, env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
-	if env.Direction != envelope.Receive || msg.BodyStream != nil || !hasTruncatedBody(msg.Anomalies) {
+// Invariant: whoever produces a buffered Receive message carrying either
+// anomaly must make its next Next return a terminal error, so the session
+// resets this client stream. Today emitTruncated and tripMaxBodyLocked
+// (phaseTerminated with termErr), the HTTP/1.x upstream Channel
+// (receiveEnding: postFinalErr), and gRPC-Web's carryTruncatedBody (the
+// inner aggregator's terminal error follows; gRPC-Web drops an over-max
+// response itself) all do. A path that forwarded such a message without
+// that error would leave the client stream with neither a response nor
+// RST_STREAM until a timeout.
+func withholdIncomplete(ctx context.Context, env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
+	if env.Direction != envelope.Receive || msg.BodyStream != nil || !hasIncompleteBody(msg.Anomalies) {
 		return false
 	}
-	slog.DebugContext(ctx, "httpaggregator: truncated buffered response withheld from the client",
+	slog.DebugContext(ctx, "httpaggregator: incomplete buffered response withheld from the client",
 		"stream_id", env.StreamID, "status", msg.Status)
 	return true
 }
@@ -511,10 +515,11 @@ func hasSSEContentType(headers []envelope.KeyValue) bool {
 	return false
 }
 
-// hasTruncatedBody reports whether anomalies mark the body truncated.
-func hasTruncatedBody(anomalies []envelope.Anomaly) bool {
+// hasIncompleteBody reports whether anomalies mark the body truncated or
+// cut at max_body_size.
+func hasIncompleteBody(anomalies []envelope.Anomaly) bool {
 	for _, a := range anomalies {
-		if a.Type == envelope.AnomalyTruncatedBody {
+		if a.Type == envelope.AnomalyTruncatedBody || a.Type == envelope.AnomalyBodyTooLarge {
 			return true
 		}
 	}
