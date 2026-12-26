@@ -107,6 +107,11 @@ type aggregatorChannel struct {
 	// payload is appended to the body buffer. See
 	// WithH2FrameRecordCallback for the contract.
 	h2FrameCB func(*envelope.Envelope)
+	// refusedCB / refusal: the refused-request record callback
+	// (WithRefusedRequestRecordCallback) and a refusal absorbData detected
+	// for collect to answer (USK-1485).
+	refusedCB func(req, resp *envelope.Envelope)
+	refusal   *pendingRefusal
 
 	// USK-1401 body streaming. stream is the body of the head emitted in
 	// phaseStreamingBody (nil once Next settled it). probing / probeLimit /
@@ -381,6 +386,12 @@ func (a *aggregatorChannel) collect(ctx context.Context) (*envelope.Envelope, er
 		}
 		out, done, aggErr := a.absorb(ctx, ev)
 		if aggErr != nil {
+			a.mu.Lock()
+			r := a.takeRefusalLocked()
+			a.mu.Unlock()
+			if r != nil {
+				return nil, a.refuse(ctx, r)
+			}
 			return nil, aggErr
 		}
 		if done {
@@ -907,25 +918,35 @@ func (a *aggregatorChannel) absorbData(ctx context.Context, env *envelope.Envelo
 }
 
 // tripMaxBodyLocked handles a DATA payload that takes the buffered body
-// over maxBody: the underlying stream is reset with INTERNAL_ERROR and the
-// aggregator terminates with an internal *layer.StreamError.
+// over maxBody. The message is finalized (emitOverMaxLocked) with the
+// leading maxBody body bytes — the tripping payload split — the whole
+// payload in the raw capture (wire-observed bytes are never trimmed) and
+// AnomalyBodyTooLarge, and the aggregator terminates.
 //
-// On the response side (RoleClient) the message is first emitted (USK-1486)
-// with the leading maxBody body bytes — the tripping payload split — the
-// whole payload in the raw capture (wire-observed bytes are never trimmed)
-// and AnomalyBodyTooLarge, so RecordStep records the Receive Flow; the next
-// Next returns the terminal error. The client-facing aggregator withholds
-// the message (see withholdIncomplete in Send). The request side
-// (RoleServer) surfaces the error with no envelope. Must hold a.mu.
+// On the response side (RoleClient, USK-1486) the underlying stream is
+// reset with INTERNAL_ERROR and the message is emitted, so RecordStep
+// records the Receive Flow; the next Next returns an internal
+// *layer.StreamError. The client-facing aggregator withholds it (see
+// withholdIncomplete in Send).
+//
+// On the request side (RoleServer, USK-1485) the request is never emitted:
+// it is left pending for collect, which answers 413 and hands it to the
+// refused-request callback after the mutex is released (refuse); Next
+// returns *RequestBodyTooLargeError. Must hold a.mu.
 func (a *aggregatorChannel) tripMaxBodyLocked(payload []byte, maxBody int64) (*envelope.Envelope, bool, error) {
+	if a.role == RoleServer {
+		head := a.inflight
+		req := a.emitOverMaxLocked(payload, maxBody)
+		tl := &RequestBodyTooLargeError{Max: maxBody}
+		a.terminateLocked(tl)
+		a.refusal = &pendingRefusal{req: req, head: head, err: tl}
+		return nil, false, tl
+	}
 	se := &layer.StreamError{
 		Code:   layer.ErrorInternalError,
 		Reason: "http2: body exceeds max size",
 	}
-	var out *envelope.Envelope
-	if a.role == RoleClient {
-		out = a.emitOverMaxLocked(payload, maxBody)
-	}
+	out := a.emitOverMaxLocked(payload, maxBody)
 	a.terminateLocked(se)
 	if rstCh, ok := a.inner.(interface {
 		MarkTerminatedWithRST(code uint32, err error)
@@ -938,14 +959,14 @@ func (a *aggregatorChannel) tripMaxBodyLocked(payload []byte, maxBody int64) (*e
 	return out, true, nil
 }
 
-// emitOverMaxLocked finalizes the in-flight response with the leading
+// emitOverMaxLocked finalizes the in-flight message with the leading
 // maxBody body bytes and the whole tripping payload in its raw capture
 // (tripMaxBodyLocked). Returns nil — the caller then surfaces the error
 // alone — if the body buffer write fails. Must hold a.mu.
 func (a *aggregatorChannel) emitOverMaxLocked(payload []byte, maxBody int64) *envelope.Envelope {
 	if keep := maxBody - a.bodyLen; keep > 0 {
 		if err := a.appendBodyLocked(payload[:keep]); err != nil {
-			slog.Debug("httpaggregator: keeping the leading body bytes of an over-max response failed",
+			slog.Debug("httpaggregator: keeping the leading body bytes of an over-max message failed",
 				"stream_id", a.inflight.StreamID, "err", err)
 			return nil
 		}

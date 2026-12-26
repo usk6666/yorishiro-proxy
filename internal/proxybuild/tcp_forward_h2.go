@@ -429,6 +429,8 @@ func dispatchForwardH2Stream(
 
 	aggH2FrameOpt := session.AggregatorH2FrameRecordOption(ctx, p, ch.StreamID(), streamFlowCtx)
 	streamAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt}
+	clientAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt,
+		session.AggregatorRefusedRequestRecordOption(ctx, p, ch.StreamID())}
 
 	grpcWebBase64Opt := session.GRPCWebBase64RecordOption(ctx, p, ch.StreamID(), streamFlowCtx)
 	streamGRPCWebOpts := make([]grpcweb.Option, 0, len(grpcwebOpts)+1)
@@ -437,7 +439,7 @@ func dispatchForwardH2Stream(
 
 	aggCh, derr := connector.DispatchH2StreamFull(
 		ctx, dispatchCh, httpaggregator.RoleServer,
-		clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, streamAggOpts,
+		clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, clientAggOpts,
 	)
 	if derr != nil {
 		logger.Debug("tcp forward h2 dispatch failed",
@@ -654,6 +656,7 @@ func tcpForwardH2SessionOpts(parent *Stack, connCtx context.Context, logger *slo
 			_ = store.UpdateStream(ctx, streamID, flow.StreamUpdate{
 				State:         state,
 				FailureReason: session.ClassifyError(err),
+				AppendTags:    refusedRequestTags(err),
 			})
 		}
 		// USK-782 parity: persist Pipeline-Drop audit Streams for the h2
