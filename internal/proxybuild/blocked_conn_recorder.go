@@ -181,11 +181,11 @@ func upstreamDialFailureCallback(r *blockedConnRecorder) connector.OnUpstreamDia
 	}
 }
 
-// dialErrorText is err's message, or a placeholder for a nil error so the
-// error tag is never empty.
+// dialErrorText is err's message capped by flow.TruncateErrorTag, or a
+// placeholder for a nil error so the error tag is never empty.
 func dialErrorText(err error) string {
 	if err == nil {
 		return "upstream dial failed"
 	}
-	return err.Error()
+	return flow.TruncateErrorTag(err.Error())
 }

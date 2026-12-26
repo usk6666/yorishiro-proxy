@@ -240,8 +240,12 @@ func recordTCPForwardScopeRefusal(ctx context.Context, stack *Stack, entry *tcpF
 // upstream dial failed as one State="error",
 // FailureReason=connector.UpstreamDialFailureReason Stream (USK-1482). fc
 // is the forward config the connection was dispatched under (the h2 path's
-// TLS-negotiated override included). The caller has already closed the
-// client connection. A nil recorder (no flow store) records nothing.
+// TLS-negotiated override included) and sets only the Stream protocol. The
+// scheme and forward_protocol come from the declared entry.fc, because the
+// h2 override clears TLS and rewrites Protocol: a tls: true forward stays
+// "https" and keeps its declared protocol (e.g. "auto"), as on the h1 path
+// and the scope refusal Stream. The caller has already closed the client
+// connection. A nil recorder (no flow store) records nothing.
 func recordTCPForwardDialFailure(ctx context.Context, stack *Stack, entry *tcpForwardEntry, fc *config.ForwardConfig, clientAddr string, err error) {
 	host, _, serr := tcpForwardTargetHostPort(entry.target)
 	if serr != nil {
@@ -249,7 +253,7 @@ func recordTCPForwardDialFailure(ctx context.Context, stack *Stack, entry *tcpFo
 	}
 	stack.blockedRecorder.record(ctx, blockedConn{
 		Protocol:      tcpForwardRefusalProtocol(fc),
-		Scheme:        tcpForwardClientScheme(fc),
+		Scheme:        tcpForwardClientScheme(entry.fc),
 		ClientAddr:    clientAddr,
 		ScopeHost:     host,
 		FailureReason: connector.UpstreamDialFailureReason,
@@ -257,7 +261,7 @@ func recordTCPForwardDialFailure(ctx context.Context, stack *Stack, entry *tcpFo
 			"via":              tcpForwardScopeVia,
 			"target":           entry.target,
 			"forward_port":     entry.port,
-			"forward_protocol": tcpForwardDeclaredProtocol(fc),
+			"forward_protocol": tcpForwardDeclaredProtocol(entry.fc),
 			"error":            dialErrorText(err),
 		},
 	})

@@ -6,6 +6,7 @@ package connector
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -31,7 +32,14 @@ func ParseUpstreamProxy(rawURL string) (*url.URL, error) {
 
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse upstream proxy URL: %w", err)
+		// *url.Error quotes the raw URL, userinfo included; keep only its
+		// cause and name the URL in redacted form so a proxy credential
+		// never reaches logs or Stream tags (CWE-532).
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
+		return nil, fmt.Errorf("parse upstream proxy URL %s: %w", RedactProxyURL(rawURL), err)
 	}
 
 	if !supportedUpstreamSchemes[u.Scheme] {
