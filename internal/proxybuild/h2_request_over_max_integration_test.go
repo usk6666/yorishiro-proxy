@@ -78,8 +78,10 @@ func assertClient413ThenNoErrorRST(t *testing.T, cli *h2Peer) {
 }
 
 // assertRefusedRecording checks the Stream outcome and tags, the Send Flow
-// and the synthetic 413 Receive Flow.
-func assertRefusedRecording(t *testing.T, store *flowStoreForH2Pool, scheme string, wantRaw []byte) {
+// and the synthetic 413 Receive Flow. wantErrorTag: the listener records
+// the session error under tags["error"] (the CONNECT path does; the
+// tcp_forwards h2 OnComplete records no error tag for any failure).
+func assertRefusedRecording(t *testing.T, store *flowStoreForH2Pool, scheme string, wantRaw []byte, wantErrorTag bool) {
 	t.Helper()
 	waitStreamOutcomes(t, store, map[string]int{"error/request_body_too_large": 1}, 10*time.Second)
 	st := store.Streams()[0]
@@ -92,7 +94,7 @@ func assertRefusedRecording(t *testing.T, store *flowStoreForH2Pool, scheme stri
 				ok = false
 			}
 		}
-		if ok && strings.Contains(upd.AppendTags["error"], "request body exceeds max_body_size") {
+		if ok && (!wantErrorTag || strings.Contains(upd.AppendTags["error"], "request body exceeds max_body_size")) {
 			tagged = true
 		}
 	}
@@ -161,7 +163,7 @@ func TestH2BufferedRequest_OverMaxBodySize_Refused413(t *testing.T) {
 	mustWrite(t, cli.writeData(1, false, second))
 
 	assertClient413ThenNoErrorRST(t, cli)
-	assertRefusedRecording(t, store, "https", append(append([]byte(nil), first...), second...))
+	assertRefusedRecording(t, store, "https", append(append([]byte(nil), first...), second...), true)
 	if n := countH2FrameRows(store, "send"); n != 2 {
 		t.Errorf("send h2-frame rows = %d, want 2 (one per DATA frame, unchanged)", n)
 	}
@@ -195,7 +197,7 @@ func TestH2BufferedRequest_OverMaxBodySize_TCPForward(t *testing.T) {
 	mustWrite(t, cli.writeData(1, false, second))
 
 	assertClient413ThenNoErrorRST(t, cli)
-	assertRefusedRecording(t, store, "http", append(append([]byte(nil), first...), second...))
+	assertRefusedRecording(t, store, "http", append(append([]byte(nil), first...), second...), false)
 	assertOriginNeverHit(t, &hits)
 }
 

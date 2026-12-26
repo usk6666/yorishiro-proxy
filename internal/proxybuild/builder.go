@@ -1415,6 +1415,11 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 					// envelopes instead via streamGRPCOpts above.
 					aggH2FrameOpt := session.AggregatorH2FrameRecordOption(ctx, p, ch.StreamID(), streamFlowCtx)
 					streamAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt}
+					// USK-1485: the client-side wrap also records a
+					// buffered request it refused over max_body_size (the
+					// request never reaches the Pipeline).
+					clientAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt,
+						session.AggregatorRefusedRequestRecordOption(ctx, p, ch.StreamID())}
 
 					// USK-898: per-stream gRPC-Web base64 body wire-
 					// record Option. Same wiring shape as the gRPC LPM
@@ -1435,7 +1440,7 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 
 					aggCh, derr := connector.DispatchH2StreamFull(
 						ctx, ch, httpaggregator.RoleServer,
-						clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, streamAggOpts,
+						clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, clientAggOpts,
 					)
 					if derr != nil {
 						logger.Debug("proxybuild: h2 dispatch failed",
@@ -2538,6 +2543,9 @@ func buildOnCompleteFunc(store flow.Writer, blocked *blockedStreamSet) func(cont
 			update.AppendTags = map[string]string{
 				"error": flow.TruncateErrorTag(err.Error()),
 			}
+			for k, v := range refusedRequestTags(err) {
+				update.AppendTags[k] = v
+			}
 		}
 		// USK-903: stamp the client-cancel attribution tag. Mutually
 		// exclusive with tags["error"] above (clientClosed forces
@@ -2548,6 +2556,23 @@ func buildOnCompleteFunc(store flow.Writer, blocked *blockedStreamSet) func(cont
 			}
 		}
 		_ = store.UpdateStream(ctx, streamID, update)
+	}
+}
+
+// refusedRequestTags returns the Stream tags of a buffered HTTP/2 request
+// the client-side aggregator refused over max_body_size (USK-1485), with
+// the keys and values HTTP/1.x records for the same refusal
+// (requestHeadTags): closed_by=proxy, phase=body, and wrote_response —
+// whether the 413 was written whole. nil for any other error.
+func refusedRequestTags(err error) map[string]string {
+	var tl *httpaggregator.RequestBodyTooLargeError
+	if !errors.As(err, &tl) {
+		return nil
+	}
+	return map[string]string{
+		"closed_by":      "proxy",
+		"phase":          http1.RequestHeadPhaseBody,
+		"wrote_response": strconv.FormatBool(tl.ResponseWritten),
 	}
 }
 

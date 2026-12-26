@@ -678,12 +678,22 @@ func closeClient(client layer.Channel, cc clientCloseCode) {
 // Values mirror layer.ErrorCode.String(): "canceled", "aborted",
 // "internal_error", "refused", "protocol_error".
 //
+// An error that names its own failure reason (a FailureReason() string
+// method, e.g. httpaggregator.RequestBodyTooLargeError, USK-1485) is
+// classified by it first, even when it also matches *layer.StreamError.
+//
 // Non-StreamError failures (context cancellation, dial errors, pipeline
 // errors) intentionally return the empty string. FailureReason reflects a
 // wire-observed protocol signal, not local control-flow.
 func ClassifyError(err error) string {
 	if err == nil {
 		return ""
+	}
+	var fr interface{ FailureReason() string }
+	if errors.As(err, &fr) && fr != nil {
+		if r := fr.FailureReason(); r != "" {
+			return r
+		}
 	}
 	var se *layer.StreamError
 	if errors.As(err, &se) && se != nil {
