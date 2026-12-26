@@ -438,8 +438,11 @@ func TestStreamWindow_StreamCreditFollowsReads(t *testing.T) {
 		return nil
 	})
 	got := windowUpdates(p.barrier(t, 1))
-	if got.connCount != 4 || got.connSum != 40000 {
-		t.Errorf("connection WINDOW_UPDATE on arrival = %d frames / %d bytes, want 4 / 40000", got.connCount, got.connSum)
+	// USK-1418: connection credit is coalesced by the writer, so the four
+	// DATA frames may be returned in fewer WINDOW_UPDATEs; what is pinned is
+	// that every byte comes back on arrival.
+	if got.connCount < 1 || got.connCount > 4 || got.connSum != 40000 {
+		t.Errorf("connection WINDOW_UPDATE on arrival = %d frames / %d bytes, want 1-4 frames / 40000", got.connCount, got.connSum)
 	}
 	if got.streamCount[1] != 0 {
 		t.Fatalf("stream WINDOW_UPDATE before any read: %v, want none", got.streamIncs[1])
