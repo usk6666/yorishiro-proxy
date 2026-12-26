@@ -99,6 +99,16 @@ WebUI available url=http://127.0.0.1:3000/
 
 認証トークンは `~/.yorishiro-proxy/server.json` に書き込まれ、デバッグログレベル（`-log-level debug`）では URL に含まれた形でも出力されます。
 
+平文の HTTP MCP はループバックにしか bind できません。別のホストから MCP に接続するには、HTTPS の口を足します（TLS 1.3、証明書は運用者が用意、Bearer token は引き続き必須、`-mcp-tools` も同じように効きます）:
+
+```bash
+export YP_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
+yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
+  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key
+```
+
+環境変数は `YP_MCP_HTTPS_ADDR`・`YP_MCP_HTTPS_CERT`・`YP_MCP_HTTPS_KEY` です。`-no-http-mcp` を付けると HTTPS の口だけで動きます。このときは `server.json` が書かれないため、`-mcp-http-token` を明示してください。token は `-mcp-http-token` ではなく `YP_MCP_HTTP_TOKEN` で渡してください（コマンドライン引数はプロセス一覧から他のローカルユーザーにも読めます）。値は 32 文字以上のランダムな文字列にしてください（短いと起動時に警告が出ます）。詳しくは `yorishiro-proxy docs getting-started` を参照してください。
+
 ### 4. 最初のキャプチャ
 
 MCP サーバが起動したら、AI エージェントからトラフィックキャプチャを開始できます:

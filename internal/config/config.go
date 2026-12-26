@@ -57,7 +57,7 @@ func (c *Config) Validate() error {
 	if err := c.validateMCPTools(); err != nil {
 		return err
 	}
-	return nil
+	return c.validateMCPHTTPS()
 }
 
 // validateExportDir checks an operator-supplied ExportDir: it must exist
@@ -154,6 +154,25 @@ type Config struct {
 	// to stderr. Can also be set via YP_MCP_HTTP_TOKEN environment variable.
 	// CLI flag: -mcp-http-token
 	MCPHTTPToken string `json:"-"`
+
+	// MCPHTTPSAddr is the listen address of the HTTPS MCP listener. Empty
+	// (the default) leaves it off. Unlike MCPHTTPAddr it may be a
+	// non-loopback address (e.g. "0.0.0.0:8443"), because the connection is
+	// TLS 1.3 and /mcp still requires the Bearer token (MCPHTTPToken).
+	// Startup-only: no MCP tool changes it.
+	// CLI flag: -mcp-https-addr, env: YP_MCP_HTTPS_ADDR.
+	MCPHTTPSAddr string `json:"-"`
+
+	// MCPHTTPSCertPath is the PEM certificate (chain) file the HTTPS MCP
+	// listener serves. Required together with MCPHTTPSKeyPath when
+	// MCPHTTPSAddr is set.
+	// CLI flag: -mcp-https-cert, env: YP_MCP_HTTPS_CERT.
+	MCPHTTPSCertPath string `json:"-"`
+
+	// MCPHTTPSKeyPath is the PEM private key file matching
+	// MCPHTTPSCertPath.
+	// CLI flag: -mcp-https-key, env: YP_MCP_HTTPS_KEY.
+	MCPHTTPSKeyPath string `json:"-"`
 
 	// CAKeyPath is the path to the CA private key file.
 	CAKeyPath string `json:"ca_key_path"`

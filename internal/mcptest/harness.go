@@ -34,6 +34,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,6 +138,25 @@ type HarnessOptions struct {
 	// results carry tens of MiB (e.g. query(flow) of bodies past
 	// body_spill_threshold, which takes about 30 s under -race) need it.
 	ToolCallTimeout time.Duration
+
+	// MCPHTTPS, when non-nil, also starts the HTTPS MCP listener
+	// (-mcp-https-addr / -mcp-https-cert / -mcp-https-key) with a freshly
+	// generated certificate, and connects Harness.Client to it instead of
+	// the plain listener.
+	MCPHTTPS *HTTPSHarnessOptions
+}
+
+// HTTPSHarnessOptions configures the HTTPS MCP listener of a harness.
+type HTTPSHarnessOptions struct {
+	// BindHost is the host part of -mcp-https-addr (the port is always
+	// 0). Empty defaults to "127.0.0.1"; "0.0.0.0" binds every IPv4
+	// interface. The client always dials 127.0.0.1.
+	BindHost string
+
+	// HTTPSOnly adds -no-http-mcp so the plain HTTP listener is off and
+	// the HTTPS listener is the only MCP transport. Harness.BaseURL is
+	// then empty.
+	HTTPSOnly bool
 }
 
 // Harness is the value returned by StartHarness. It owns a running MCP
@@ -224,6 +244,14 @@ type Harness struct {
 	// HarnessOptions.ConfigJSON. Empty when ConfigJSON is empty.
 	ConfigPath string
 
+	// HTTPSBaseURL is https://127.0.0.1:<port>/ of the HTTPS MCP listener,
+	// populated only when HarnessOptions.MCPHTTPS is set.
+	HTTPSBaseURL string
+
+	// HTTPSRootCAs trusts the HTTPS MCP listener's certificate. Nil unless
+	// HarnessOptions.MCPHTTPS is set.
+	HTTPSRootCAs *x509.CertPool
+
 	// policyReload drives the server's Policy Layer reload path — the same
 	// mcpserver.RunOptions.PolicyReload hook the binary wires to SIGHUP.
 	// See ReloadPolicy.
@@ -266,7 +294,11 @@ func StartHarness(t *testing.T, opts HarnessOptions) *Harness {
 	})
 	t.Cleanup(restoreServerJSON)
 
-	args, exportDir, configPath := buildRunArgs(t, opts, token)
+	var httpsMat *HTTPSMaterial
+	if opts.MCPHTTPS != nil {
+		httpsMat = NewHTTPSMaterial(t)
+	}
+	args, exportDir, configPath := buildRunArgs(t, opts, token, httpsMat)
 	mtlsDir := t.TempDir()
 	upstream, mtls, fpObserver, grpcHits, grpcWebHits, wsHits, capture, err := buildUpstream(t, opts, mtlsDir)
 	if err != nil {
@@ -275,19 +307,27 @@ func StartHarness(t *testing.T, opts HarnessOptions) *Harness {
 
 	runCtx, runCancel := context.WithCancel(context.Background())
 	addrCh := make(chan string, 1)
+	httpsAddrCh := make(chan string, 1)
 	runErrCh := make(chan error, 1)
 	reload := newPolicyReloadDriver()
-	go runMCPServer(runCtx, args, addrCh, runErrCh, reload, opts)
+	go runMCPServer(runCtx, args, addrCh, httpsAddrCh, runErrCh, reload, opts)
 
-	addr := waitForListening(t, addrCh, runErrCh, runCancel, upstream)
-	baseURL := fmt.Sprintf("http://%s/", addr)
-	endpoint := baseURL + "mcp"
+	var baseURL, httpsBaseURL string
+	if opts.MCPHTTPS == nil || !opts.MCPHTTPS.HTTPSOnly {
+		addr := waitForListening(t, addrCh, runErrCh, runCancel, upstream)
+		baseURL = fmt.Sprintf("http://%s/", addr)
+	}
+	endpoint, base := baseURL+"mcp", http.DefaultTransport
+	if httpsMat != nil {
+		httpsBaseURL = loopbackHTTPSURL(t, waitForListening(t, httpsAddrCh, runErrCh, runCancel, upstream))
+		endpoint, base = httpsBaseURL+"mcp", httpsTransport(httpsMat.RootCAs)
+	}
 
 	// Connect the JSON-RPC-over-HTTP client. The wire format is the
 	// MCP Streamable HTTP transport — identical to what
 	// cmd/yorishiro-proxy/client.go uses against the production
 	// server.
-	client, err := newClient(runCtx, endpoint, token, opts.ToolCallTimeout)
+	client, err := newClient(runCtx, endpoint, token, opts.ToolCallTimeout, base)
 	if err != nil {
 		runCancel()
 		if upstream != nil {
@@ -313,11 +353,34 @@ func StartHarness(t *testing.T, opts HarnessOptions) *Harness {
 		UpstreamCapture:     capture,
 		ExportDir:           exportDir,
 		ConfigPath:          configPath,
+		HTTPSBaseURL:        httpsBaseURL,
 		policyReload:        reload,
 		Cleanup:             cleanup,
 	}
 
+	if httpsMat != nil {
+		h.HTTPSRootCAs = httpsMat.RootCAs
+	}
 	return h
+}
+
+// loopbackHTTPSURL turns the HTTPS listener's resolved address (possibly
+// 0.0.0.0 / [::]) into https://127.0.0.1:<port>/ — the name the test
+// certificate covers and the go-sdk DNS-rebinding check accepts.
+func loopbackHTTPSURL(t *testing.T, listenAddr string) string {
+	t.Helper()
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		t.Fatalf("mcptest: parse HTTPS listen address %q: %v", listenAddr, err)
+	}
+	return "https://" + net.JoinHostPort("127.0.0.1", port) + "/"
+}
+
+// httpsTransport is http.DefaultTransport trusting roots.
+func httpsTransport(roots *x509.CertPool) http.RoundTripper {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return tr
 }
 
 // CallTool invokes the named MCP tool with the given arguments and
@@ -399,7 +462,7 @@ func validateOptions(t *testing.T, opts HarnessOptions) {
 // ephemeral CA, an isolated SQLite path and export directory under
 // t.TempDir(). It also returns the effective export directory and the
 // materialised -config path ("" when ConfigJSON is empty).
-func buildRunArgs(t *testing.T, opts HarnessOptions, token string) (args []string, exportDir, configPath string) {
+func buildRunArgs(t *testing.T, opts HarnessOptions, token string, httpsMat *HTTPSMaterial) (args []string, exportDir, configPath string) {
 	t.Helper()
 	logLevel := opts.LogLevel
 	if logLevel == "" {
@@ -430,6 +493,20 @@ func buildRunArgs(t *testing.T, opts HarnessOptions, token string) (args []strin
 	}
 	if opts.TLSFingerprint != "" {
 		args = append(args, "-tls-fingerprint", opts.TLSFingerprint)
+	}
+	if opts.MCPHTTPS != nil {
+		host := opts.MCPHTTPS.BindHost
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		args = append(args,
+			"-mcp-https-addr", net.JoinHostPort(host, "0"),
+			"-mcp-https-cert", httpsMat.CertPath,
+			"-mcp-https-key", httpsMat.KeyPath,
+		)
+		if opts.MCPHTTPS.HTTPSOnly {
+			args = append(args, "-no-http-mcp")
+		}
 	}
 	if opts.ConfigJSON != "" {
 		configPath = filepath.Join(t.TempDir(), "harness-config.json")
@@ -610,7 +687,7 @@ func buildHTTP1Upstream(opts HarnessOptions, mtlsDir string) (*httptest.Server, 
 // builds a fresh flag.FlagSet (per the mcpserver.Run contract) and
 // publishes the resolved listen address through addrCh; the final
 // return value of Run lands in runErrCh.
-func runMCPServer(ctx context.Context, args []string, addrCh chan<- string, runErrCh chan<- error, reload *policyReloadDriver, hopts HarnessOptions) {
+func runMCPServer(ctx context.Context, args []string, addrCh, httpsAddrCh chan<- string, runErrCh chan<- error, reload *policyReloadDriver, hopts HarnessOptions) {
 	fs := flag.NewFlagSet("mcptest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	runErrCh <- mcpserver.Run(ctx, fs, args, mcpserver.RunOptions{
@@ -626,6 +703,12 @@ func runMCPServer(ctx context.Context, args []string, addrCh chan<- string, runE
 			// twice.
 			select {
 			case addrCh <- addr:
+			default:
+			}
+		},
+		OnHTTPSListening: func(addr string) {
+			select {
+			case httpsAddrCh <- addr:
 			default:
 			}
 		},
