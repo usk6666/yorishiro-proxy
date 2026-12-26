@@ -252,6 +252,10 @@ type Harness struct {
 	// HarnessOptions.MCPHTTPS is set.
 	HTTPSRootCAs *x509.CertPool
 
+	// HTTPSCACertPath is the PEM file of the CA that signed the HTTPS MCP
+	// listener's certificate. Empty unless HarnessOptions.MCPHTTPS is set.
+	HTTPSCACertPath string
+
 	// policyReload drives the server's Policy Layer reload path — the same
 	// mcpserver.RunOptions.PolicyReload hook the binary wires to SIGHUP.
 	// See ReloadPolicy.
@@ -360,6 +364,7 @@ func StartHarness(t *testing.T, opts HarnessOptions) *Harness {
 
 	if httpsMat != nil {
 		h.HTTPSRootCAs = httpsMat.RootCAs
+		h.HTTPSCACertPath = httpsMat.CACertPath
 	}
 	return h
 }

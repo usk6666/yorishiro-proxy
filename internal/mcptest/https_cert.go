@@ -24,14 +24,17 @@ type HTTPSMaterial struct {
 	CertPath string
 	// KeyPath is the PEM private key file (-mcp-https-key).
 	KeyPath string
+	// CACertPath is the PEM file of the CA that signed the certificate —
+	// what a client passes as its trusted CA (e.g. client -server-ca).
+	CACertPath string
 	// RootCAs trusts the CA that signed the certificate.
 	RootCAs *x509.CertPool
 }
 
 // NewHTTPSMaterial generates a fresh test CA and a server certificate it
 // signs (ECDSA P-256, 1 h validity, SAN IP 127.0.0.1 + DNS localhost), and
-// writes the server cert and key PEMs under t.TempDir(). Modelled on
-// generateMTLSMaterial.
+// writes the server cert, server key and CA cert PEMs under t.TempDir().
+// Modelled on generateMTLSMaterial.
 //
 // The SAN is loopback only on purpose: the go-sdk Streamable HTTP handler
 // rejects a non-localhost Host header on a loopback connection (DNS
@@ -102,9 +105,13 @@ func generateHTTPSMaterial(dir string) (*HTTPSMaterial, error) {
 	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
 		return nil, fmt.Errorf("write server key: %w", err)
 	}
+	caPath := filepath.Join(dir, "mcp-https-ca.crt")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600); err != nil {
+		return nil, fmt.Errorf("write CA cert: %w", err)
+	}
 	pool := x509.NewCertPool()
 	pool.AddCert(caCert)
-	return &HTTPSMaterial{CertPath: certPath, KeyPath: keyPath, RootCAs: pool}, nil
+	return &HTTPSMaterial{CertPath: certPath, KeyPath: keyPath, CACertPath: caPath, RootCAs: pool}, nil
 }
 
 func randomSerial() *big.Int {

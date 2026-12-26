@@ -109,6 +109,13 @@ yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
 
 環境変数は `YP_MCP_HTTPS_ADDR`・`YP_MCP_HTTPS_CERT`・`YP_MCP_HTTPS_KEY` です。`-no-http-mcp` を付けると HTTPS の口だけで動きます。このときは `server.json` が書かれないため、`-mcp-http-token` を明示してください。token は `-mcp-http-token` ではなく `YP_MCP_HTTP_TOKEN` で渡してください（コマンドライン引数はプロセス一覧から他のローカルユーザーにも読めます）。値は 32 文字以上のランダムな文字列にしてください（短いと起動時に警告が出ます）。詳しくは `yorishiro-proxy docs getting-started` を参照してください。
 
+CLI から HTTPS の口のツールを呼ぶときは、`https://` の接続先と、証明書に署名した CA の PEM ファイルを渡します（token は `YP_CLIENT_TOKEN` で渡します。https では server.json を読みません。CA は `YP_CLIENT_CA` でも指定できますが、`host:port` / `http://` の接続先（server.json の自動検出を含む）では拒否されるため、シェルで全体に export せず、`https://` の `YP_CLIENT_ADDR` と組で設定してください。指定しなければシステムの CA で検証し、検証を飛ばすオプションはありません）:
+
+```bash
+yorishiro-proxy client query resource=status \
+  -server-addr https://mcp.example.internal:8443 -server-ca /etc/yp/mcp-ca.crt
+```
+
 ### 4. 最初のキャプチャ
 
 MCP サーバが起動したら、AI エージェントからトラフィックキャプチャを開始できます:
