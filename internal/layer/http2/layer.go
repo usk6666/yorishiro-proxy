@@ -92,6 +92,15 @@ type options struct {
 	// afterWindowUpdateWrite is a test seam run by the writer right after a
 	// WINDOW_UPDATE frame reached the socket. No production Option sets it.
 	afterWindowUpdateWrite func(streamID uint32)
+	// readerEnqueueTimeout overrides readerEnqueueTimeoutDefault: how long
+	// the reader waits for writer-queue space before it ends the
+	// connection (USK-1418). Test seam only; no production Option sets it.
+	// Zero = use the default.
+	readerEnqueueTimeout time.Duration
+	// beforeReaderEnqueueWait is a test seam run by the reader when a frame
+	// it must send finds the writer queue full, right before it starts to
+	// wait (USK-1418). No production Option sets it.
+	beforeReaderEnqueueWait func()
 }
 
 // Option configures a Layer.
@@ -1014,6 +1023,31 @@ func (l *Layer) enqueueWrite(req writeRequest) {
 	case <-l.shutdown:
 		failWriteRequest(req, ErrWriterClosed)
 	}
+}
+
+// errWriterStalled is the reader error recorded when the writer made no
+// progress for readerEnqueueTimeout while the reader had a frame to send
+// (USK-1418).
+var errWriterStalled = errors.New("http2: peer stopped reading; writer made no progress")
+
+// readerEnqueue queues a frame the reader goroutine must send (a PING or
+// SETTINGS ACK, RST_STREAM, GOAWAY).
+func (l *Layer) readerEnqueue(req writeRequest) {
+	select {
+	case <-l.writerDone:
+		failWriteRequest(req, ErrWriterClosed)
+		return
+	default:
+	}
+	select {
+	case l.writerQueue <- req:
+		return
+	default:
+	}
+	if l.opts.beforeReaderEnqueueWait != nil {
+		l.opts.beforeReaderEnqueueWait()
+	}
+	l.enqueueWrite(req)
 }
 
 // enqueueWriteBounded is enqueueWrite for callers that must not wait

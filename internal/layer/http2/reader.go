@@ -83,7 +83,7 @@ func (l *Layer) handleSettingsFrame(f *frame.Frame) error {
 	// frame after the ACK on. Our receive cap is the value we advertised
 	// and is never touched here (RFC 9113 §4.2, USK-1426).
 	peer := l.conn.PeerSettings()
-	l.enqueueWrite(writeRequest{settingsAck: &writeSettingsAck{peerMaxFrameSize: peer.MaxFrameSize}})
+	l.readerEnqueue(writeRequest{settingsAck: &writeSettingsAck{peerMaxFrameSize: peer.MaxFrameSize}})
 	// If the peer adjusted INITIAL_WINDOW_SIZE, the writer may have new
 	// capacity; signal it.
 	l.signalWindowUpdate()
@@ -96,7 +96,7 @@ func (l *Layer) handlePingFrame(f *frame.Frame) error {
 		return err
 	}
 	if needsAck {
-		l.enqueueWrite(writeRequest{pingAck: &writePingAck{data: data}})
+		l.readerEnqueue(writeRequest{pingAck: &writePingAck{data: data}})
 	}
 	return nil
 }
@@ -196,7 +196,7 @@ func (l *Layer) handleStreamFrame(f *frame.Frame) error {
 			// with RST_STREAM and drop the stream.
 			var se *StreamError
 			if errors.As(err, &se) {
-				l.enqueueWrite(writeRequest{rst: &writeRST{streamID: se.StreamID, code: se.Code}})
+				l.readerEnqueue(writeRequest{rst: &writeRST{streamID: se.StreamID, code: se.Code}})
 				l.failStream(se.StreamID, &layer.StreamError{
 					Code:   layer.ErrorProtocol,
 					Reason: se.Reason,
@@ -243,7 +243,7 @@ func (l *Layer) handleStreamHeaders(f *frame.Frame) error {
 		if l.peerStreamLimitExceeded() {
 			l.conn.Streams().MarkSeen(f.Header.StreamID)
 			l.conn.Streams().NoteLocalReset(f.Header.StreamID)
-			l.enqueueWrite(writeRequest{rst: &writeRST{streamID: f.Header.StreamID, code: ErrCodeRefusedStream}})
+			l.readerEnqueue(writeRequest{rst: &writeRST{streamID: f.Header.StreamID, code: ErrCodeRefusedStream}})
 			return l.discardHeaderFragment(f.Header.StreamID, fragment, endHeaders)
 		}
 	}
@@ -495,7 +495,7 @@ func (l *Layer) resetStreamFlowControl(streamID uint32, se *StreamError) {
 		"conn_stream_id", l.streamID,
 		"h2_stream_id", streamID,
 		"reason", se.Reason)
-	l.enqueueWrite(writeRequest{rst: &writeRST{streamID: streamID, code: ErrCodeFlowControl}})
+	l.readerEnqueue(writeRequest{rst: &writeRST{streamID: streamID, code: ErrCodeFlowControl}})
 	l.failStream(streamID, &layer.StreamError{
 		Code:   layer.ErrorProtocol,
 		Reason: "FLOW_CONTROL_ERROR: " + se.Reason,
@@ -540,7 +540,7 @@ func (l *Layer) resetStreamQueueFull(ch *channel, res pushResult) {
 	} else {
 		slog.Debug(msg, attrs...)
 	}
-	l.enqueueWrite(writeRequest{rst: &writeRST{streamID: streamID, code: ErrCodeEnhanceYourCalm}})
+	l.readerEnqueue(writeRequest{rst: &writeRST{streamID: streamID, code: ErrCodeEnhanceYourCalm}})
 	l.failStream(streamID, &layer.StreamError{
 		Code:   layer.ErrorProtocol,
 		Reason: reason,
@@ -945,7 +945,7 @@ func (l *Layer) handleReadError(err error) {
 		l.mu.Lock()
 		l.conn.MarkGoAwaySent(last)
 		l.mu.Unlock()
-		l.enqueueWrite(writeRequest{goAway: &writeGoAway{
+		l.readerEnqueue(writeRequest{goAway: &writeGoAway{
 			lastStreamID: last,
 			code:         ce.Code,
 		}})
