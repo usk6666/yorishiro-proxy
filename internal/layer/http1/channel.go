@@ -1251,7 +1251,15 @@ func (c *channel) parseRequest() (*envelope.Envelope, error) {
 	// USK-1414: stream the body unless the predicate needs it whole. The
 	// probe of a BufferUpTo decision reads up to its limit here.
 	framing := parser.RequestFraming(rawReq.Headers, rawReq.Proto)
-	probe, src, err := c.applyBodyMode(c.requestBodyMode(rawReq, env, msg), rawReq.Body, framing.ContentLength)
+	mode := c.requestBodyMode(rawReq, env, msg)
+	// USK-1420: a buffered body is read before anything is forwarded, so
+	// a client waiting for 100 Continue gets the proxy's own.
+	if c.needsProxyContinue(rawReq, framing, mode) {
+		if err := c.sendProxyContinue(msg); err != nil {
+			return nil, err
+		}
+	}
+	probe, src, err := c.applyBodyMode(mode, rawReq.Body, framing.ContentLength)
 	if err != nil {
 		return nil, fmt.Errorf("http1: read request body: %w", err)
 	}
