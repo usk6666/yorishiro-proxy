@@ -17,6 +17,7 @@
 package proxybuild_test
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
@@ -34,7 +35,9 @@ import (
 // dialFailureStreamReason is connector.UpstreamDialFailureReason.
 const dialFailureStreamReason = "upstream_dial_failed"
 
-// deadTCPAddr returns a loopback address nothing listens on.
+// deadTCPAddr returns a loopback address nothing listens on. Call it after
+// the proxy's listeners are bound: a port freed before they bind can be
+// handed to one of them, and the proxy would then dial itself.
 func deadTCPAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -137,6 +140,27 @@ func checkDialFailureStreams(t *testing.T, store streamCapture, w dialFailureWan
 	}
 }
 
+// startDeadTargetForward starts a forward fixture whose target is a dead
+// loopback port. The target must be known before the listeners bind, so a
+// fixture that was handed the freed port for one of its own listeners is
+// discarded and the pair re-drawn.
+func startDeadTargetForward(t *testing.T, fc *config.ForwardConfig) (string, *scopeForwardFixture) {
+	t.Helper()
+	for range 5 {
+		dead := deadTCPAddr(t)
+		cfg := *fc
+		cfg.Target = dead
+		f := startScopeForward(t, &cfg)
+		_, mainAddr := f.mgr.Status()
+		if f.fwdAddr != dead && mainAddr != dead {
+			return dead, f
+		}
+		_ = f.mgr.StopAll(context.Background())
+	}
+	t.Fatal("could not draw a dead target port distinct from the proxy's listeners")
+	return "", nil
+}
+
 // readUntilClosed reads c until the proxy closes it and fails if it stays
 // open past d.
 func readUntilClosed(t *testing.T, c net.Conn, r io.Reader, d time.Duration) []byte {
@@ -156,21 +180,22 @@ func readUntilClosed(t *testing.T, c net.Conn, r io.Reader, d time.Duration) []b
 func TestProxybuild_UpstreamDialFailureRecord_Forward(t *testing.T) {
 	cases := []struct {
 		name        string
-		target      string
+		target      func(t *testing.T) string
 		errContains string
 	}{
-		{name: "refused", target: deadTCPAddr(t), errContains: "refused"},
-		{name: "unresolvable", target: "nodial.invalid:80"},
+		{name: "refused", target: deadTCPAddr, errContains: "refused"},
+		{name: "unresolvable", target: func(*testing.T) string { return "nodial.invalid:80" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := startGateRateLimitProxy(t, nil, nil)
-			c, got := sendAndReadAll(t, p.proxyAddr, "GET http://"+tc.target+"/usk1482 HTTP/1.1\r\nHost: "+tc.target+"\r\n\r\n")
+			target := tc.target(t)
+			c, got := sendAndReadAll(t, p.proxyAddr, "GET http://"+target+"/usk1482 HTTP/1.1\r\nHost: "+target+"\r\n\r\n")
 			if !strings.HasPrefix(string(got), "HTTP/1.1 502 ") {
 				t.Errorf("forward to a dead upstream answered %q, want a 502", got)
 			}
 			checkDialFailureStreams(t, p.store, dialFailureWant{
-				protocol: "http", scheme: "http", via: "http1-forward", target: tc.target,
+				protocol: "http", scheme: "http", via: "http1-forward", target: target,
 				errContains: tc.errContains, clientAddr: c.LocalAddr().String(),
 			})
 		})
@@ -185,8 +210,8 @@ func TestProxybuild_UpstreamDialFailureRecord_TunnelInner(t *testing.T) {
 	httpInner := "GET /usk1482 HTTP/1.1\r\nHost: dead\r\n\r\n"
 	opaqueInner := "\x00\x01usk1482"
 	t.Run("CONNECT/http1", func(t *testing.T) {
-		dead := deadTCPAddr(t)
 		p := startGateRateLimitProxy(t, nil, nil)
+		dead := deadTCPAddr(t)
 		c, br, line := connectStatus(t, p.proxyAddr, dead)
 		if !strings.Contains(line, " 200") {
 			t.Fatalf("CONNECT status line = %q, want 200", line)
@@ -199,8 +224,8 @@ func TestProxybuild_UpstreamDialFailureRecord_TunnelInner(t *testing.T) {
 		})
 	})
 	t.Run("CONNECT/bytechunk", func(t *testing.T) {
-		dead := deadTCPAddr(t)
 		p := startGateRateLimitProxy(t, nil, nil)
+		dead := deadTCPAddr(t)
 		c, br, line := connectStatus(t, p.proxyAddr, dead)
 		if !strings.Contains(line, " 200") {
 			t.Fatalf("CONNECT status line = %q, want 200", line)
@@ -213,8 +238,8 @@ func TestProxybuild_UpstreamDialFailureRecord_TunnelInner(t *testing.T) {
 		})
 	})
 	t.Run("SOCKS5/http1", func(t *testing.T) {
-		dead := deadTCPAddr(t)
 		p := startGateRateLimitProxy(t, nil, nil)
+		dead := deadTCPAddr(t)
 		c, rep := socks5Connect(t, p.proxyAddr, "127.0.0.1", portOf(t, dead))
 		if rep != 0x00 {
 			t.Fatalf("SOCKS5 REP = %#x, want 0x00", rep)
@@ -245,8 +270,7 @@ func TestProxybuild_UpstreamDialFailureRecord_TCPForward(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.proto+"/tls="+strconv.FormatBool(tc.clientTLS), func(t *testing.T) {
-			dead := deadTCPAddr(t)
-			f := startScopeForward(t, &config.ForwardConfig{Target: dead, Protocol: tc.proto, TLS: tc.clientTLS})
+			dead, f := startDeadTargetForward(t, &config.ForwardConfig{Protocol: tc.proto, TLS: tc.clientTLS})
 			if tc.clientTLS {
 				tconn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", f.fwdAddr, &tls.Config{
 					InsecureSkipVerify: true, //nolint:gosec // proxy's ephemeral MITM CA
@@ -286,10 +310,10 @@ func TestProxybuild_UpstreamDialFailureRecord_TCPForward(t *testing.T) {
 // test-plan 5: a dial failure whose target capture_scope excludes is still
 // answered 502 but writes no Stream.
 func TestProxybuild_UpstreamDialFailureRecord_CaptureScopeExcluded(t *testing.T) {
-	dead := deadTCPAddr(t)
 	rs := flow.NewRecordScope()
 	rs.SetRules(nil, []flow.ScopeRule{{Hostname: "127.0.0.1"}})
 	p := startGateRateLimitProxy(t, nil, rs)
+	dead := deadTCPAddr(t)
 	_, got := sendAndReadAll(t, p.proxyAddr, "GET http://"+dead+"/usk1482 HTTP/1.1\r\nHost: "+dead+"\r\n\r\n")
 	if !strings.HasPrefix(string(got), "HTTP/1.1 502 ") {
 		t.Errorf("forward to a dead upstream answered %q, want a 502", got)
@@ -304,8 +328,8 @@ func TestProxybuild_UpstreamDialFailureRecord_CaptureScopeExcluded(t *testing.T)
 // 7: a CONNECT whose inner TLS MITM cannot reach the upstream keeps its
 // single upstream_tls_error Stream and gains no upstream_dial_failed one.
 func TestProxybuild_UpstreamDialFailureRecord_TLSMITMUnchanged(t *testing.T) {
-	dead := deadTCPAddr(t)
 	p := startGateRateLimitProxy(t, nil, nil)
+	dead := deadTCPAddr(t)
 	if err := connectAndAttemptHandshake(t, p.proxyAddr, dead); err == nil {
 		t.Fatal("client TLS handshake through a dead upstream succeeded")
 	}
