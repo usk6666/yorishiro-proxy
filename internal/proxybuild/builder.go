@@ -530,6 +530,9 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	// onGateRefusal (USK-1381 / USK-1403).
 	blockedRecorder := newBlockedConnRecorder(deps.FlowStore, listenerName, logger, deps.RecordScope)
 	onGateRefusal := gateRefusalCallback(blockedRecorder)
+	// USK-1482: a failed plain upstream dial (plain-HTTP forward, CONNECT /
+	// SOCKS5 inner plaintext) is recorded by the same recorder.
+	onUpstreamDialFailure := upstreamDialFailureCallback(blockedRecorder)
 
 	// proxybuild.Listener wraps the FullListener so it can interpose
 	// connection.on_connect / on_disconnect lifecycle hooks AND host the
@@ -566,7 +569,8 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 		OnRequestHeadFailure: connectorRequestHeadCallback(headRecorder),
 		// USK-1381: a rate-limit refusal is recorded as a blocked_by
 		// rate_limit Stream.
-		OnGateRefusal: onGateRefusal,
+		OnGateRefusal:         onGateRefusal,
+		OnUpstreamDialFailure: onUpstreamDialFailure,
 		// USK-844: thread the configured request timeout into the inner-byte
 		// peek deadline. The provider closure reads the wrapper's atomic
 		// slot so a runtime configure { request_timeout_ms } reaches the
@@ -600,15 +604,16 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	}
 	socks5Negotiator.RateLimiter = deps.RateLimiter
 	socks5Handler := connector.NewSOCKS5Handler(connector.SOCKS5HandlerConfig{
-		Negotiator:          socks5Negotiator,
-		BuildCfg:            deps.BuildConfig,
-		LiveConns:           deps.LiveConns,
-		PassthroughList:     deps.PassthroughList,
-		PassthroughObserver: passthroughObserver,
-		OnStack:             buildOnStack(p, deps, headRecorder, logger),
-		OnHTTP2Stack:        buildOnHTTP2Stack(pH2, deps, logger),
-		OnUpstreamTLSError:  upstreamTLSErrorRecorder,
-		OnGateRefusal:       onGateRefusal,
+		Negotiator:            socks5Negotiator,
+		BuildCfg:              deps.BuildConfig,
+		LiveConns:             deps.LiveConns,
+		PassthroughList:       deps.PassthroughList,
+		PassthroughObserver:   passthroughObserver,
+		OnStack:               buildOnStack(p, deps, headRecorder, logger),
+		OnHTTP2Stack:          buildOnHTTP2Stack(pH2, deps, logger),
+		OnUpstreamTLSError:    upstreamTLSErrorRecorder,
+		OnGateRefusal:         onGateRefusal,
+		OnUpstreamDialFailure: onUpstreamDialFailure,
 		// USK-844: thread the configured request timeout into the inner-byte
 		// peek deadline (SOCKS5 mirrors CONNECT). See the comment above
 		// CONNECTHandlerConfig.InnerPeekTimeoutProvider for the precedence.
@@ -636,8 +641,9 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 		RequestTimeoutDisabled: wrapper.RequestTimeoutDisabled,
 		// USK-1189: a target peek cut off by its deadline is recorded
 		// with the 400 the handler returns.
-		OnRequestHeadFailure: connectorRequestHeadCallback(headRecorder),
-		OnGateRefusal:        onGateRefusal,
+		OnRequestHeadFailure:  connectorRequestHeadCallback(headRecorder),
+		OnGateRefusal:         onGateRefusal,
+		OnUpstreamDialFailure: onUpstreamDialFailure,
 		// USK-1117: origin-form + Proxy-* removal unless forward_as_received.
 		ForwardAsReceived: deps.ForwardAsReceived,
 		Logger:            logger,

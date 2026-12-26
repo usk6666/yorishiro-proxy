@@ -236,6 +236,33 @@ func recordTCPForwardScopeRefusal(ctx context.Context, stack *Stack, entry *tcpF
 	})
 }
 
+// recordTCPForwardDialFailure records a tcp_forwards connection whose plain
+// upstream dial failed as one State="error",
+// FailureReason=connector.UpstreamDialFailureReason Stream (USK-1482). fc
+// is the forward config the connection was dispatched under (the h2 path's
+// TLS-negotiated override included). The caller has already closed the
+// client connection. A nil recorder (no flow store) records nothing.
+func recordTCPForwardDialFailure(ctx context.Context, stack *Stack, entry *tcpForwardEntry, fc *config.ForwardConfig, clientAddr string, err error) {
+	host, _, serr := tcpForwardTargetHostPort(entry.target)
+	if serr != nil {
+		host = entry.target
+	}
+	stack.blockedRecorder.record(ctx, blockedConn{
+		Protocol:      tcpForwardRefusalProtocol(fc),
+		Scheme:        tcpForwardClientScheme(fc),
+		ClientAddr:    clientAddr,
+		ScopeHost:     host,
+		FailureReason: connector.UpstreamDialFailureReason,
+		Tags: map[string]string{
+			"via":              tcpForwardScopeVia,
+			"target":           entry.target,
+			"forward_port":     entry.port,
+			"forward_protocol": tcpForwardDeclaredProtocol(fc),
+			"error":            dialErrorText(err),
+		},
+	})
+}
+
 // rejectTCPForwardConn answers a refused forward connection and closes
 // it. A plaintext http / websocket / sse forward gets resp — the scope
 // gate's canned 403 or the rate-limit gate's 429 — written without reading

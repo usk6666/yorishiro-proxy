@@ -147,6 +147,13 @@ type CONNECTHandlerConfig struct {
 	// 403 (USK-1403). Nil disables — the refusal is only logged.
 	OnGateRefusal OnGateRefusalFunc
 
+	// OnUpstreamDialFailure is invoked after a tunnel whose plaintext
+	// inner protocol (HTTP/1.x, h2c, bytechunk) could not dial its
+	// upstream has been closed (USK-1482). The TLS MITM path reports
+	// through OnUpstreamTLSError instead. Nil disables — the failure is
+	// only logged.
+	OnUpstreamDialFailure OnUpstreamDialFailureFunc
+
 	// InnerPeekTimeout bounds how long the handler waits for the first
 	// inner byte after CONNECT 200 (USK-762). Zero means
 	// DefaultInnerPeekTimeout. Misbehaving clients that complete CONNECT
@@ -493,13 +500,15 @@ func connectShouldRunTLSMITM(ctx context.Context, cfg CONNECTHandlerConfig, pc *
 		return true
 	}
 	return dispatchInnerProtocol(ctx, pc, ut.Dial, innerDispatchConfig{
-		PeekTimeout:         cfg.InnerPeekTimeout,
-		PeekTimeoutProvider: cfg.InnerPeekTimeoutProvider,
-		PeekTimeoutDisabled: cfg.InnerPeekTimeoutDisabled,
-		BuildCfg:            cfg.BuildCfg,
-		OnStack:             cfg.OnStack,
-		OnHTTP2Stack:        cfg.OnHTTP2Stack,
-		Logger:              logger,
+		PeekTimeout:           cfg.InnerPeekTimeout,
+		PeekTimeoutProvider:   cfg.InnerPeekTimeoutProvider,
+		PeekTimeoutDisabled:   cfg.InnerPeekTimeoutDisabled,
+		BuildCfg:              cfg.BuildCfg,
+		OnStack:               cfg.OnStack,
+		OnHTTP2Stack:          cfg.OnHTTP2Stack,
+		Via:                   "connect",
+		OnUpstreamDialFailure: cfg.OnUpstreamDialFailure,
+		Logger:                logger,
 	})
 }
 

@@ -75,6 +75,13 @@ type SOCKS5HandlerConfig struct {
 	// name. Nil disables — the refusal is only logged.
 	OnGateRefusal OnGateRefusalFunc
 
+	// OnUpstreamDialFailure is invoked after a tunnel whose plaintext
+	// inner protocol (HTTP/1.x, h2c, bytechunk) could not dial its
+	// upstream has been closed (USK-1482). The TLS MITM path reports
+	// through OnUpstreamTLSError instead. Nil disables — the failure is
+	// only logged.
+	OnUpstreamDialFailure OnUpstreamDialFailureFunc
+
 	// Logger for handler-level logging. Nil uses slog.Default().
 	Logger *slog.Logger
 
@@ -232,13 +239,15 @@ func socks5ShouldRunTLSMITM(ctx context.Context, cfg SOCKS5HandlerConfig, pc *Pe
 		return true
 	}
 	return dispatchInnerProtocol(ctx, pc, ut.Dial, innerDispatchConfig{
-		PeekTimeout:         cfg.InnerPeekTimeout,
-		PeekTimeoutProvider: cfg.InnerPeekTimeoutProvider,
-		PeekTimeoutDisabled: cfg.InnerPeekTimeoutDisabled,
-		BuildCfg:            cfg.BuildCfg,
-		OnStack:             cfg.OnStack,
-		OnHTTP2Stack:        cfg.OnHTTP2Stack,
-		Logger:              logger,
+		PeekTimeout:           cfg.InnerPeekTimeout,
+		PeekTimeoutProvider:   cfg.InnerPeekTimeoutProvider,
+		PeekTimeoutDisabled:   cfg.InnerPeekTimeoutDisabled,
+		BuildCfg:              cfg.BuildCfg,
+		OnStack:               cfg.OnStack,
+		OnHTTP2Stack:          cfg.OnHTTP2Stack,
+		Via:                   "socks5",
+		OnUpstreamDialFailure: cfg.OnUpstreamDialFailure,
+		Logger:                logger,
 	})
 }
 
