@@ -137,6 +137,25 @@ type HarnessOptions struct {
 	// results carry tens of MiB (e.g. query(flow) of bodies past
 	// body_spill_threshold, which takes about 30 s under -race) need it.
 	ToolCallTimeout time.Duration
+
+	// MCPHTTPS, when non-nil, also starts the HTTPS MCP listener
+	// (-mcp-https-addr / -mcp-https-cert / -mcp-https-key) with a freshly
+	// generated certificate, and connects Harness.Client to it instead of
+	// the plain listener.
+	MCPHTTPS *HTTPSHarnessOptions
+}
+
+// HTTPSHarnessOptions configures the HTTPS MCP listener of a harness.
+type HTTPSHarnessOptions struct {
+	// BindHost is the host part of -mcp-https-addr (the port is always
+	// 0). Empty defaults to "127.0.0.1"; "0.0.0.0" binds every IPv4
+	// interface. The client always dials 127.0.0.1.
+	BindHost string
+
+	// HTTPSOnly adds -no-http-mcp so the plain HTTP listener is off and
+	// the HTTPS listener is the only MCP transport. Harness.BaseURL is
+	// then empty.
+	HTTPSOnly bool
 }
 
 // Harness is the value returned by StartHarness. It owns a running MCP
@@ -223,6 +242,14 @@ type Harness struct {
 	// ConfigPath is the on-disk path of the -config file materialised from
 	// HarnessOptions.ConfigJSON. Empty when ConfigJSON is empty.
 	ConfigPath string
+
+	// HTTPSBaseURL is https://127.0.0.1:<port>/ of the HTTPS MCP listener,
+	// populated only when HarnessOptions.MCPHTTPS is set.
+	HTTPSBaseURL string
+
+	// HTTPSRootCAs trusts the HTTPS MCP listener's certificate. Nil unless
+	// HarnessOptions.MCPHTTPS is set.
+	HTTPSRootCAs *x509.CertPool
 
 	// policyReload drives the server's Policy Layer reload path — the same
 	// mcpserver.RunOptions.PolicyReload hook the binary wires to SIGHUP.

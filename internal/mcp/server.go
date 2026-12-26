@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -426,6 +428,12 @@ func (s *Server) RunHTTP(ctx context.Context, addr string, onListening ...func(a
 	// Wait for the shutdown goroutine to finish.
 	<-shutdownDone
 	return nil
+}
+
+// RunHTTPS serves the same mux as RunHTTP over TLS 1.3 with cert.
+// Not implemented yet.
+func (s *Server) RunHTTPS(ctx context.Context, addr string, cert tls.Certificate, onListening ...func(addr string)) error {
+	return errors.New("not implemented")
 }
 
 // toolNames is the canonical list of tool names registered by

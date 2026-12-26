@@ -91,6 +91,11 @@ type RunOptions struct {
 	// port before issuing tools/call requests.
 	OnHTTPListening func(addr string)
 
+	// OnHTTPSListening is the HTTPS MCP listener's sibling of
+	// OnHTTPListening: invoked once -mcp-https-addr has bound, with the
+	// resolved address.
+	OnHTTPSListening func(addr string)
+
 	// OnBootComplete, when non-nil, is invoked once every boot side effect
 	// has happened (log, DB, export directory, CA, plugins, live manager,
 	// MCP components) and immediately before the MCP transports start. A
