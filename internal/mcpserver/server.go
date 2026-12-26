@@ -347,6 +347,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, args []string, opts RunOptions) 
 		return err
 	}
 	prepareExportDir(resolved.exportDir, logger)
+	warnWeakHTTPSToken(cfg, logger)
 
 	// Initialize CA and certificate issuer for HTTPS MITM.
 	ca, err := InitCA(cfg, logger)
@@ -446,6 +447,25 @@ func applyMCPTransportFlags(cfg *config.Config, stdioMCP, noHTTPMCP bool) error 
 		return fmt.Errorf("set -mcp-http-token / YP_MCP_HTTP_TOKEN: with only the HTTPS MCP listener there is no server.json to read the generated token from")
 	}
 	return nil
+}
+
+// minHTTPSTokenLen is the shortest operator-chosen Bearer token that does
+// not draw a boot warning when the HTTPS MCP listener is on (a generated
+// token is 64 hex characters, so it never warns).
+const minHTTPSTokenLen = 32
+
+// warnWeakHTTPSToken logs a Warn when the HTTPS MCP listener is on and the
+// operator set a Bearer token shorter than minHTTPSTokenLen: the HTTPS
+// listener may bind a non-loopback address, where a short token can be
+// guessed. Boot proceeds; the token value is never logged.
+func warnWeakHTTPSToken(cfg *config.Config, logger *slog.Logger) {
+	if cfg.MCPHTTPSAddr == "" || cfg.MCPHTTPToken == "" {
+		return
+	}
+	if n := len(cfg.MCPHTTPToken); n < minHTTPSTokenLen {
+		logger.Warn("MCP HTTPS listener: Bearer token is short; use at least 32 random characters (e.g. openssl rand -hex 32)",
+			"token_length", n, "min_length", minHTTPSTokenLen, "addr", cfg.MCPHTTPSAddr)
+	}
 }
 
 // checkMCPTransports refuses a configuration with none of the HTTP, HTTPS

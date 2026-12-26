@@ -113,12 +113,12 @@ The authentication token is written to `~/.yorishiro-proxy/server.json` and incl
 The plain HTTP MCP listener only binds loopback. To reach MCP from another host, add an HTTPS listener (TLS 1.3, your own certificate, Bearer token still required; `-mcp-tools` applies to it too):
 
 ```bash
+export YP_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
 yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
-  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key \
-  -mcp-http-token "$TOKEN"
+  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key
 ```
 
-The env vars are `YP_MCP_HTTPS_ADDR`, `YP_MCP_HTTPS_CERT` and `YP_MCP_HTTPS_KEY`. With `-no-http-mcp` the HTTPS listener runs alone, and `-mcp-http-token` must then be set explicitly (no `server.json` is written). See `yorishiro-proxy docs getting-started` for details.
+The env vars are `YP_MCP_HTTPS_ADDR`, `YP_MCP_HTTPS_CERT` and `YP_MCP_HTTPS_KEY`. With `-no-http-mcp` the HTTPS listener runs alone, and `-mcp-http-token` must then be set explicitly (no `server.json` is written). Pass the token through `YP_MCP_HTTP_TOKEN` rather than `-mcp-http-token`, which other local users can read from the process list, and use a random value of at least 32 characters (shorter tokens log a warning at startup). See `yorishiro-proxy docs getting-started` for details.
 
 ### 4. First Capture
 

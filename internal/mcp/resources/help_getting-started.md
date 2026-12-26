@@ -33,12 +33,13 @@ The connection info, including the auth token, is written to `~/.yorishiro-proxy
 The plain HTTP listener (`-mcp-http-addr`) only binds loopback. To reach MCP from another host, add the HTTPS listener with a certificate you supply:
 
 ```bash
+export YP_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
 yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
-  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key \
-  -mcp-http-token "$TOKEN"
+  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key
 ```
 
 - Flags / env: `-mcp-https-addr` (`YP_MCP_HTTPS_ADDR`), `-mcp-https-cert` (`YP_MCP_HTTPS_CERT`), `-mcp-https-key` (`YP_MCP_HTTPS_KEY`). All three go together; a missing one, an unreadable file or a cert/key that do not match stops the server at startup. The address must name a host (`0.0.0.0:8443` or a specific IP, not `:8443`).
+- Pass the token through `YP_MCP_HTTP_TOKEN`, not `-mcp-http-token`: command-line arguments are visible to other local users in the process list. Use a random value of at least 32 characters (`openssl rand -hex 32`); a shorter token logs a warning at startup.
 - TLS 1.3 only. The certificate is yours: the MITM root CA does not issue it.
 - `/mcp` requires the same Bearer token as the plain listener (`Authorization: Bearer <token>`), and `-mcp-tools` applies the same way.
 - The Web UI is served at `https://<addr>/` with the same security headers. No HSTS header is sent, so a plain listener on the same host name stays reachable.
