@@ -69,10 +69,23 @@ type writeSched struct {
 	// WINDOW_UPDATE (USK-1399). Keyed by stream, so it holds at most one
 	// entry per open stream however long the writer is stuck.
 	credit map[uint32]uint32
+	// connCredit is connection receive credit the reader has handed over
+	// for DATA that arrived (grantConnCredit) and the writer has not yet
+	// written as a WINDOW_UPDATE (USK-1418). Coalesced into one sum, so it
+	// takes no space however long the writer is stuck; the sum never
+	// exceeds the connection window the peer was given (at most 2^31-1).
+	connCredit uint32
 	// hasPending mirrors len(pending) > 0 || len(forget) > 0 ||
-	// len(credit) > 0 so the writer's per-frame check is a single atomic
-	// load when nothing is in flight. Written under mu.
+	// len(credit) > 0 || connCredit > 0 so the writer's per-frame check is
+	// a single atomic load when nothing is in flight. Written under mu.
 	hasPending atomic.Bool
+
+	// settingsWritten is set once the writer has written this Layer's
+	// SETTINGS. Credit is held back until then, so a WINDOW_UPDATE is
+	// never the first frame on the connection (RFC 9113 §3.4, USK-1138):
+	// the reader can see DATA before the writer has taken the SETTINGS
+	// request New queued. Writer goroutine only.
+	settingsWritten bool
 }
 
 // parkedStream is one stream's FIFO of writes waiting on flow control. The
@@ -98,6 +111,23 @@ func newWriteSched() *writeSched {
 func (l *Layer) grantStreamCredit(streamID, n uint32) {
 	l.sched.mu.Lock()
 	l.sched.credit[streamID] += n
+	l.sched.hasPending.Store(true)
+	l.sched.mu.Unlock()
+	l.signalWindowUpdate()
+}
+
+// grantConnCredit hands n bytes of connection receive credit to the writer,
+// which raises the local window and writes one WINDOW_UPDATE for all the
+// credit handed over since its last one (USK-1418, RFC-001 §9.1 point 2).
+// Called by the reader for every DATA frame; never blocks, so a writer stuck
+// on a peer that does not read cannot hold up the reader. Coalescing is
+// legal: WINDOW_UPDATE increments add up (RFC 9113 §6.9).
+func (l *Layer) grantConnCredit(n uint32) {
+	if n == 0 {
+		return
+	}
+	l.sched.mu.Lock()
+	l.sched.connCredit += n
 	l.sched.hasPending.Store(true)
 	l.sched.mu.Unlock()
 	l.signalWindowUpdate()
@@ -129,8 +159,10 @@ func (l *Layer) resetStreamWrites(streamID uint32, err error) {
 }
 
 // applyPending moves resets recorded by other goroutines into the
-// writer-owned state, then writes the stream credit consumers handed over.
-// Writer goroutine only.
+// writer-owned state, then writes the connection credit the reader and the
+// stream credit consumers handed over. Credit stays pending until this
+// Layer's SETTINGS has been written (see settingsWritten). Writer goroutine
+// only.
 func (l *Layer) applyPending() {
 	if !l.sched.hasPending.Load() {
 		return
@@ -142,19 +174,27 @@ func (l *Layer) applyPending() {
 	// ranging over the live map after Unlock would race grantStreamCredit
 	// and write any credit added meanwhile twice.
 	var credit map[uint32]uint32
-	if len(l.sched.credit) > 0 {
-		credit = l.sched.credit
-		l.sched.credit = make(map[uint32]uint32)
+	var connCredit uint32
+	if l.sched.settingsWritten {
+		if len(l.sched.credit) > 0 {
+			credit = l.sched.credit
+			l.sched.credit = make(map[uint32]uint32)
+		}
+		connCredit = l.sched.connCredit
+		l.sched.connCredit = 0
 	}
 	l.sched.pending = make(map[uint32]error)
 	l.sched.forget = make(map[uint32]struct{})
-	l.sched.hasPending.Store(false)
+	l.sched.hasPending.Store(len(l.sched.credit) > 0 || l.sched.connCredit > 0)
 	l.sched.mu.Unlock()
 	for id, err := range pending {
 		l.purgeStream(id, err, true)
 	}
 	for id := range forget {
 		delete(l.sched.reset, id)
+	}
+	if connCredit > 0 {
+		l.writeConnCredit(connCredit)
 	}
 	for id, n := range credit {
 		l.writeStreamCredit(id, n)
