@@ -1362,6 +1362,30 @@ func (s *Server) formatResendHTTPResult(streamID string, respEnv *envelope.Envel
 	return result
 }
 
+// resendHTTPResponseTruncatedWarnings returns a warning when the response
+// body ended before its declared end (AnomalyTruncatedBody: an upstream
+// reset or close mid-body, USK-1424), so the agent sees the body is partial
+// without querying the recorded flow.
+func resendHTTPResponseTruncatedWarnings(respEnv *envelope.Envelope) []string {
+	if respEnv == nil {
+		return nil
+	}
+	msg, ok := respEnv.Message.(*envelope.HTTPMessage)
+	if !ok {
+		return nil
+	}
+	for _, a := range msg.Anomalies {
+		if a.Type == envelope.AnomalyTruncatedBody {
+			w := fmt.Sprintf("response body was truncated: the upstream ended it after %d bytes", len(msg.Body))
+			if a.Detail != "" {
+				w += " (" + a.Detail + ")"
+			}
+			return []string{w}
+		}
+	}
+	return nil
+}
+
 // encodeResendHTTPBody returns the body string and its declared encoding.
 // Empty bodies report encoding "text" so result schemas stay consistent.
 func encodeResendHTTPBody(body []byte) (string, string) {

@@ -236,27 +236,39 @@ func (s *h2BodySource) forwardTo(fwd func(envelope.Message) error) { s.fwd = fwd
 // forwardErr returns the first forward error. Reading goroutine only.
 func (s *h2BodySource) forwardErr() error { return s.fwdErr }
 
-// fail ends the body with the read error err. A producer-side end before
-// END_STREAM — a stream reset (the peer's *layer.StreamError, wire code
-// kept), the stream or connection closing (io.EOF) or a protocol violation
-// — is a truncation (AnomalyTruncatedBody). Cancellation of the read
-// context is not: it is the consumer's (or the session's) own end.
+// fail ends the body with the read error err (see classifyBodyEnd).
 func (s *h2BodySource) fail(err error) {
 	s.ended = true
+	detail, truncated, endErr := classifyBodyEnd(err)
+	s.endErr = endErr
+	if truncated {
+		s.addTruncation(detail)
+	}
+}
+
+// classifyBodyEnd classifies a read error that ended an HTTP/2 body before
+// END_STREAM. Shared by the streamed body (h2BodySource.fail) and the
+// buffered one (aggregatorChannel.emitTruncatedLocked, USK-1424) so both
+// record a cut the same way.
+//
+// A producer-side end — a stream reset (the peer's *layer.StreamError, wire
+// code kept), the stream or connection closing (io.EOF) or a protocol
+// violation — is a truncation: truncated is true, detail is the
+// AnomalyTruncatedBody text and endErr the terminal error the next Next
+// returns. Cancellation of the read context or a closed body is not: it is
+// the consumer's (or the session's) own end, returned as is.
+func classifyBodyEnd(err error) (detail string, truncated bool, endErr error) {
 	var se *layer.StreamError
 	switch {
 	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, envelope.ErrBodyStreamClosed):
-		s.endErr = err
-		return
+		return "", false, err
 	case errors.As(err, &se):
-		s.endErr = err
-		s.addTruncation(fmt.Sprintf("stream reset before END_STREAM (%s)", se.Error()))
+		return fmt.Sprintf("stream reset before END_STREAM (%s)", se.Error()), true, err
 	case errors.Is(err, io.EOF):
-		s.endErr = &layer.StreamError{Code: layer.ErrorAborted, Reason: "http2: stream closed before END_STREAM"}
-		s.addTruncation("stream closed before END_STREAM")
+		return "stream closed before END_STREAM", true,
+			&layer.StreamError{Code: layer.ErrorAborted, Reason: "http2: stream closed before END_STREAM"}
 	default:
-		s.endErr = &layer.StreamError{Code: layer.ErrorProtocol, Reason: err.Error()}
-		s.addTruncation(err.Error())
+		return err.Error(), true, &layer.StreamError{Code: layer.ErrorProtocol, Reason: err.Error()}
 	}
 }
 
