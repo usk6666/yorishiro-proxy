@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -658,8 +657,16 @@ func printClientUsage(w io.Writer) {
 	_ = tw.Flush()
 
 	fmt.Fprintf(w, "\nFlags:\n")
-	fmt.Fprintf(w, "  -server-addr <host:port>  Connect to specific server address\n")
-	fmt.Fprintf(w, "                            (env: YP_CLIENT_ADDR, default: auto-detect from server.json)\n")
+	fmt.Fprintf(w, "  -server-addr <host:port>  Connect to specific server address. host:port and\n")
+	fmt.Fprintf(w, "                            http://host:port use the plain HTTP MCP listener;\n")
+	fmt.Fprintf(w, "                            https://host:port uses the HTTPS MCP listener\n")
+	fmt.Fprintf(w, "                            (env: YP_CLIENT_ADDR, default: auto-detect from server.json,\n")
+	fmt.Fprintf(w, "                            which records only the plain HTTP listener and its token)\n")
+	fmt.Fprintf(w, "  -server-ca <file>         PEM file of the CA that signed the https:// server's certificate\n")
+	fmt.Fprintf(w, "                            (env: YP_CLIENT_CA, https:// only). It replaces the system CA\n")
+	fmt.Fprintf(w, "                            pool; without it the system CA pool is used. A certificate that\n")
+	fmt.Fprintf(w, "                            does not verify is refused; there is no option to skip verification.\n")
+	fmt.Fprintf(w, "                            HTTPS_PROXY / NO_PROXY apply as for any Go HTTP client.\n")
 	fmt.Fprintf(w, "  --token <token>           Bearer token for authentication\n")
 	fmt.Fprintf(w, "                            (env: YP_CLIENT_TOKEN, default: auto-detect from server.json)\n")
 	fmt.Fprintf(w, "                            WARNING: --token exposes the token in process listings (ps aux).\n")
@@ -829,7 +836,19 @@ func resolveClientConn(flagAddr, flagToken string) (addr, token string, err erro
 
 // fillFromServerJSON fills missing addr/token from a live server.json entry.
 // When addr is already known, only tokens from entries with a matching Addr are accepted.
+// server.json only describes plain HTTP listeners, so an https:// addr never
+// takes a token from it, and an explicit http:// addr is matched by its
+// bare host:port.
 func fillFromServerJSON(addr, token string) (string, string) {
+	lookup := addr
+	if addr != "" {
+		if scheme, hostport, err := parseServerAddr(addr); err == nil {
+			if scheme == "https" {
+				return addr, token
+			}
+			lookup = hostport
+		}
+	}
 	path, pathErr := mcpserver.ServerJSONPath()
 	if pathErr != nil {
 		return addr, token
@@ -844,7 +863,7 @@ func fillFromServerJSON(addr, token string) (string, string) {
 		}
 		if addr != "" && token == "" {
 			// addr is already known: only accept token from a matching entry.
-			if e.Addr == addr {
+			if e.Addr == lookup {
 				token = e.Token
 			}
 			continue
@@ -881,7 +900,7 @@ func (t *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return t.base.RoundTrip(req)
 }
 
-// splitClientToolArgs partitions args into connection flags (--server-addr, --token, --format, etc.) and tool parameter args.
+// splitClientToolArgs partitions args into connection flags (--server-addr, --server-ca, --token, --format, etc.) and tool parameter args.
 func splitClientToolArgs(args []string) (connFlagArgs, toolParamArgs []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -900,7 +919,7 @@ func splitClientToolArgs(args []string) (connFlagArgs, toolParamArgs []string) {
 			name = name[:idx]
 		}
 		switch name {
-		case "server-addr", "token", "format":
+		case "server-addr", "server-ca", "token", "format":
 			connFlagArgs = append(connFlagArgs, a)
 			// If no '=' in the flag (space-separated value), grab the next arg as value.
 			if !strings.Contains(stripped, "=") && i+1 < len(args) {
@@ -920,11 +939,12 @@ func splitClientToolArgs(args []string) (connFlagArgs, toolParamArgs []string) {
 func runClientTool(ctx context.Context, toolName string, args []string) error {
 	// Parse connection flags from args. Flags may appear anywhere in args.
 	fs := flag.NewFlagSet("client-tool", flag.ContinueOnError)
-	var flagAddr, flagToken string
+	var flagAddr, flagCA, flagToken string
 	var flagFormat string
 	var flagQuiet bool
 	var flagRaw bool
-	fs.StringVar(&flagAddr, "server-addr", "", "server address (host:port)")
+	fs.StringVar(&flagAddr, "server-addr", "", "server address: host:port, http://host:port or https://host:port")
+	fs.StringVar(&flagCA, "server-ca", "", "PEM file of the CA trusted for an https:// server; replaces the system CA pool (env: YP_CLIENT_CA)")
 	fs.StringVar(&flagToken, "token", "", "bearer token (prefer YP_CLIENT_TOKEN env var to avoid token appearing in process list)")
 	fs.StringVar(&flagFormat, "format", "", "output format: json, table, raw, or text (env: YP_CLIENT_FORMAT; docs defaults to text)")
 	fs.BoolVar(&flagQuiet, "quiet", false, "suppress output on success")
@@ -945,19 +965,39 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 	}
 
 	// Validate addr format before URL construction (S-3/F-5).
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		return fmt.Errorf("invalid server address %q: %w", addr, err)
+	scheme, hostport, err := parseServerAddr(addr)
+	if err != nil {
+		return err
 	}
 
 	// Build MCP endpoint URL.
-	endpoint := "http://" + addr + "/mcp"
+	endpoint := scheme + "://" + hostport + "/mcp"
+
+	ca, err := resolveServerCA(flagCA, scheme, addr)
+	if err != nil {
+		return err
+	}
+
+	// The plain path keeps http.DefaultTransport; https gets its own
+	// verifying transport, wrapped to remember a certificate verification
+	// failure that the MCP SDK would otherwise flatten into a string.
+	var base http.RoundTripper = http.DefaultTransport
+	var tlsRecorder *tlsVerifyErrRecorder
+	if scheme == "https" {
+		tr, err := newHTTPSClientTransport(ca)
+		if err != nil {
+			return err
+		}
+		tlsRecorder = &tlsVerifyErrRecorder{base: tr}
+		base = tlsRecorder
+	}
 
 	// Build HTTP client with Bearer auth transport and timeout (S-1).
 	httpClient := &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &bearerRoundTripper{
 			token: token,
-			base:  http.DefaultTransport,
+			base:  base,
 		},
 	}
 
@@ -978,6 +1018,9 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {
+		if verr := tlsRecorder.first(); verr != nil {
+			return fmt.Errorf("TLS verification of %s failed (trusted CA: %s): %w", addr, ca.label(), verr)
+		}
 		fmt.Fprintf(os.Stderr, "hint: run 'yorishiro-proxy server' to start the server\n")
 		return fmt.Errorf("connect to MCP server at %s: %w", addr, err)
 	}
@@ -1021,9 +1064,4 @@ func fetchToolSchema(ctx context.Context, session *gomcp.ClientSession, toolName
 		}
 	}
 	return nil
-}
-
-// parseServerAddr is a stub; implemented in the next commit.
-func parseServerAddr(raw string) (scheme, hostport string, err error) {
-	return "", "", fmt.Errorf("parseServerAddr %q: not implemented", raw)
 }

@@ -120,6 +120,13 @@ yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
 
 The env vars are `YP_MCP_HTTPS_ADDR`, `YP_MCP_HTTPS_CERT` and `YP_MCP_HTTPS_KEY`. With `-no-http-mcp` the HTTPS listener runs alone, and `-mcp-http-token` must then be set explicitly (no `server.json` is written). Pass the token through `YP_MCP_HTTP_TOKEN` rather than `-mcp-http-token`, which other local users can read from the process list, and use a random value of at least 32 characters (shorter tokens log a warning at startup). See `yorishiro-proxy docs getting-started` for details.
 
+To call tools from the CLI over HTTPS, give the `https://` address and the PEM file of the CA that signed the certificate (the token goes in `YP_CLIENT_TOKEN`, as server.json is not read for https; `YP_CLIENT_CA` also works; without it the system CA pool is used, and there is no option to skip verification):
+
+```bash
+yorishiro-proxy client query resource=status \
+  -server-addr https://mcp.example.internal:8443 -server-ca /etc/yp/mcp-ca.crt
+```
+
 ### 4. First Capture
 
 Once the MCP server is running, the AI agent can start capturing traffic:
