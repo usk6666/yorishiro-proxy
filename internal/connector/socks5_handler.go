@@ -180,7 +180,7 @@ func NewSOCKS5Handler(cfg SOCKS5HandlerConfig) HandlerFunc {
 		}
 
 		// Step 4-5: TLS MITM path (existing behaviour).
-		runTLSMITM(ctx, cfg.BuildCfg, pc, ut, cfg.OnStack, cfg.OnHTTP2Stack, cfg.OnUpstreamTLSError, connLogger)
+		runTLSMITM(ctx, cfg.BuildCfg, "socks5", pc, ut, cfg.OnStack, cfg.OnHTTP2Stack, cfg.OnUpstreamTLSError, connLogger)
 		return nil
 	}
 }
@@ -227,7 +227,7 @@ func socks5Passthrough(ctx context.Context, cfg SOCKS5HandlerConfig, pc *PeekCon
 		return true
 	}
 	relayErr := runPassthroughRelay(dialCtx, pc, target, opts, cfg.PassthroughObserver)
-	logPassthroughEnd(logger, target, host, relayErr)
+	logPassthroughEnd(ctx, logger, cfg.BuildCfg, "socks5", target, host, relayErr)
 	return true
 }
 

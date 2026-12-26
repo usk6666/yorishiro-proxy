@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -59,7 +60,42 @@ func newUpstreamProxyWarnLimiter() *upstreamProxyWarnLimiter {
 // logged at Warn, with the number of failures suppressed since the key's
 // previous Warn.
 func (l *upstreamProxyWarnLimiter) observe(key string) (warn bool, suppressed int64) {
-	return true, 0 // USK-1483 red scaffold
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	e, ok := l.entries[key]
+	if !ok {
+		if len(l.entries) >= l.maxKeys {
+			l.sweepLocked(now)
+		}
+		if len(l.entries) >= l.maxKeys {
+			key = upstreamProxyWarnOverflowKey
+			e, ok = l.entries[key]
+		}
+		if !ok {
+			e = &upstreamProxyWarnEntry{}
+			l.entries[key] = e
+		}
+	}
+	if e.lastWarn.IsZero() || now.Sub(e.lastWarn) >= l.window {
+		suppressed = e.suppressed
+		e.lastWarn = now
+		e.suppressed = 0
+		return true, suppressed
+	}
+	e.suppressed++
+	return false, 0
+}
+
+// sweepLocked drops every key whose window has passed. Its next failure
+// warns as a first one; a suppressed count it still held is dropped with
+// it (each suppressed failure already has its Debug line). l.mu is held.
+func (l *upstreamProxyWarnLimiter) sweepLocked(now time.Time) {
+	for k, e := range l.entries {
+		if now.Sub(e.lastWarn) >= l.window {
+			delete(l.entries, k)
+		}
+	}
 }
 
 // upstreamProxyWarnLimiter returns c's limiter, creating it on first use.
@@ -81,6 +117,39 @@ func (c *BuildConfig) upstreamProxyWarnLimiter() *upstreamProxyWarnLimiter {
 // one; for any other error it logs nothing, leaving the caller's own Debug
 // line as the only record. via names the entry point and is omitted when
 // empty (the logger already carries it).
+//
+// A dial canceled by its context (client gone, listener stopping) is not
+// reported; a timeout towards the proxy is.
 func LogUpstreamProxyFailure(ctx context.Context, logger *slog.Logger, buildCfg *BuildConfig, via string, err error) bool {
-	return false // USK-1483 red scaffold
+	var pe *UpstreamProxyError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	if logger == nil || errors.Is(err, context.Canceled) {
+		return true
+	}
+	listener := ListenerNameFromContext(ctx)
+	warn, suppressed := true, int64(0)
+	if l := buildCfg.upstreamProxyWarnLimiter(); l != nil {
+		warn, suppressed = l.observe(listener + "\x00" + pe.Target)
+	}
+	if !warn {
+		return true
+	}
+	attrs := make([]any, 0, 14)
+	attrs = append(attrs, "listener", listener)
+	if via != "" {
+		attrs = append(attrs, "via", via)
+	}
+	attrs = append(attrs,
+		"target", pe.Target,
+		"upstream_proxy", pe.Proxy,
+		"error", err.Error(),
+	)
+	if pe.StatusCode != 0 {
+		attrs = append(attrs, "status", pe.StatusCode)
+	}
+	attrs = append(attrs, "suppressed", suppressed)
+	logger.Warn(upstreamProxyWarnMessage, attrs...)
+	return true
 }

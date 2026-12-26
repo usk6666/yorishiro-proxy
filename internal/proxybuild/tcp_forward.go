@@ -478,6 +478,8 @@ func (m *Manager) handleTCPForwardConnWithOverride(
 	upstreamConn, upstreamSnap, derr := dialForwardUpstream(connCtx, entry, override, parentStack, connLogger)
 	if derr != nil {
 		connLogger.Debug("tcp forward upstream dial failed", "error", derr)
+		// USK-1483: connLogger already carries via=tcp-forward.
+		connector.LogUpstreamProxyFailure(connCtx, connLogger, parentStack.BuildConfig, "", derr)
 		// USK-916: TLS-dial failures (cert verify, handshake timeout, etc)
 		// should produce a state="error" Stream so MCP query("flows",
 		// filter:{state:"error"}) surfaces them. A plain TCP dial failure

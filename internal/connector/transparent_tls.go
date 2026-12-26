@@ -219,6 +219,8 @@ func (h *TransparentHandler) mitmFailed(ctx context.Context, pc *PeekConn, dst n
 	clientSide := errors.Is(err, ErrClientTLSMITMHandshake)
 	if !clientSide && isUpstreamTCPDialError(err) {
 		logger.Debug("transparent upstream dial failed", "error", err)
+		// USK-1483: logger already carries via=transparent.
+		LogUpstreamProxyFailure(ctx, logger, h.cfg.BuildCfg, "", err)
 		h.dialFailed(ctx, pc, dst, TransparentRouteTLS, err)
 		return
 	}
