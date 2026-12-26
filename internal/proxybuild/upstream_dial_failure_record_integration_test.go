@@ -255,31 +255,43 @@ func TestProxybuild_UpstreamDialFailureRecord_TunnelInner(t *testing.T) {
 
 // TestProxybuild_UpstreamDialFailureRecord_TCPForward is test-plan 4: a
 // tcp_forwards connection whose plain upstream dial fails is closed and
-// leaves one upstream_dial_failed Stream carrying the forward tags.
+// leaves one upstream_dial_failed Stream carrying the forward tags. A
+// tls: true forward whose client negotiates h2 keeps the client leg's
+// https scheme and the declared forward_protocol (review F-1).
 func TestProxybuild_UpstreamDialFailureRecord_TCPForward(t *testing.T) {
 	cases := []struct {
 		proto     string
 		clientTLS bool
+		alpn      string // client ALPN offer when clientTLS
 		wantProto string
 		wantSch   string
 	}{
 		{proto: "http", wantProto: "http", wantSch: "http"},
 		{proto: "raw", wantProto: "raw", wantSch: "http"},
 		{proto: "http2", wantProto: "http", wantSch: "http"},
-		{proto: "http", clientTLS: true, wantProto: "http", wantSch: "https"},
+		{proto: "http", clientTLS: true, alpn: "http/1.1", wantProto: "http", wantSch: "https"},
+		{proto: "http2", clientTLS: true, alpn: "h2", wantProto: "http", wantSch: "https"},
+		{proto: "auto", clientTLS: true, alpn: "h2", wantProto: "http", wantSch: "https"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.proto+"/tls="+strconv.FormatBool(tc.clientTLS), func(t *testing.T) {
+		t.Run(tc.proto+"/tls="+strconv.FormatBool(tc.clientTLS)+"/"+tc.alpn, func(t *testing.T) {
 			dead, f := startDeadTargetForward(t, &config.ForwardConfig{Protocol: tc.proto, TLS: tc.clientTLS})
 			if tc.clientTLS {
 				tconn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", f.fwdAddr, &tls.Config{
 					InsecureSkipVerify: true, //nolint:gosec // proxy's ephemeral MITM CA
 					ServerName:         "127.0.0.1",
-					NextProtos:         []string{"http/1.1"},
+					NextProtos:         []string{tc.alpn},
 				})
 				if err == nil {
 					t.Cleanup(func() { _ = tconn.Close() })
-					_, _ = io.WriteString(tconn, "GET /usk1482 HTTP/1.1\r\nHost: dead\r\n\r\n")
+					if got := tconn.ConnectionState().NegotiatedProtocol; got != tc.alpn {
+						t.Fatalf("negotiated ALPN = %q, want %q", got, tc.alpn)
+					}
+					probe := "GET /usk1482 HTTP/1.1\r\nHost: dead\r\n\r\n"
+					if tc.alpn == "h2" {
+						probe = string(h2Preface)
+					}
+					_, _ = io.WriteString(tconn, probe)
 					_ = tconn.SetReadDeadline(time.Now().Add(5 * time.Second))
 					_, _ = io.ReadAll(tconn)
 				}
