@@ -130,7 +130,9 @@ type writeGoAway struct {
 // USK-1166: the writer never blocks on flow control. DATA that does not fit
 // the peer's windows is parked per stream (see writeSched) and resumed when
 // windowUpdated fires; the same signal carries stream resets recorded by the
-// reader and stream receive credit handed over by consumers (USK-1399). Writes still parked at exit are failed with ErrWriterClosed by
+// reader, connection receive credit handed over by the reader (USK-1418) and
+// stream receive credit handed over by consumers (USK-1399). Writes still
+// parked at exit are failed with ErrWriterClosed by
 // failParkedWrites, so the exit invariant above covers them too.
 func (l *Layer) writerLoop() {
 	defer close(l.writerDone)
@@ -277,6 +279,23 @@ func (l *Layer) writeStreamCredit(streamID, n uint32) {
 	}
 }
 
+// writeConnCredit returns n bytes of connection-level receive credit to the
+// peer: the coalesced credit the reader handed over with grantConnCredit
+// (USK-1418). As in handleWriteWindowUpdate the local window is raised
+// before the frame is written, so the peer can spend it the moment it reads
+// the frame. Writer goroutine only.
+func (l *Layer) writeConnCredit(n uint32) {
+	if err := l.conn.IncrementRecvWindow(n); err != nil {
+		return
+	}
+	if err := l.frameWriter.WriteWindowUpdate(0, n); err != nil {
+		return
+	}
+	if l.opts.afterWindowUpdateWrite != nil {
+		l.opts.afterWindowUpdateWrite(0)
+	}
+}
+
 func (l *Layer) handleWritePingAck(req *writePingAck) {
 	err := l.frameWriter.WritePing(true, req.data)
 	deliverDone(req.done, err)
@@ -284,6 +303,12 @@ func (l *Layer) handleWritePingAck(req *writePingAck) {
 
 func (l *Layer) handleWriteSettings(req *writeSettings) {
 	err := l.frameWriter.WriteSettings(req.params)
+	if !l.sched.settingsWritten {
+		// Credit held back until now goes out at the next applyPending;
+		// New queues the startup WINDOW_UPDATE right behind this request,
+		// so that dispatch follows at once.
+		l.sched.settingsWritten = true
+	}
 	deliverDone(req.done, err)
 }
 

@@ -355,6 +355,17 @@ type Layer struct {
 	shutdown     chan struct{}
 	shutdownOnce sync.Once
 
+	// closeConnOnce makes netConn.Close single-owner: Close and the stall
+	// teardown (abortStalledWriter) both close it (USK-1418). closeConnErr
+	// is the result of that one Close.
+	closeConnOnce sync.Once
+	closeConnErr  error
+	// writerStalled is set by abortStalledWriter: the writer made no
+	// progress for readerEnqueueTimeout while the reader had a frame to
+	// send, and the connection is being ended (USK-1418). The reader
+	// returns at its next check.
+	writerStalled atomic.Bool
+
 	// goAwayObsMu protects goAwayObs and goAwayHit. Held only briefly:
 	//   - registration / cancellation: append / O(N) pointer-identity scan
 	//     over a list whose typical length is 1-4 (one per CONNECT sharing
@@ -867,6 +878,11 @@ const defaultLargeStreamWindow = 16 * 1024 * 1024
 const closeDrainTimeout = 100 * time.Millisecond
 
 // Channels yields one event-granular Channel per HTTP/2 stream.
+//
+// The reader goroutine hands each new peer stream over on this channel
+// (capacity 8) and waits while it is full, so the caller must drain it in a
+// loop and do no per-stream work in the receive loop — hand each Channel to
+// its own goroutine (USK-1418).
 func (l *Layer) Channels() <-chan layer.Channel { return l.channelOut }
 
 // OpenStream returns a new client-initiated stream Channel. Only valid
@@ -976,7 +992,7 @@ func (l *Layer) close(waitIdle bool) error {
 	case <-l.writerDone:
 	case <-time.After(closeDrainTimeout):
 	}
-	closeErr := l.netConn.Close()
+	closeErr := l.closeNetConn()
 	<-l.writerDone
 	<-l.readerDone
 	if waitIdle && l.idleDone != nil {
@@ -1025,29 +1041,83 @@ func (l *Layer) enqueueWrite(req writeRequest) {
 	}
 }
 
+// readerEnqueueTimeoutDefault bounds how long the reader waits for
+// writer-queue space for a frame it must send (USK-1418). The writer only
+// fails to drain the queue when a socket write blocks, i.e. the peer stopped
+// reading; once it has made no progress for this long the connection is
+// ended. Not user-configurable.
+const readerEnqueueTimeoutDefault = 30 * time.Second
+
 // errWriterStalled is the reader error recorded when the writer made no
 // progress for readerEnqueueTimeout while the reader had a frame to send
 // (USK-1418).
 var errWriterStalled = errors.New("http2: peer stopped reading; writer made no progress")
 
-// readerEnqueue queues a frame the reader goroutine must send (a PING or
-// SETTINGS ACK, RST_STREAM, GOAWAY).
+// readerEnqueueTimeout returns the reader's writer-queue wait bound.
+func (l *Layer) readerEnqueueTimeout() time.Duration {
+	if l.opts.readerEnqueueTimeout > 0 {
+		return l.opts.readerEnqueueTimeout
+	}
+	return readerEnqueueTimeoutDefault
+}
+
+// readerEnqueue queues a frame the reader goroutine must send and cannot
+// coalesce or drop: a PING ACK (RFC 9113 §6.7: identical payload) or
+// SETTINGS ACK (§6.5.3: immediately, in order), RST_STREAM, GOAWAY. The
+// reader must not wait on the writer without bound (USK-1418): a writer
+// stuck in a socket write on a peer that stopped reading would otherwise
+// stop every other stream on the connection, and a pooled upstream Layer
+// would still look healthy. So the wait is bounded by
+// readerEnqueueTimeout; when it expires the connection is ended
+// (abortStalledWriter). Reader goroutine only.
 func (l *Layer) readerEnqueue(req writeRequest) {
-	select {
-	case <-l.writerDone:
-		failWriteRequest(req, ErrWriterClosed)
+	d := l.readerEnqueueTimeout()
+	if _, timedOut := l.enqueueWriteWait(req, d, l.opts.beforeReaderEnqueueWait); timedOut {
+		l.abortStalledWriter(d)
+	}
+}
+
+// abortStalledWriter ends the connection after the writer made no progress
+// for timeout while the reader had a frame to send (USK-1418). It records
+// errWriterStalled as the reader error unless an earlier one (the
+// ConnError handleReadError is answering) is already recorded, fails every
+// open stream with ErrorAborted so its flow is recorded as an error, closes
+// shutdown and closes the connection: that unblocks the writer's socket
+// write, its drain fails the pending writes, and the reader returns at its
+// next check. Channels() is closed by broadcastShutdown when the reader
+// exits, and IsShutdown reports true, so pools evict the Layer. No GOAWAY is
+// sent: the peer is not reading, and this is not a protocol error.
+//
+// Reader goroutine only. Idempotent.
+func (l *Layer) abortStalledWriter(timeout time.Duration) {
+	if !l.writerStalled.CompareAndSwap(false, true) {
 		return
-	default:
 	}
-	select {
-	case l.writerQueue <- req:
-		return
-	default:
+	l.lastErrMu.Lock()
+	if l.lastErr == nil {
+		l.lastErr = errWriterStalled
 	}
-	if l.opts.beforeReaderEnqueueWait != nil {
-		l.opts.beforeReaderEnqueueWait()
-	}
-	l.enqueueWrite(req)
+	l.lastErrMu.Unlock()
+	slog.Warn("http2: peer stopped reading; ending connection",
+		slog.String("role", l.role.String()),
+		slog.String("conn_stream_id", l.streamID),
+		slog.Duration("timeout", timeout),
+		slog.Int("queue_len", len(l.writerQueue)),
+	)
+	l.failOpenStreams(&layer.StreamError{
+		Code:   layer.ErrorAborted,
+		Reason: fmt.Sprintf("http2: peer stopped reading; writer made no progress for %v", timeout),
+	})
+	l.shutdownOnce.Do(func() { close(l.shutdown) })
+	_ = l.closeNetConn()
+}
+
+// closeNetConn closes the underlying connection exactly once and returns
+// the result of that Close (USK-1418: Close and abortStalledWriter share
+// it).
+func (l *Layer) closeNetConn() error {
+	l.closeConnOnce.Do(func() { l.closeConnErr = l.netConn.Close() })
+	return l.closeConnErr
 }
 
 // enqueueWriteBounded is enqueueWrite for callers that must not wait
@@ -1056,28 +1126,42 @@ func (l *Layer) readerEnqueue(req writeRequest) {
 // ErrWriterClosed. Used by Close (USK-1180), which runs before shutdown is
 // closed and therefore cannot rely on enqueueWrite's `<-l.shutdown` escape.
 func (l *Layer) enqueueWriteBounded(req writeRequest, d time.Duration) bool {
+	ok, _ := l.enqueueWriteWait(req, d, nil)
+	return ok
+}
+
+// enqueueWriteWait waits at most d for the writer to accept req. It reports
+// whether req was queued and, if not, whether the wait timed out (as opposed
+// to the writer exiting or shutdown closing). A request not queued is failed
+// with ErrWriterClosed. beforeWait, if non-nil, runs when the queue is
+// found full, before the wait starts (test seam).
+func (l *Layer) enqueueWriteWait(req writeRequest, d time.Duration, beforeWait func()) (ok, timedOut bool) {
 	select {
 	case <-l.writerDone:
 		failWriteRequest(req, ErrWriterClosed)
-		return false
+		return false, false
 	default:
 	}
 	select {
 	case l.writerQueue <- req:
-		return true
+		return true, false
 	default:
+	}
+	if beforeWait != nil {
+		beforeWait()
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case l.writerQueue <- req:
-		return true
+		return true, false
 	case <-l.writerDone:
 	case <-l.shutdown:
 	case <-timer.C:
+		timedOut = true
 	}
 	failWriteRequest(req, ErrWriterClosed)
-	return false
+	return false, timedOut
 }
 
 // failWriteRequest delivers err on the done channel of whichever sub-request

@@ -24,6 +24,11 @@ func (l *Layer) readerLoop() {
 	for {
 		f, err := l.frameReader.ReadFrame()
 		if err != nil {
+			if l.writerStalled.Load() {
+				// The stall teardown closed the connection under the
+				// read; it already recorded the reader error.
+				return
+			}
 			l.handleReadError(l.frameSizeConnError(err))
 			return
 		}
@@ -38,11 +43,17 @@ func (l *Layer) readerLoop() {
 				l.handleReadError(err)
 				return
 			}
+			if l.writerStalled.Load() {
+				return
+			}
 			continue
 		}
 
 		if err := l.handleStreamFrame(f); err != nil {
 			l.handleReadError(err)
+			return
+		}
+		if l.writerStalled.Load() {
 			return
 		}
 	}
@@ -547,13 +558,12 @@ func (l *Layer) resetStreamQueueFull(ch *channel, res pushResult) {
 	})
 }
 
-// connWindowUpdate enqueues a connection-level WINDOW_UPDATE returning n
-// bytes of DATA that arrived (RFC-001 §9.1 point 2). No-op for n == 0.
+// connWindowUpdate returns n bytes of DATA that arrived as connection
+// credit (RFC-001 §9.1 point 2). The credit is handed to the writer
+// coalesced and never waits for writer-queue space, so a peer that stops
+// reading cannot stall the reader with DATA (USK-1418). No-op for n == 0.
 func (l *Layer) connWindowUpdate(n uint32) {
-	if n == 0 {
-		return
-	}
-	l.enqueueWrite(writeRequest{windowUpdate: &writeWindowUpdate{streamID: 0, increment: n}})
+	l.grantConnCredit(n)
 }
 
 func (l *Layer) handleStreamRST(f *frame.Frame) error {
@@ -941,7 +951,9 @@ func (l *Layer) handleReadError(err error) {
 		// enqueue: either that HEADERS is queued ahead of this GOAWAY, or
 		// Send observes the flag and refuses. The enqueue itself stays
 		// outside l.mu so a full writer queue cannot block Close (which
-		// takes l.mu before closing shutdown).
+		// takes l.mu before closing shutdown), and is bounded by
+		// readerEnqueueTimeout (USK-1418): if the writer cannot take it,
+		// the stall teardown ends the connection and lastErr keeps err.
 		l.mu.Lock()
 		l.conn.MarkGoAwaySent(last)
 		l.mu.Unlock()
