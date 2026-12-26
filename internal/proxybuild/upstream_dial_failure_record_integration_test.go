@@ -271,11 +271,12 @@ func TestProxybuild_UpstreamDialFailureRecord_TCPForward(t *testing.T) {
 				_, _ = c.Write(probe)
 				readClosedNoBytes(t, c, 5*time.Second)
 			}
-			_, port, _ := net.SplitHostPort(f.fwdAddr)
+			// forward_port is the tcp_forwards config key (startScopeForward
+			// registers the entry under "0"), as on the scope refusal Stream.
 			checkDialFailureStreams(t, f.store, dialFailureWant{
 				protocol: tc.wantProto, scheme: tc.wantSch, via: "tcp-forward", target: dead,
 				errContains: "refused",
-				extraTags:   map[string]string{"forward_port": port, "forward_protocol": tc.proto},
+				extraTags:   map[string]string{"forward_port": "0", "forward_protocol": tc.proto},
 			})
 		})
 	}
