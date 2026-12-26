@@ -212,6 +212,6 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 
 	duration := time.Since(start)
 	result := s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration)
-	result.Warnings = meta.Warnings
+	result.Warnings = append(meta.Warnings, resendHTTPResponseTruncatedWarnings(respEnv)...)
 	return nil, result, nil
 }

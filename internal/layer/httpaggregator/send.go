@@ -163,6 +163,14 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 // teardown resets this stream with the upstream's code (CANCEL for a
 // close). Send returns nil, not an error: an error would replace that
 // upstream error as the session's outcome.
+//
+// Invariant: whoever produces a buffered Receive message carrying
+// AnomalyTruncatedBody must make its next Next return a terminal error, so
+// the session resets this client stream. Today emitTruncated (phaseTerminated
+// with termErr) and gRPC-Web's carryTruncatedBody (the inner aggregator's
+// terminal error follows) both do. A path that forwarded such a message
+// without that error would leave the client stream with neither a response
+// nor RST_STREAM until a timeout.
 func withholdTruncated(ctx context.Context, env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
 	if env.Direction != envelope.Receive || msg.BodyStream != nil || !hasTruncatedBody(msg.Anomalies) {
 		return false
