@@ -423,6 +423,16 @@ func TestResendHTTP_H2Flow_UpstreamCutMidBody(t *testing.T) {
 	if out.StatusCode != 200 || out.Body != "h2-partial" {
 		t.Errorf("result = %d %q, want 200 %q", out.StatusCode, out.Body, "h2-partial")
 	}
+	// The agent must be told the response was cut without querying the flow.
+	var warned int
+	for _, w := range out.Warnings {
+		if strings.Contains(w, "response body was truncated") {
+			warned++
+		}
+	}
+	if warned != 1 {
+		t.Errorf("warnings = %q, want exactly one response-truncated warning", out.Warnings)
+	}
 	flows, err := store.GetFlows(context.Background(), out.StreamID, flow.FlowListOptions{WireLevel: flow.WireLevelSemantic})
 	if err != nil {
 		t.Fatalf("GetFlows: %v", err)
