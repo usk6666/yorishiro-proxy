@@ -878,7 +878,7 @@ func (l *Layer) receiveOne(head *channel) bool {
 		return false
 	}
 
-	env, isInformational, truncated, stream, perr := head.parseResponse()
+	env, isInformational, endErr, stream, perr := head.parseResponse()
 	if perr != nil {
 		if errors.Is(perr, io.EOF) && head.requestSent.Load() {
 			// USK-1229: the upstream closed after a request was written
@@ -897,24 +897,8 @@ func (l *Layer) receiveOne(head *channel) bool {
 		l.failPending(perr)
 		return false
 	}
-	if truncated {
-		// USK-1229: the upstream closed mid-body. Deliver the response as
-		// received (the client gets exactly those bytes), then end the
-		// exchange with an aborted error; the connection is gone, so every
-		// request pipelined behind it fails the same way.
-		slog.Debug("http1: upstream closed the connection mid-body",
-			"stream_id", l.streamID)
-		se := &layer.StreamError{
-			Code:   layer.ErrorAborted,
-			Reason: "http1: upstream closed the connection mid-body",
-		}
-		head.postFinalErr.Store(se)
-		// Dead before delivering, so an owner that checks Retired once
-		// this response was written already sees the conn as gone.
-		l.markDead("upstream closed mid-body", se)
-		head.deliverResponse(env, nil)
-		_ = l.popPending()
-		l.failPending(se)
+	if endErr != nil {
+		l.receiveEnding(head, env, endErr)
 		return false
 	}
 	if !isInformational && head.rawWinsSent.Load() {
@@ -927,6 +911,28 @@ func (l *Layer) receiveOne(head *channel) bool {
 		return l.receiveStreamed(head, env, stream)
 	}
 	return l.receiveBuffered(head, env, isInformational)
+}
+
+// receiveEnding delivers a buffered response after which the connection
+// cannot carry another one, then ends the exchange with se: the upstream
+// closed mid-body (USK-1229: the response is delivered as received, so the
+// client gets exactly those bytes) or the body exceeded max_body_size
+// (USK-1486: delivered with its leading bytes so it is recorded; the
+// client-facing Send withholds it). Every request pipelined behind it
+// fails the same way.
+func (l *Layer) receiveEnding(head *channel, env *envelope.Envelope, se *layer.StreamError) {
+	slog.Debug("http1: buffered response ends the upstream connection",
+		"stream_id", l.streamID, "reason", se.Reason)
+	head.postFinalErr.Store(se)
+	// Dead before delivering, so an owner that checks Retired once this
+	// response was written already sees the conn as gone.
+	l.markDead(se.Reason, se)
+	if !head.deliverResponse(env, nil) {
+		// Never handed out (the Channel closed): its buffers are ours.
+		env.ReleaseBuffers()
+	}
+	_ = l.popPending()
+	l.failPending(se)
 }
 
 // receiveBuffered delivers a response whose body was read whole (or that

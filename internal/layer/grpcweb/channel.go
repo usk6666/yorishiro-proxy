@@ -323,6 +323,17 @@ func (c *channel) Next(ctx context.Context) (*envelope.Envelope, error) {
 			return nil, se
 		}
 
+		if overMaxBodySize(env, httpMsg) {
+			// USK-1486: a buffered response over max_body_size carries only
+			// its leading bytes, and the inner Channel's next Next returns
+			// the terminal error. It is not split into gRPC-Web events, so
+			// the client wire is unchanged (no response, then the session
+			// resets / closes) — recording the partial as gRPC-Web flows
+			// is a known gap (RFC-001 §3.2.1).
+			env.ReleaseBuffers()
+			continue
+		}
+
 		err = c.refillFromHTTPMessage(ctx, env, httpMsg)
 		// The inbound HTTPMessage never reaches the session, which only
 		// sees the gRPC-Web envelopes built from it, so this Layer owns
@@ -1272,6 +1283,20 @@ func shouldEmbedTrailer(dir envelope.Direction, env *envelope.Envelope, m *envel
 func hasMalformedBodyAnomaly(anomalies []envelope.Anomaly) bool {
 	_, ok := envelope.MalformedGRPCWebBodyAnomaly(anomalies)
 	return ok
+}
+
+// overMaxBodySize reports whether env is an inner buffered response whose
+// body exceeded max_body_size (AnomalyBodyTooLarge, USK-1486).
+func overMaxBodySize(env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
+	if env.Direction != envelope.Receive || msg.BodyStream != nil {
+		return false
+	}
+	for _, a := range msg.Anomalies {
+		if a.Type == envelope.AnomalyBodyTooLarge {
+			return true
+		}
+	}
+	return false
 }
 
 // carryTruncatedBody copies a body-truncation anomaly (HTTP/1.x

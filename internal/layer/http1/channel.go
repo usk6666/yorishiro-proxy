@@ -980,6 +980,9 @@ func (c *channel) Send(ctx context.Context, env *envelope.Envelope) error {
 	switch c.direction {
 	case envelope.Send:
 		// Server-facing layer: Next parsed a request, Send writes the response.
+		if withholdOverMaxResponse(ctx, env, msg) {
+			return nil
+		}
 		if err := c.sendResponse(msg, env); err != nil {
 			return err
 		}
@@ -1354,7 +1357,11 @@ func (c *channel) bufferRequestBody(rawReq *parser.RawRequest, env *envelope.Env
 // stream is non-nil when the body is streamed (USK-1409, [WithResponseBodyMode]):
 // env then carries HTTPMessage.BodyStream and the body is read by its
 // consumer; the caller must not parse the next response before stream.done.
-func (c *channel) parseResponse() (env *envelope.Envelope, isInformational, truncated bool, stream *h1BodySource, err error) {
+//
+// endErr non-nil means the buffered response env ends the exchange: the
+// receive loop delivers it, then fails the exchange with endErr (see
+// responseEndErr).
+func (c *channel) parseResponse() (env *envelope.Envelope, isInformational bool, endErr *layer.StreamError, stream *h1BodySource, err error) {
 	rawResp, err := parser.ParseResponseWithOptions(c.layer.reader, parser.ParseOptions{
 		MaxRawCapture: c.bodyOpts.maxRawCapture,
 		// USK-1229 review F-1: the paired request's method makes a HEAD
@@ -1365,27 +1372,24 @@ func (c *channel) parseResponse() (env *envelope.Envelope, isInformational, trun
 	})
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, false, false, nil, io.EOF
+			return nil, false, nil, nil, io.EOF
 		}
-		return nil, false, false, nil, fmt.Errorf("http1: parse response: %w", err)
+		return nil, false, nil, nil, fmt.Errorf("http1: parse response: %w", err)
 	}
 
 	unbuffered, prefix, err := c.unbufferedResponse(rawResp)
 	if err != nil {
-		return nil, false, false, nil, err
+		return nil, false, nil, nil, err
 	}
 	if unbuffered != nil {
-		return unbuffered.env, false, false, unbuffered.src, nil
+		return unbuffered.env, false, nil, unbuffered.src, nil
 	}
 
 	bb, body, anomalies, trailers, err := c.assembleResponseBody(rawResp, prefix)
 	if err != nil {
-		return nil, false, false, nil, err
+		return nil, false, nil, nil, err
 	}
-	truncAnomaly, truncated := bodyTruncationAnomaly(rawResp.Body)
-	if truncated {
-		anomalies = append(anomalies, truncAnomaly)
-	}
+	anomalies, endErr = responseEndErr(rawResp.Body, anomalies)
 	defer func() {
 		if err != nil && bb != nil {
 			_ = bb.Release()
@@ -1414,7 +1418,7 @@ func (c *channel) parseResponse() (env *envelope.Envelope, isInformational, trun
 	emitSeq, isInformational := c.advanceResponseSequence(rawResp.StatusCode)
 	if isInformational {
 		// 1xx responses have no body (RFC 9112 §6.3); never truncated.
-		truncated = false
+		endErr = nil
 	} else {
 		c.respCloseDelimited = c.responseFraming(rawResp).CloseDelimited
 	}
@@ -1453,7 +1457,7 @@ func (c *channel) parseResponse() (env *envelope.Envelope, isInformational, trun
 	}
 
 	c.recordEmittedFlowID(env.FlowID)
-	return env, isInformational, truncated, nil, nil
+	return env, isInformational, endErr, nil, nil
 }
 
 // unbufferedResponse handles the responses whose body is not drained here:
@@ -1772,6 +1776,25 @@ func hasAnomalyType(anomalies []envelope.Anomaly, typ envelope.AnomalyType) bool
 		}
 	}
 	return false
+}
+
+// responseEndErr returns the error that ends the exchange once a buffered
+// response is delivered, with anomalies updated: a body over max_body_size
+// (USK-1486; assembleResponseBody added BodyTooLarge — the client-facing
+// Send withholds the response) or an upstream that closed the connection
+// mid-body (USK-1229; AnomalyTruncatedBody is appended — the client gets
+// exactly the bytes received). nil when the body ended normally.
+func responseEndErr(parserBody io.Reader, anomalies []envelope.Anomaly) ([]envelope.Anomaly, *layer.StreamError) {
+	if hasAnomalyType(anomalies, envelope.AnomalyBodyTooLarge) {
+		return anomalies, bodyTooLargeStreamError()
+	}
+	if a, ok := bodyTruncationAnomaly(parserBody); ok {
+		return append(anomalies, a), &layer.StreamError{
+			Code:   layer.ErrorAborted,
+			Reason: "http1: upstream closed the connection mid-body",
+		}
+	}
+	return anomalies, nil
 }
 
 // bodyTruncationAnomaly returns the AnomalyTruncatedBody anomaly when the
@@ -2588,10 +2611,11 @@ func (c *channel) assembleResponseBody(rawResp *parser.RawResponse, probe *probe
 	bb, body, err := c.drainBody(rawResp.Body, probe)
 	var tooLarge *bodyTooLargeError
 	if errors.As(err, &tooLarge) {
-		// A buffered response over max_body_size still fails the
-		// exchange (USK-1422 records only the request side).
-		tooLarge.release()
-		err = tooLarge.streamError()
+		// USK-1486: a buffered response over max_body_size is emitted with
+		// its leading max_body_size bytes (the buffer moves to the
+		// message) and the raw bytes read so far, so it is recorded; the
+		// exchange then ends with the internal error (responseEndErr).
+		bb, body, err = tooLarge.bb, tooLarge.body, nil
 	}
 	if err != nil {
 		// USK-772: same rationale as parseRequest — release any spilled
@@ -2607,12 +2631,19 @@ func (c *channel) assembleResponseBody(rawResp *parser.RawResponse, probe *probe
 	rawResp.RawBody, rawResp.RawBodyBuffer, rawResp.RawBodyTruncated = extractRawBody(rawResp.Body)
 
 	var anomalies []envelope.Anomaly
+	if tooLarge != nil {
+		anomalies = append(anomalies, tooLarge.anomaly())
+	}
 	if rawResp.RawBodyTruncated {
 		cap := capForTruncationDetail(c.bodyOpts, rawResp.RawBodyBuffer != nil)
 		anomalies = append(anomalies, envelope.Anomaly{
 			Type:   envelope.AnomalyRawBodyTruncated,
 			Detail: fmt.Sprintf("RawBody capped at %d bytes", cap),
 		})
+	}
+	if tooLarge != nil {
+		// The body did not end: there are no trailers to read.
+		return bb, body, anomalies, nil, nil
 	}
 	trailers, trailerAnomalies := extractTrailers(rawResp.Body)
 	anomalies = append(anomalies, trailerAnomalies...)
