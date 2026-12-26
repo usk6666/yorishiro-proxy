@@ -365,9 +365,18 @@ func (a *aggregatorChannel) Next(ctx context.Context) (*envelope.Envelope, error
 		}
 	}
 
+	return a.collect(ctx)
+}
+
+// collect reads events until one complete HTTPMessage is aggregated or a
+// terminal error occurs.
+func (a *aggregatorChannel) collect(ctx context.Context) (*envelope.Envelope, error) {
 	for {
 		ev, err := a.nextEvent(ctx)
 		if err != nil {
+			if out := a.emitTruncated(ctx, err); out != nil {
+				return out, nil
+			}
 			return nil, err
 		}
 		out, done, aggErr := a.absorb(ctx, ev)
@@ -429,6 +438,44 @@ func (a *aggregatorChannel) settleStream(ctx context.Context, src *h2BodySource)
 		a.termErr = res.Err
 		return true, res.Err
 	}
+}
+
+// emitTruncated handles a buffered response whose upstream ended the stream
+// before END_STREAM (USK-1424): an RST_STREAM — NO_ERROR (io.EOF) or any
+// other code (*layer.StreamError) — or a dropped connection (io.EOF). The
+// partial message is emitted with AnomalyTruncatedBody, its body and raw
+// capture as collected so far, so RecordStep records the Receive Flow; the
+// aggregator terminates and its next Next returns the terminal error
+// (classifyBodyEnd), so the session ends the Stream in error and resets the
+// client with the upstream's code. The client-facing aggregator withholds
+// the truncated message (see Send).
+//
+// It returns nil — Next returns err unchanged — outside that case: on the
+// request side (RoleServer), with no body being collected, and when the
+// proxy ended the read itself (ctx cancelled, the aggregator closed), which
+// is not a truncation.
+func (a *aggregatorChannel) emitTruncated(ctx context.Context, err error) *envelope.Envelope {
+	if ctx.Err() != nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.role != RoleClient || a.phase != phaseCollectingBody || a.inflight == nil {
+		return nil
+	}
+	detail, truncated, endErr := classifyBodyEnd(err)
+	if !truncated {
+		return nil
+	}
+	a.inflightMsg.Anomalies = append(a.inflightMsg.Anomalies, envelope.Anomaly{Type: envelope.AnomalyTruncatedBody, Detail: detail})
+	// The body and raw capture move to the emitted envelope.
+	a.finalizeBodyLocked()
+	out := a.inflight
+	a.recordEmittedLocked(out)
+	a.resetLocked()
+	a.phase = phaseTerminated
+	a.termErr = endErr
+	return out
 }
 
 // nextEvent reads the next event envelope from the underlying Channel,

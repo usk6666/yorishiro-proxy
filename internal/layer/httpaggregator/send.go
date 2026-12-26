@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
@@ -66,6 +67,9 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 	if !ok {
 		return fmt.Errorf("httpaggregator: Send requires *HTTPMessage, got %T", env.Message)
 	}
+	if withholdTruncated(ctx, env, msg) {
+		return nil
+	}
 	if msg.BodyStream != nil {
 		// USK-1401: Send owns a streamed body from here and closes it on
 		// every exit (a no-op once it ended), so its producer is released
@@ -105,12 +109,7 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 	// aggregator (which owns the HTTPMessage envelope on Send) is the
 	// natural attachment point — the inner h2 channel only sees event
 	// envelopes.
-	if stripped := connectionSpecificHeadersInSend(msg.Headers); len(stripped) > 0 {
-		msg.Anomalies = append(msg.Anomalies, envelope.Anomaly{
-			Type:   envelope.H2ConnectionSpecificHeaderStrippedOnSend,
-			Detail: strings.Join(stripped, ", "),
-		})
-	}
+	noteStrippedHeaders(msg)
 
 	// 1. HEADERS event.
 	hdrEvt := &http2.H2HeadersEvent{
@@ -154,6 +153,34 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 		return nil
 	}
 	return a.sendBodyAndTrailers(ctx, env, msg, hasBody, hasTrailers)
+}
+
+// withholdTruncated reports whether Send must write nothing for env: a
+// buffered response the upstream cut before END_STREAM (USK-1424). The
+// proxy never synthesizes a response the upstream did not complete, and on
+// HTTP/2 a body cannot be ended short without looking complete. The
+// upstream's next Next returns the terminal error, and the session's
+// teardown resets this stream with the upstream's code (CANCEL for a
+// close). Send returns nil, not an error: an error would replace that
+// upstream error as the session's outcome.
+func withholdTruncated(ctx context.Context, env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
+	if env.Direction != envelope.Receive || msg.BodyStream != nil || !hasTruncatedBody(msg.Anomalies) {
+		return false
+	}
+	slog.DebugContext(ctx, "httpaggregator: truncated buffered response withheld from the client",
+		"stream_id", env.StreamID, "status", msg.Status)
+	return true
+}
+
+// noteStrippedHeaders records, as an H2ConnectionSpecificHeaderStrippedOnSend
+// anomaly on msg, the connection-specific headers the wire encoder drops.
+func noteStrippedHeaders(msg *envelope.HTTPMessage) {
+	if stripped := connectionSpecificHeadersInSend(msg.Headers); len(stripped) > 0 {
+		msg.Anomalies = append(msg.Anomalies, envelope.Anomaly{
+			Type:   envelope.H2ConnectionSpecificHeaderStrippedOnSend,
+			Detail: strings.Join(stripped, ", "),
+		})
+	}
 }
 
 // capturePairedRequest records the request line a RoleClient aggregator
@@ -470,6 +497,16 @@ func hasSSEContentType(headers []envelope.KeyValue) bool {
 		}
 		ct = strings.TrimSpace(ct)
 		if strings.EqualFold(ct, "text/event-stream") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTruncatedBody reports whether anomalies mark the body truncated.
+func hasTruncatedBody(anomalies []envelope.Anomaly) bool {
+	for _, a := range anomalies {
+		if a.Type == envelope.AnomalyTruncatedBody {
 			return true
 		}
 	}
