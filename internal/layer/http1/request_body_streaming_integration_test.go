@@ -392,3 +392,105 @@ func TestHTTP1_RequestBodyStreaming_HeaderTransformVariants(t *testing.T) {
 		t.Fatal("upstream saw no request")
 	}
 }
+
+// TestHTTP1_BufferedRequest_ExpectContinue_ProxyContinue (USK-1420 Test
+// Plan #10): a request made buffered by a Safety body-target rule whose
+// strict client sends "Expect: 100-Continue" and waits gets the proxy's own
+// 100 Continue before the upstream received any byte. The upstream then
+// receives the head (Expect included) and body byte-identical, answers its
+// own 100 and a 200, and the client sees both 100s and the 200. The send
+// Flow records the client's bytes only, plus the ProxyContinue anomaly;
+// the receive Flows are the upstream's 100 and 200.
+func TestHTTP1_BufferedRequest_ExpectContinue_ProxyContinue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	const body = "hello"
+	upHead := make(chan string, 1)
+	upBody := make(chan string, 1)
+	target, _ := startGatedUpstream(t, func(c net.Conn, br *bufio.Reader) {
+		head, err := readRequestHeadRaw(br)
+		upHead <- head
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 100 Continue\r\n\r\n")
+		got, err := readFullWithin(c, br, len(body))
+		if err != nil {
+			upBody <- "error: " + err.Error()
+			return
+		}
+		upBody <- string(got)
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+	})
+	safety := httprules.NewSafetyEngine()
+	if err := safety.LoadPreset("destructive-sql"); err != nil {
+		t.Fatalf("LoadPreset: %v", err)
+	}
+	proxyAddr, store, _ := startRequestStreamingProxy(t, ctx, target, proxyOpts{safetyEngine: safety})
+
+	conn := connectThroughProxy(t, proxyAddr, target)
+	defer conn.Close()
+	head := fmt.Sprintf("PUT /upload HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nExpect: 100-Continue\r\nConnection: close\r\n\r\n", target, len(body))
+	if _, err := io.WriteString(conn, head); err != nil {
+		t.Fatalf("write head: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	interim, err := readRequestHeadRaw(br)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil || interim != "HTTP/1.1 100 Continue\r\n\r\n" {
+		t.Fatalf("interim response before the body = %q (err %v), want the proxy's HTTP/1.1 100 Continue", interim, err)
+	}
+	select {
+	case h := <-upHead:
+		t.Fatalf("upstream received %q before the client sent the body; the buffered request must not be forwarded early", h)
+	default:
+	}
+	if _, err := io.WriteString(conn, body); err != nil {
+		t.Fatalf("write body: %v", err)
+	}
+	select {
+	case h := <-upHead:
+		if h != head {
+			t.Errorf("upstream head = %q, want the client's head byte-identical %q", h, head)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream received no request")
+	}
+	if h := readHeadWithin(t, conn, br); h != "HTTP/1.1 100 Continue\r\n\r\n" {
+		t.Errorf("second response head = %q, want the upstream's 100 Continue relayed", h)
+	}
+	if h := readHeadWithin(t, conn, br); !strings.HasPrefix(h, "HTTP/1.1 200 OK\r\n") {
+		t.Fatalf("final response head = %q, want 200", h)
+	}
+	select {
+	case got := <-upBody:
+		if got != body {
+			t.Errorf("upstream body = %q, want %q", got, body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream did not finish")
+	}
+
+	st := waitStreamState(t, store, "complete")
+	if st.Protocol != "http" {
+		t.Errorf("stream Protocol = %q, want http", st.Protocol)
+	}
+	sends := waitFlowsByDirection(t, store, "send", 1)
+	if len(sends) != 1 {
+		t.Fatalf("send flows = %d, want 1", len(sends))
+	}
+	if got := string(sends[0].RawBytes); got != head+body {
+		t.Errorf("send RawBytes = %q, want exactly the client's bytes %q", got, head+body)
+	}
+	if got := sends[0].Metadata["http_anomaly_proxy_continue"]; got != "HTTP/1.1 100 Continue" {
+		t.Errorf("send Metadata[http_anomaly_proxy_continue] = %q, want %q", got, "HTTP/1.1 100 Continue")
+	}
+	var statuses []int
+	for _, fl := range waitFlowsByDirection(t, store, "receive", 2) {
+		statuses = append(statuses, fl.StatusCode)
+	}
+	if len(statuses) != 2 || statuses[0] != 100 || statuses[1] != 200 {
+		t.Errorf("receive flow statuses = %v, want [100 200] (the upstream's 100 and 200; no flow for the proxy's 100)", statuses)
+	}
+}
