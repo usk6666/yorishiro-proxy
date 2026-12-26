@@ -323,8 +323,25 @@ func TestChannelNext_ExpectContinue_KeepAliveOnePerExchange(t *testing.T) {
 	br := bufio.NewReader(client)
 
 	for i := 1; i <= 2; i++ {
-		ch := recvChannel(t, l, 5*time.Second)
-		res := nextAsync(ch)
+		// A keep-alive request's Channel is yielded only after the Layer
+		// parsed it, body included, so take it in the background.
+		type exchange struct {
+			ch layer.Channel
+			r  nextResult
+		}
+		exch := make(chan exchange, 1)
+		go func() {
+			select {
+			case ch, ok := <-l.Channels():
+				if !ok {
+					exch <- exchange{r: nextResult{err: io.EOF}}
+					return
+				}
+				exch <- exchange{ch: ch, r: <-nextAsync(ch)}
+			case <-time.After(10 * time.Second):
+				exch <- exchange{r: nextResult{err: errors.New("no Channel yielded")}}
+			}
+		}()
 		head := "POST /r" + strconv.Itoa(i) + " HTTP/1.1\r\nHost: example.test\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n"
 		if _, err := io.WriteString(client, head); err != nil {
 			t.Fatalf("request %d: write head: %v", i, err)
@@ -336,7 +353,14 @@ func TestChannelNext_ExpectContinue_KeepAliveOnePerExchange(t *testing.T) {
 		if _, err := io.WriteString(client, "hello"); err != nil {
 			t.Fatalf("request %d: write body: %v", i, err)
 		}
-		msg := requestMsg(t, awaitNext(t, res))
+		var e exchange
+		select {
+		case e = <-exch:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("request %d: Next did not return", i)
+		}
+		msg := requestMsg(t, e.r)
+		ch := e.ch
 		if n := countAnomaly(msg.Anomalies, anomalyProxyContinue); n != 1 {
 			t.Errorf("request %d: ProxyContinue count = %d, want 1", i, n)
 		}
