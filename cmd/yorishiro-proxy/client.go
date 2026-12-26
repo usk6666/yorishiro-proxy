@@ -1022,3 +1022,8 @@ func fetchToolSchema(ctx context.Context, session *gomcp.ClientSession, toolName
 	}
 	return nil
 }
+
+// parseServerAddr is a stub; implemented in the next commit.
+func parseServerAddr(raw string) (scheme, hostport string, err error) {
+	return "", "", fmt.Errorf("parseServerAddr %q: not implemented", raw)
+}
