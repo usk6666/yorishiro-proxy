@@ -585,3 +585,83 @@ func TestTransparentHandler_UpstreamProxyWarn(t *testing.T) {
 		}
 	})
 }
+
+// observeMany logs one hop failure per target on listener through
+// buildCfg and returns the Warn lines.
+func observeMany(t *testing.T, buildCfg *BuildConfig, listener string, targets []string) []string {
+	t.Helper()
+	logs, logger := testutil.NewCaptureLogger()
+	ctx := ContextWithListenerName(context.Background(), listener)
+	for _, target := range targets {
+		LogUpstreamProxyFailure(ctx, logger, buildCfg, "connect", &UpstreamProxyError{
+			Proxy: "http://127.0.0.1:3128", Target: target, StatusCode: 407, Err: errors.New("407"),
+		})
+	}
+	return warnLines(logs.Output())
+}
+
+// TestLogUpstreamProxyFailure_OverflowLabelled is the F-1 review fix: a
+// Warn from a bucket shared by several targets says so with overflow=true,
+// so its suppressed count is not read as a per-target count; per-target
+// Warns carry no overflow attribute.
+func TestLogUpstreamProxyFailure_OverflowLabelled(t *testing.T) {
+	buildCfg := &BuildConfig{}
+	l := buildCfg.upstreamProxyWarnLimiter()
+	l.now = newFakeClock().Now
+	l.maxKeys = 2
+	lines := observeMany(t, buildCfg, "L1", []string{"198.51.100.50:80", "198.51.100.51:80", "198.51.100.52:80", "198.51.100.53:80"})
+	if len(lines) != 3 {
+		t.Fatalf("%d Warns, want 3 (two per-target, one overflow); lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for i, line := range lines[:2] {
+		if strings.Contains(line, "overflow=") {
+			t.Errorf("per-target Warn %d %q has an overflow attribute", i, line)
+		}
+	}
+	for _, want := range []string{"overflow=true", "target=198.51.100.52:80", "listener=L1"} {
+		if !strings.Contains(lines[2], want) {
+			t.Errorf("overflow Warn %q lacks %q", lines[2], want)
+		}
+	}
+}
+
+// TestLogUpstreamProxyFailure_PerListenerTargetCap is the S-1 review fix:
+// a client rotating many distinct targets in one window gets at most 16
+// per-target Warns per listener (upstreamProxyWarnMaxTargetsPerListener)
+// plus one overflow Warn; another listener keeps its own budget, and the
+// budget refills after the window.
+func TestLogUpstreamProxyFailure_PerListenerTargetCap(t *testing.T) {
+	const wantPerTarget = 16 // upstreamProxyWarnMaxTargetsPerListener
+	buildCfg := &BuildConfig{}
+	clk := newFakeClock()
+	buildCfg.upstreamProxyWarnLimiter().now = clk.Now
+	targets := make([]string, 64)
+	for i := range targets {
+		targets[i] = fmt.Sprintf("198.51.100.%d:80", 100+i)
+	}
+	lines := observeMany(t, buildCfg, "L1", targets)
+	if len(lines) != wantPerTarget+1 {
+		t.Fatalf("%d Warns for %d distinct targets in one window, want %d", len(lines), len(targets), wantPerTarget+1)
+	}
+	for i, line := range lines[:wantPerTarget] {
+		if strings.Contains(line, "overflow=") {
+			t.Errorf("Warn %d %q has an overflow attribute, want a per-target Warn", i, line)
+		}
+	}
+	if last := lines[wantPerTarget]; !strings.Contains(last, "overflow=true") {
+		t.Errorf("Warn past the cap %q lacks overflow=true", last)
+	}
+	if got := observeMany(t, buildCfg, "L2", targets[:1]); len(got) != 1 || strings.Contains(got[0], "overflow=") {
+		t.Errorf("other listener Warns %q, want one per-target Warn", got)
+	}
+	clk.Advance(upstreamProxyWarnWindow)
+	got := observeMany(t, buildCfg, "L1", targets[wantPerTarget:wantPerTarget+2])
+	if len(got) != 2 {
+		t.Fatalf("%d Warns after the window, want 2 per-target Warns", len(got))
+	}
+	for _, line := range got {
+		if strings.Contains(line, "overflow=") {
+			t.Errorf("Warn after the window %q has an overflow attribute", line)
+		}
+	}
+}
