@@ -379,6 +379,15 @@ type innerDispatchConfig struct {
 	// dispatch is desired; nil falls back to bytechunk for h2c traffic.
 	OnHTTP2Stack OnHTTP2StackFunc
 
+	// Via names the tunnel entry point ("connect" or "socks5") for
+	// OnUpstreamDialFailure.
+	Via string
+
+	// OnUpstreamDialFailure is invoked after the tunnel of a plaintext
+	// inner protocol whose upstream dial failed has been closed
+	// (USK-1482). Nil disables — the failure is only logged.
+	OnUpstreamDialFailure OnUpstreamDialFailureFunc
+
 	// Logger receives diagnostic output. Nil uses slog.Default().
 	Logger *slog.Logger
 }
@@ -456,7 +465,7 @@ func dispatchInnerProtocol(
 		return true
 
 	case InnerHTTP1:
-		dispatchPlainInner(ctx, pc, target, cfg, logger, dispatchInnerHTTP1)
+		dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolHTTP, dispatchInnerHTTP1)
 		return false
 
 	case InnerH2C:
@@ -465,14 +474,14 @@ func dispatchInnerProtocol(
 			// connection is still observable.
 			logger.Debug("h2c inner detected but OnHTTP2Stack not wired; falling back to bytechunk",
 				"target", target)
-			dispatchPlainInner(ctx, pc, target, cfg, logger, dispatchInnerBytechunk)
+			dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolRaw, dispatchInnerBytechunk)
 			return false
 		}
-		dispatchPlainInner(ctx, pc, target, cfg, logger, dispatchInnerH2C)
+		dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolHTTP, dispatchInnerH2C)
 		return false
 
 	case InnerBytechunk:
-		dispatchPlainInner(ctx, pc, target, cfg, logger, dispatchInnerBytechunk)
+		dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolRaw, dispatchInnerBytechunk)
 		return false
 	}
 
@@ -491,24 +500,41 @@ type innerDispatcherFn func(
 	logger *slog.Logger,
 )
 
+// innerStreamProtocol is the Stream protocol family and scheme an inner
+// plaintext stack records under, used for its dial-failure Stream.
+type innerStreamProtocol struct {
+	protocol, scheme string
+}
+
+var (
+	// innerProtocolHTTP is HTTP/1.x and h2c: protocol http, scheme http.
+	innerProtocolHTTP = innerStreamProtocol{protocol: string(envelope.ProtocolHTTP), scheme: "http"}
+	// innerProtocolRaw is an opaque byte stream (bytechunk): raw, no scheme.
+	innerProtocolRaw = innerStreamProtocol{protocol: string(envelope.ProtocolRaw)}
+)
+
 // dispatchPlainInner is the shared "dial upstream then build stack" wrapper
 // used by HTTP/1.x, h2c, and bytechunk branches. It dials the upstream plain
 // TCP connection then delegates to the per-protocol dispatcher; on dial
 // failure it closes pc (the listener's defer would also close it, but
-// closing here makes the failure mode explicit).
+// closing here makes the failure mode explicit) and then reports the
+// failure to cfg.OnUpstreamDialFailure under proto (USK-1482).
 func dispatchPlainInner(
 	ctx context.Context,
 	pc *PeekConn,
 	target string,
 	cfg innerDispatchConfig,
 	logger *slog.Logger,
+	proto innerStreamProtocol,
 	dispatcher innerDispatcherFn,
 ) {
 	upstreamConn, err := dialPlainUpstream(ctx, target, cfg.BuildCfg)
 	if err != nil {
 		logger.Debug("inner plain upstream dial failed",
 			"target", target, "error", err)
+		remote := pc.RemoteAddr()
 		_ = pc.Close()
+		reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, cfg.Via, target, remote, proto.protocol, proto.scheme, err)
 		return
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,4 +208,26 @@ func indexOf(haystack, needle string) int {
 		}
 	}
 	return -1
+}
+
+// TestParseUpstreamProxy_ParseErrorRedactsUserinfo confirms a URL that
+// url.Parse rejects does not echo its userinfo in the returned error:
+// *url.Error quotes the raw URL verbatim, and the rotation path records
+// this error in Stream tags and logs (USK-1482 review S-1, CWE-532).
+func TestParseUpstreamProxy_ParseErrorRedactsUserinfo(t *testing.T) {
+	for _, raw := range []string{
+		"http://user:s3cretpw@proxy.example:%zz",
+		"socks5://s3cretpw@proxy.example:%zz",
+	} {
+		_, err := ParseUpstreamProxy(raw)
+		if err == nil {
+			t.Fatalf("ParseUpstreamProxy(%q) succeeded, want a parse error", raw)
+		}
+		if strings.Contains(err.Error(), "s3cretpw") {
+			t.Errorf("ParseUpstreamProxy(%q) error leaks the credential: %q", raw, err.Error())
+		}
+		if !strings.Contains(err.Error(), "proxy.example") {
+			t.Errorf("ParseUpstreamProxy(%q) error %q lost the host context", raw, err.Error())
+		}
+	}
 }

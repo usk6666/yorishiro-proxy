@@ -480,13 +480,16 @@ func (m *Manager) handleTCPForwardConnWithOverride(
 		connLogger.Debug("tcp forward upstream dial failed", "error", derr)
 		// USK-916: TLS-dial failures (cert verify, handshake timeout, etc)
 		// should produce a state="error" Stream so MCP query("flows",
-		// filter:{state:"error"}) surfaces them. Plain TCP dial failures
-		// stay silent (matches the pre-USK-916 raw forward behaviour where
-		// the connection drops before any Layer is constructed).
+		// filter:{state:"error"}) surfaces them. A plain TCP dial failure
+		// is recorded as an upstream_dial_failed Stream (USK-1482) after
+		// the client connection is closed.
 		if entry.fc != nil && entry.fc.UpstreamTLS {
 			if rec := buildTLSStackBuildErrorRecorder(parentStack.FlowStore, nil, parentListenerName, parentStack.BuildConfig, connLogger); rec != nil {
 				rec(connCtx, entry.target, derr)
 			}
+		} else {
+			_ = clientConn.Close()
+			recordTCPForwardDialFailure(connCtx, parentStack, entry, entry.fc, clientAddr, derr)
 		}
 		return
 	}

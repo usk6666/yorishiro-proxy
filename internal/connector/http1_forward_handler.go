@@ -73,6 +73,12 @@ type HTTP1ForwardHandlerConfig struct {
 	// answered 403 (USK-1403). Nil disables — the refusal is only logged.
 	OnGateRefusal OnGateRefusalFunc
 
+	// OnUpstreamDialFailure is invoked after a connection whose upstream
+	// dial failed — or whose upstream proxy rotation failed closed before
+	// the dial — has been answered 502 (USK-1482). Nil disables — the
+	// failure is only logged.
+	OnUpstreamDialFailure OnUpstreamDialFailureFunc
+
 	// ForwardAsReceived disables the forward-proxy egress form (USK-1117):
 	// when false (the default) the upstream request is origin-form without
 	// Proxy-Connection / Proxy-Authorization; when true it is relayed
@@ -278,6 +284,7 @@ func NewHTTP1ForwardHandler(cfg HTTP1ForwardHandlerConfig) HandlerFunc {
 					"target", target, "error", perr)
 				writeForwardErrorResponse(pc, 502, "Bad Gateway",
 					"yorishiro-proxy: upstream proxy rotation failed")
+				reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, "http1-forward", target, pc.RemoteAddr(), innerProtocolHTTP.protocol, innerProtocolHTTP.scheme, perr)
 				return nil
 			}
 			dialOpts.UpstreamProxy = u
@@ -289,6 +296,7 @@ func NewHTTP1ForwardHandler(cfg HTTP1ForwardHandlerConfig) HandlerFunc {
 			connLogger.Debug("plain HTTP upstream dial failed", "error", derr)
 			writeForwardErrorResponse(pc, 502, "Bad Gateway",
 				"yorishiro-proxy: upstream dial failed")
+			reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, "http1-forward", target, pc.RemoteAddr(), innerProtocolHTTP.protocol, innerProtocolHTTP.scheme, derr)
 			return nil
 		}
 
