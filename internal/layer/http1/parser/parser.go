@@ -1039,3 +1039,6 @@ func (ir *identityBodyReader) RawBodyTruncated() bool {
 	}
 	return ir.rawCapture.isTruncated()
 }
+
+// RawBodyLen implements RawBodyLenProvider (USK-1495).
+func (ir *identityBodyReader) RawBodyLen() int64 { return 0 }

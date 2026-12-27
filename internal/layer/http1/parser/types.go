@@ -338,3 +338,21 @@ type RawResponse struct {
 	// capped record copy and always a prefix of WireHead.
 	WireHead []byte
 }
+
+// RawBodyLenProvider is implemented by the parser's body readers (chunked
+// and identity). RawBodyLen reports how many wire bytes of the body the raw
+// capture holds so far, in memory or spilled (USK-1495). Once a raw tap is
+// installed (RawTapSetter) it stops changing.
+type RawBodyLenProvider interface {
+	RawBodyLen() int64
+}
+
+// MaxChunkFramingPerRead bounds the chunk framing one Read of a chunked
+// body reader adds to the raw capture: a Read(p) adds at most
+// len(p)+MaxChunkFramingPerRead raw bytes (one chunk-size line of at most
+// maxChunkSizeLineLen bytes including its CRLF, plus the chunk's trailing
+// CRLF). Exceptions: (a) the terminal "0" chunk, whose trailer section may
+// add up to maxHeaderSize bytes — the body ends there; (b) a non-terminal
+// zero-size chunk such as "00", after which the same Read reads the next
+// chunk-size line, so a run of them is unbounded within one Read.
+const MaxChunkFramingPerRead = maxChunkSizeLineLen + 2
