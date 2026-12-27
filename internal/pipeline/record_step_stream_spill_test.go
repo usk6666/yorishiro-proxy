@@ -56,7 +56,15 @@ func (f *spillFakeSource) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (f *spillFakeSource) Finish(error) envelope.BodyResult { return f.result }
+// Finish reports a non-EOF cause as the result error, as the real producers
+// do (BodyStream.Read then returns it to the reader).
+func (f *spillFakeSource) Finish(cause error) envelope.BodyResult {
+	res := f.result
+	if res.Err == nil && cause != io.EOF {
+		res.Err = cause
+	}
+	return res
+}
 
 // spillRawImage is the raw body the fake source reports for body.
 func spillRawImage(body []byte, chunk int) []byte {
