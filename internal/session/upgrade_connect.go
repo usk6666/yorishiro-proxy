@@ -11,6 +11,7 @@ import (
 
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/layer"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/bytechunk"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http1"
 	"github.com/usk6666/yorishiro-proxy/internal/pipeline"
@@ -34,7 +35,7 @@ func runUpgradeConnect(
 	stack *connector.ConnectionStack,
 	p *pipeline.Pipeline,
 	userOpt SessionOptions,
-	upstreamCh interface{ StreamID() string },
+	upstreamCh layer.Channel,
 	connectReq *envelope.Envelope,
 	connectResp envelope.EnvelopeContext,
 ) error {
