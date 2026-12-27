@@ -106,6 +106,33 @@ func DifferentialHTTP1Corpus() []DifferentialHTTP1Case {
 			"X-Checksum: 5d41402a\r\n" +
 			"x-trailer-note:  done \r\n" +
 			"\r\n")},
+		// RFC 9112 §7.1: last-chunk = 1*("0") [ chunk-ext ] CRLF, so a last
+		// chunk written with leading zeros ends the body (USK-1508).
+		{Name: "chunked-last-00", Response: []byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"\r\n" +
+			"5\r\nhello\r\n" +
+			"6\r\n world\r\n" +
+			"00\r\n\r\n")},
+		{Name: "chunked-last-0000-trailers", Response: []byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"Trailer: X-Checksum, x-trailer-note\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"\r\n" +
+			"4\r\nabcd\r\n" +
+			"3\r\nxyz\r\n" +
+			"0000\r\n" +
+			"X-Checksum: 5d41402a\r\n" +
+			"x-trailer-note: done\r\n" +
+			"\r\n")},
+		{Name: "chunked-last-00-extension", Response: []byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"\r\n" +
+			"3\r\nxyz\r\n" +
+			"2\r\n!!\r\n" +
+			"00;name=value\r\n\r\n")},
 
 		{Name: "set-cookie-casing", Response: diffCLResponse("200 OK",
 			"Set-Cookie: a=1; Path=/; HttpOnly\r\n"+
@@ -204,6 +231,9 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 		{Name: "request-chunked", Request: diffCorpusPOST("request-chunked",
 			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n",
 			"5;ext=1\r\nhello\r\n7\r\n, world\r\n0\r\nX-Trailer: t\r\n\r\n"), Response: ok},
+		{Name: "request-chunked-last-00-trailers", Request: diffCorpusPOST("request-chunked-last-00-trailers",
+			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n",
+			"5\r\nhello\r\n7\r\n, world\r\n00\r\nX-Trailer: t\r\n\r\n"), Response: ok},
 		{Name: "request-obs-fold", Request: func(up string) []byte {
 			return []byte("GET http://" + up + "/differential/request-obs-fold HTTP/1.1\r\n" +
 				"Host: " + up + "\r\n" +
