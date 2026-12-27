@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -60,11 +61,33 @@ func TestIsLicenseName(t *testing.T) {
 		"AUTHORS": false, "CONTRIBUTORS": false, "CONTRIBUTORS_GUIDE.md": false,
 		"copyright_test.go": false, "license.go": false, "LICENSES": false, "licenses.txt": false,
 		"README": false,
+		// A prefix before LICENSE / COPYING, after a separator (plural allowed).
+		"SQLITE-LICENSE": true, "GO-LICENSE": true, "GPL-LICENSE": true, "foo.LICENSE": true,
+		"THIRD_PARTY_LICENSES": true, "third_party_licenses.txt": true, "GPL-LICENCE.md": true,
+		"gnu_copying": true, "x-license_test.go": false,
+		"MYLICENSE": false, "sublicense": false, "x-licenser": false, "-LICENSE": false,
 	}
 	for name, want := range tests {
 		if got := isLicenseName(name); got != want {
 			t.Errorf("isLicenseName(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// A license-like entry that is not a regular file (a symlink) is not
+// followed, but it is reported instead of silently dropped.
+func TestScan_NonRegularLicenseFileIsAnError(t *testing.T) {
+	a := makeTree(t, map[string]string{"LICENSE": mitText, "real-notice": "notice\n"})
+	if err := os.Symlink(filepath.Join(a, "real-notice"), filepath.Join(a, "NOTICE")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	inv, err := Collect(context.Background(), listerAll(modPkg("example.com/a", "v1.0.0", a, "")), fakeEnv("", ""), ".", Targets)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	_, err = Scan(inv)
+	if err == nil || !strings.Contains(err.Error(), "example.com/a") || !strings.Contains(err.Error(), "NOTICE") {
+		t.Fatalf("Scan err = %v, want an error naming example.com/a and NOTICE", err)
 	}
 }
 
