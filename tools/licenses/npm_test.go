@@ -12,7 +12,7 @@ func TestRun_NpmCheckFailsOnPackageMissingFromTable(t *testing.T) {
 	writePkg(t, dir, "scheduler", "0.28.0", map[string]string{"LICENSE": mitText})
 	writePkg(t, dir, "react-dom", "19.0.0", map[string]string{"LICENSE": mitText})
 	prod := listing(dir, dep("react", "19.0.0"), dep("react-dom", "19.0.0", dep("scheduler", "0.28.0")))
-	full := listing(dir, dep("react", "19.0.0"), dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+	full := devListing(dir, []jn{dep("react", "19.0.0")}, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
 	table += nrow("react-dom", "LICENSE", "MIT", mitText)
 
 	code, _, stderr := runNpm(t, []string{"check"}, dir, fakeNpm(prod, full), table)
@@ -76,7 +76,7 @@ func TestRun_NpmBadListingFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir, _, table := goodNpm(t)
 			bad := mk(dir)
-			full := listing(dir, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+			full := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
 			code, _, stderr := runNpm(t, []string{"check"}, dir, fakeNpm(bad, full), table)
 			if code != 1 || !strings.Contains(stderr, "pnpm list") {
 				t.Fatalf("exit = %d, want 1 with an error about the pnpm list output; stderr:\n%s", code, stderr)
@@ -90,7 +90,7 @@ func TestRun_NpmDedupedStubIsSamePackage(t *testing.T) {
 	dir, _, table := goodNpm(t)
 	writePkg(t, dir, "react-dom", "19.0.0", map[string]string{"LICENSE": mitText})
 	prod := listing(dir, dep("react", "19.0.0"), dep("react-dom", "19.0.0", stub("react", "19.0.0")))
-	full := listing(dir, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+	full := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
 	table += nrow("react-dom", "LICENSE", "MIT", mitText)
 	code, stdout, stderr := runNpm(t, []string{"check"}, dir, fakeNpm(prod, full), table)
 	if code != 0 || !strings.Contains(stdout, "4 npm packages, 4 npm license files") {
@@ -106,7 +106,7 @@ func TestRun_NpmTwoVersions(t *testing.T) {
 		writePkg(t, dir, "cookie", "0.7.2", map[string]string{"LICENSE": mitText})
 		writePkg(t, dir, "cookie", "1.1.1", map[string]string{"LICENSE": second})
 		prod := listing(dir, dep("react", "19.0.0", dep("cookie", "1.1.1")), dep("cookie", "0.7.2"))
-		full := listing(dir, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+		full := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
 		return dir, fakeNpm(prod, full), table + nrow("cookie", "LICENSE", "MIT", mitText)
 	}
 	t.Run("same text", func(t *testing.T) {
@@ -132,7 +132,7 @@ func TestRun_NpmDistDevPackages(t *testing.T) {
 		dir, _, table := goodNpm(t)
 		writePkg(t, dir, "picomatch", "4.0.0", map[string]string{"LICENSE": mitText})
 		prod := listing(dir, dep("react", "19.0.0"))
-		full := listing(dir, dep("react", "19.0.0"), dep("typescript", "5.8.3"),
+		full := devListing(dir, []jn{dep("react", "19.0.0")}, dep("typescript", "5.8.3"),
 			dep("@vitejs/plugin-react", "4.7.0", dep("vite", "8.0.0", stub("rolldown", "1.0.0"), dep("picomatch", "4.0.0"))),
 			stub("vite", "8.0.0"))
 		code, stdout, stderr := runNpm(t, []string{"check"}, dir, fakeNpm(prod, full), table)
@@ -143,7 +143,7 @@ func TestRun_NpmDistDevPackages(t *testing.T) {
 	t.Run("missing vite", func(t *testing.T) {
 		dir, _, table := goodNpm(t)
 		prod := listing(dir, dep("react", "19.0.0"))
-		full := listing(dir, dep("react", "19.0.0"), dep("rolldown", "1.0.0"))
+		full := devListing(dir, []jn{dep("react", "19.0.0")}, dep("rolldown", "1.0.0"))
 		code, _, stderr := runNpm(t, []string{"check"}, dir, fakeNpm(prod, full), table)
 		if code != 1 || !strings.Contains(stderr, "vite") {
 			t.Fatalf("exit = %d, want 1 naming vite; stderr:\n%s", code, stderr)
@@ -156,7 +156,7 @@ func TestRun_NpmPathOutsideNodeModulesFails(t *testing.T) {
 	dir, _, table := goodNpm(t)
 	outside := makeTree(t, map[string]string{"LICENSE": mitText})
 	prod := listing(dir, dep("react", "19.0.0"), jn{name: "evil", version: "1.0.0", path: outside})
-	full := listing(dir, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+	full := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
 	code, _, stderr := runNpm(t, []string{"check"}, dir, fakeNpm(prod, full), table+nrow("evil", "LICENSE", "MIT", mitText))
 	if code != 1 || !strings.Contains(stderr, "outside") {
 		t.Fatalf("exit = %d, want 1 reporting a path outside node_modules; stderr:\n%s", code, stderr)

@@ -29,8 +29,8 @@ func TestRun_WriteNpmSection(t *testing.T) {
 	dir, _, table := goodNpm(t)
 	writePkg(t, dir, "zod", "4.3.6", map[string]string{"LICENSE": "zod license\n"})
 	table += nrow("zod", "LICENSE", "MIT", "zod license\n")
-	full := listing(dir, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
-	fullRev := listing(dir, dep("vite", "8.0.0", dep("rolldown", "1.0.0")), dep("typescript", "5.8.3"))
+	full := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+	fullRev := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")), dep("typescript", "5.8.3"))
 	first := npmWriteTo(t, dir, fakeNpm(listing(dir, dep("react", "19.0.0"), dep("zod", "4.3.6")), full), table)
 	second := npmWriteTo(t, dir, fakeNpm(listing(dir, dep("zod", "4.3.6"), dep("react", "19.0.0")), fullRev), table)
 	if first != second {

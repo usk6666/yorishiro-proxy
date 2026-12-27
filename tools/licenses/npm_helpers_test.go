@@ -78,9 +78,14 @@ func encodeNodes(b *bytes.Buffer, dir string, nodes []jn) {
 	b.WriteString("}")
 }
 
-// listing renders a pnpm listing of web/ under dir, keeping the node order
-// given (pnpm's own order is not relied on).
-func listing(dir string, deps ...jn) []byte {
+// listing renders a pnpm --prod listing of web/ under dir, keeping the node
+// order given (pnpm's own order is not relied on).
+func listing(dir string, deps ...jn) []byte { return devListing(dir, deps) }
+
+// devListing renders a full (non --prod) listing: pnpm puts the top-level
+// devDependencies under the root's "devDependencies", next to
+// "dependencies".
+func devListing(dir string, deps []jn, devDeps ...jn) []byte {
 	var b bytes.Buffer
 	head, _ := json.Marshal(filepath.Join(dir, "web"))
 	b.WriteString(`[{"name":"yorishiro-proxy-webui","version":"0.0.0","path":`)
@@ -89,6 +94,10 @@ func listing(dir string, deps ...jn) []byte {
 	if len(deps) > 0 {
 		b.WriteString(`,"dependencies":`)
 		encodeNodes(&b, dir, deps)
+	}
+	if len(devDeps) > 0 {
+		b.WriteString(`,"devDependencies":`)
+		encodeNodes(&b, dir, devDeps)
 	}
 	b.WriteString("}]")
 	return b.Bytes()
@@ -125,7 +134,7 @@ func goodNpm(t *testing.T) (string, NpmLister, string) {
 	writePkg(t, dir, "vite", "8.0.0", map[string]string{"LICENSE.md": viteText})
 	writePkg(t, dir, "rolldown", "1.0.0", map[string]string{"LICENSE": rolldownText})
 	prod := listing(dir, dep("react", "19.0.0"))
-	full := listing(dir, dep("react", "19.0.0"), dep("typescript", "5.8.3"), dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+	full := devListing(dir, []jn{dep("react", "19.0.0")}, dep("typescript", "5.8.3"), dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
 	table := nrow("react", "LICENSE", "MIT", mitText) +
 		nrow("rolldown", "LICENSE", "MIT", rolldownText) +
 		nrow("vite", "LICENSE.md", "MIT", viteText)
