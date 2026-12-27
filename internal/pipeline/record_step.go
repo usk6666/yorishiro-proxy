@@ -104,6 +104,14 @@ type RecordStep struct {
 	// direction) budget for the payload bytes recorded across h2-frame
 	// overlay rows (USK-1427, see overlayByteBudget).
 	maxBodySize int64
+	// spillDir and spillThreshold place the copies a streamed HTTP body's
+	// record keeps while it is forwarded (USK-1494): each copy (decoded
+	// body, raw wire bytes) stays in memory up to spillThreshold and moves
+	// to a temp file in spillDir past it. Empty spillDir means
+	// os.TempDir; spillThreshold <= 0 means config.DefaultBodySpillThreshold.
+	// See WithBodySpillDir / WithBodySpillThreshold.
+	spillDir       string
+	spillThreshold int64
 	// protocolRetagged tracks streamIDs whose Stream.Protocol has already
 	// been updated past the initial createStream value. Used by the
 	// upgrade path retag (USK-781): when a non-HTTP envelope arrives on
@@ -333,6 +341,28 @@ func WithMaxBodySize(n int64) Option {
 	return func(s *RecordStep) {
 		if n > 0 {
 			s.maxBodySize = n
+		}
+	}
+}
+
+// WithBodySpillDir sets the directory for the temp files a streamed HTTP
+// body's record copies move to once they pass the spill threshold
+// (body_spill_dir, USK-1494). Empty means os.TempDir.
+func WithBodySpillDir(dir string) Option {
+	return func(s *RecordStep) {
+		s.spillDir = dir
+	}
+}
+
+// WithBodySpillThreshold sets the size above which each record copy of a
+// streamed HTTP body (decoded body, raw wire bytes) moves from memory to a
+// temp file (body_spill_threshold, USK-1494). n <= 0 leaves
+// config.DefaultBodySpillThreshold in force; zero does not turn spilling
+// off. A threshold at or above max_record_body_size never spills.
+func WithBodySpillThreshold(n int64) Option {
+	return func(s *RecordStep) {
+		if n > 0 {
+			s.spillThreshold = n
 		}
 	}
 }
