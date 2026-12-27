@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
@@ -11,6 +12,7 @@ import (
 // HTTP/1.x CONNECT answered 2xx, and only then.
 func TestUpgradeStep_ConnectTunnel(t *testing.T) {
 	sse := []envelope.KeyValue{{Name: "Content-Type", Value: "text/event-stream"}}
+	wsHdrs := []envelope.KeyValue{{Name: "Upgrade", Value: "websocket"}, {Name: "Connection", Value: "Upgrade"}}
 	tests := []struct {
 		name     string
 		req      *envelope.HTTPMessage
@@ -40,6 +42,8 @@ func TestUpgradeStep_ConnectTunnel(t *testing.T) {
 			&envelope.HTTPMessage{Method: "CONNECT", HTTPVersion: envelope.HTTPVersion11}, 200, sse, UpgradeConnectTunnel},
 		{"GET then 200 does not latch",
 			&envelope.HTTPMessage{Method: "GET", HTTPVersion: envelope.HTTPVersion11}, 200, nil, ""},
+		{"CONNECT carrying WebSocket upgrade headers then 200 latches connect",
+			&envelope.HTTPMessage{Method: "CONNECT", Headers: wsHdrs, HTTPVersion: envelope.HTTPVersion11}, 200, nil, UpgradeConnectTunnel},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -47,6 +51,11 @@ func TestUpgradeStep_ConnectTunnel(t *testing.T) {
 			ctx := WithUpgradeNotice(context.Background(), notice)
 			step := NewUpgradeStep()
 			req := &envelope.Envelope{StreamID: "s1", Direction: envelope.Send, Protocol: envelope.ProtocolHTTP, Message: tt.req}
+			// The client-facing HTTP/1.x Layer stamps the request-target
+			// of a CONNECT in any case.
+			if strings.EqualFold(tt.req.Method, "CONNECT") {
+				req.Context.ConnectAuthority = "t.example:443"
+			}
 			step.Process(ctx, req)
 			if got := notice.Pending(); got != "" {
 				t.Fatalf("Pending after Send only = %q, want empty", got)
@@ -79,6 +88,7 @@ func TestUpgradeStep_ConnectTunnel_407ThenRetry(t *testing.T) {
 		notice := &UpgradeNotice{}
 		ctx := WithUpgradeNotice(context.Background(), notice)
 		step.Process(ctx, &envelope.Envelope{Direction: envelope.Send, Protocol: envelope.ProtocolHTTP,
+			Context: envelope.EnvelopeContext{ConnectAuthority: "t.example:443"},
 			Message: &envelope.HTTPMessage{Method: "CONNECT", HTTPVersion: envelope.HTTPVersion11}})
 		step.Process(ctx, &envelope.Envelope{Direction: envelope.Receive, Protocol: envelope.ProtocolHTTP,
 			Message: &envelope.HTTPMessage{Status: status}})
@@ -89,5 +99,23 @@ func TestUpgradeStep_ConnectTunnel_407ThenRetry(t *testing.T) {
 	}
 	if got := run(200); got != UpgradeConnectTunnel {
 		t.Fatalf("retry 200 latched %q, want %q", got, UpgradeConnectTunnel)
+	}
+}
+
+// A CONNECT the client-facing Layer did not parse as one — no
+// Context.ConnectAuthority, e.g. a GET whose method an intercept edit,
+// Transform rule or plugin rewrote to CONNECT after the scope step — does
+// not latch the tunnel: only a request whose target HTTPScopeStep checked
+// may open one (USK-1504 review S-1).
+func TestUpgradeStep_ConnectTunnel_RequiresParsedConnectTarget(t *testing.T) {
+	notice := &UpgradeNotice{}
+	ctx := WithUpgradeNotice(context.Background(), notice)
+	step := NewUpgradeStep()
+	step.Process(ctx, &envelope.Envelope{Direction: envelope.Send, Protocol: envelope.ProtocolHTTP,
+		Message: &envelope.HTTPMessage{Method: "CONNECT", HTTPVersion: envelope.HTTPVersion11}})
+	step.Process(ctx, &envelope.Envelope{Direction: envelope.Receive, Protocol: envelope.ProtocolHTTP,
+		Message: &envelope.HTTPMessage{Status: 200, HTTPVersion: envelope.HTTPVersion11}})
+	if got := notice.Pending(); got != "" {
+		t.Fatalf("Pending = %q, want no latch for a CONNECT without a parsed target", got)
 	}
 }
