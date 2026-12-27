@@ -256,22 +256,30 @@ func TestRecordStep_StreamSpill_MidStreamAboveThreshold(t *testing.T) {
 // passes before USK-1494 (nothing spills) and must keep passing after.
 func TestRecordStep_StreamSpill_RecordIdenticalToInMemory(t *testing.T) {
 	bigHead := []byte("HTTP/1.1 200 OK\r\nX-Big: " + strings.Repeat("h", 200<<10) + "\r\nTransfer-Encoding: chunked\r\n\r\n")
+	// producerAnomaly: the source reports its own AnomalyRawBodyTruncated.
+	// finishStreamedFlow writes producer anomalies after the record-cap mark,
+	// so it overwrites that mark; it is kept to one dedicated case so the
+	// other cases compare the cap mark itself. wantCapMark: the record cap
+	// cut the raw copy, so the cap note must be present on both paths.
 	cases := []struct {
-		name      string
-		cap       int64
-		threshold int64
-		bodyLen   int
-		head      []byte
-		modified  bool
+		name            string
+		cap             int64
+		threshold       int64
+		bodyLen         int
+		head            []byte
+		modified        bool
+		producerAnomaly bool
+		wantCapMark     bool
 	}{
 		{name: "below threshold", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: 10 << 10},
 		{name: "above threshold below cap", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: 300 << 10},
-		{name: "above cap", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: 3 << 19},
-		{name: "exactly cap", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: spillTestCap},
-		{name: "head over cap", cap: 128 << 10, threshold: 16 << 10, bodyLen: 100 << 10, head: bigHead},
+		{name: "above cap", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: 3 << 19, wantCapMark: true},
+		{name: "exactly cap", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: spillTestCap, wantCapMark: true},
+		{name: "head over cap", cap: 128 << 10, threshold: 16 << 10, bodyLen: 100 << 10, head: bigHead, wantCapMark: true},
 		{name: "modified variant", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: 300 << 10, modified: true},
+		{name: "above cap with producer anomaly", cap: spillTestCap, threshold: spillTestThreshold, bodyLen: 3 << 19, producerAnomaly: true},
 	}
-	record := func(t *testing.T, cap, threshold int64, bodyLen int, head []byte, modified bool) []*flow.Flow {
+	record := func(t *testing.T, cap, threshold int64, bodyLen int, head []byte, modified, producerAnomaly bool) []*flow.Flow {
 		t.Helper()
 		w := &mockWriter{}
 		step := NewRecordStep(w, nil,
@@ -280,8 +288,10 @@ func TestRecordStep_StreamSpill_RecordIdenticalToInMemory(t *testing.T) {
 			WithBodySpillThreshold(threshold))
 		env, bs, src := newSpillStreamedResponse(spillBody(bodyLen), spillTestChunk, head)
 		src.result = envelope.BodyResult{
-			Trailers:  []envelope.KeyValue{{Name: "X-Checksum", Value: "abc"}},
-			Anomalies: []envelope.Anomaly{{Type: envelope.AnomalyRawBodyTruncated, Detail: "parser cut"}},
+			Trailers: []envelope.KeyValue{{Name: "X-Checksum", Value: "abc"}},
+		}
+		if producerAnomaly {
+			src.result.Anomalies = []envelope.Anomaly{{Type: envelope.AnomalyRawBodyTruncated, Detail: "parser cut"}}
 		}
 		ctx := context.Background()
 		if modified {
@@ -297,8 +307,8 @@ func TestRecordStep_StreamSpill_RecordIdenticalToInMemory(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			spilled := record(t, tc.cap, tc.threshold, tc.bodyLen, tc.head, tc.modified)
-			inMem := record(t, tc.cap, tc.cap+1, tc.bodyLen, tc.head, tc.modified)
+			spilled := record(t, tc.cap, tc.threshold, tc.bodyLen, tc.head, tc.modified, tc.producerAnomaly)
+			inMem := record(t, tc.cap, tc.cap+1, tc.bodyLen, tc.head, tc.modified, tc.producerAnomaly)
 			if len(spilled) != len(inMem) || len(spilled) == 0 {
 				t.Fatalf("flows: spill=%d in-memory=%d", len(spilled), len(inMem))
 			}
@@ -318,6 +328,13 @@ func TestRecordStep_StreamSpill_RecordIdenticalToInMemory(t *testing.T) {
 				}
 				if !reflect.DeepEqual(a.Trailers, b.Trailers) {
 					t.Errorf("flow %d Trailers %v vs %v", i, a.Trailers, b.Trailers)
+				}
+				if tc.wantCapMark {
+					for side, fl := range map[string]*flow.Flow{"spill": a, "in-memory": b} {
+						if note := fl.Metadata[rawTruncatedMetadataKey]; !strings.Contains(note, "max_record_body_size") {
+							t.Errorf("flow %d %s %s = %q, want the record-cap note", i, side, rawTruncatedMetadataKey, note)
+						}
+					}
 				}
 			}
 		})
