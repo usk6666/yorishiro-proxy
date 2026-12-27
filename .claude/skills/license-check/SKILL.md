@@ -11,7 +11,7 @@ A skill for checking the licenses of all project dependency libraries.
 
 ### Allowed
 
-MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0
+MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, Apache-2.0, ISC, MPL-2.0, CC0-1.0, 0BSD
 
 ### Prohibited
 
