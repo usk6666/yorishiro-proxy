@@ -91,6 +91,15 @@ func diffWantFramingProperty(t *testing.T, c DifferentialHTTP1Case) bool {
 		if len(sizes) < 2 || exts == 0 || len(trailers) == 0 {
 			t.Errorf("want 2+ chunks, an extension and a trailer; got sizes %v, %d extensions, trailers %q", sizes, exts, trailers)
 		}
+	case "request-chunked-last-00-trailers":
+		if !singleChunked(rq.header("Transfer-Encoding")) || len(rq.header("Content-Length")) != 0 {
+			t.Errorf("want Transfer-Encoding: chunked without Content-Length; got %q", req)
+		}
+		sizes, _, trailers := diffDecodeChunks(t, rq.Body)
+		if len(sizes) < 2 || len(trailers) == 0 {
+			t.Errorf("want 2+ chunks and a trailer; got sizes %v, trailers %q", sizes, trailers)
+		}
+		diffWantLeadingZeroLastChunk(t, rq.Body)
 	default:
 		return false
 	}
