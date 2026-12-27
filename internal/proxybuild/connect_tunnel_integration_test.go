@@ -54,12 +54,15 @@ func TestForward_ConnectTunnel_ThroughHTTPSProxy(t *testing.T) {
 	if resp := sendConnect(t, tc, tbr, "inner.example:443", "Host: inner.example:443\r\n"); resp.StatusCode != 200 {
 		t.Fatalf("inner CONNECT status = %d", resp.StatusCode)
 	}
-	if got := innerTLSGet(t, tc, tbr, fp, "inner.example"); got != innerWant {
+	got, tap := innerTLSGetTap(t, tc, tbr, fp, "inner.example")
+	if got != innerWant {
 		t.Fatalf("inner body = %q, want %q", got, innerWant)
 	}
 	_ = c.Close()
 	st, _ := connectStream(t, p.store, "inner.example:443", 2)
 	assertTunnelRecordedAsRaw(t, p.store, st, []byte{0x16, 0x03})
+	clientRead, clientSent := tap.bytes()
+	assertTunnelBytes(t, p.store, st, fp, clientSent, clientRead)
 }
 
 // T3: tcp_forwards with protocol "http" pointed at an upstream proxy.
@@ -86,12 +89,15 @@ func TestTCPForwardHTTP_ConnectTunnel(t *testing.T) {
 	if resp := sendConnect(t, c, br, "inner.example:443", "Host: inner.example:443\r\n"); resp.StatusCode != 200 {
 		t.Fatalf("CONNECT status = %d", resp.StatusCode)
 	}
-	if got := innerTLSGet(t, c, br, fp, "inner.example"); got != innerWant {
+	got, tap := innerTLSGetTap(t, c, br, fp, "inner.example")
+	if got != innerWant {
 		t.Fatalf("inner body = %q, want %q", got, innerWant)
 	}
 	_ = c.Close()
 	st, _ := connectStream(t, store, "inner.example:443", 2)
 	assertTunnelRecordedAsRaw(t, store, st, []byte{0x16, 0x03})
+	clientRead, clientSent := tap.bytes()
+	assertTunnelBytes(t, store, st, fp, clientSent, clientRead)
 }
 
 // T4: a server-first protocol's first bytes reach a client that sends
@@ -122,6 +128,7 @@ func TestTransparent_ConnectTunnel_ServerFirst(t *testing.T) {
 			_ = c.Close()
 			st, _ := connectStream(t, p.store, "smtp.example:25", 2)
 			assertTunnelRecordedAsRaw(t, p.store, st, []byte("QUIT\r\n"))
+			assertTunnelBytes(t, p.store, st, fp, []byte("QUIT\r\n"), []byte(banner+"ok QUIT\r\n"))
 		})
 	}
 }
@@ -265,10 +272,15 @@ register_hook("raw", "on_chunk", on_chunk)
 	}
 }
 
-// T13 (gate): if the scope revokes the upstream proxy between the CONNECT
-// and its 200, the raw-relay admission gate refuses the swapped tunnel:
-// the client's connection closes and no tunnel byte reaches the proxy.
-func TestTransparent_ConnectTunnel_AdmissionGateRefusesRevokedTarget(t *testing.T) {
+// T13 (revocation): if the scope revokes the upstream proxy between the
+// CONNECT and its 200, the swapped tunnel does not carry a byte: the
+// client's connection closes and no tunnel byte reaches the proxy. The
+// policy change re-evaluates the live connection (LiveConns), which cuts
+// it whether or not the raw-relay admission gate runs, so this test does
+// not isolate the gate; TestRunStackSession_ConnectTunnel_AdmissionGate-
+// RefusesPathScopedProxy (internal/session) is the one that fails without
+// it.
+func TestTransparent_ConnectTunnel_RevokedProxyClosesTunnel(t *testing.T) {
 	ctx := transparentCtx(t)
 	scope := policyScope([]connector.TargetRule{{Hostname: "127.0.0.1"}, {Hostname: "allowed.example"}}, nil)
 	fp := newFakeTunnelProxy(t, tunnelProxyOpts{lineEcho: true, beforeReply: func() {

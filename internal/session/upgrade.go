@@ -479,6 +479,20 @@ func (s *UpgradeStep) Process(ctx context.Context, env *envelope.Envelope) pipel
 // TargetHost / TLS) and the wire-observed request-line URL when it is
 // constructed in runUpgradeWS / runUpgradeWSOverH2. USK-841.
 func processUpgradeSend(notice *UpgradeNotice, env *envelope.Envelope, msg *envelope.HTTPMessage) {
+	// USK-1504: an HTTP/1.x CONNECT relayed to an upstream proxy. A 2xx
+	// answer turns the connection into a byte tunnel. Checked first: a
+	// CONNECT carrying Upgrade: websocket is still a CONNECT (its 2xx is
+	// bodiless, so the WebSocket branch would leave the tunnel hanging).
+	if isHTTP1ConnectRequest(msg) {
+		// Only a CONNECT the client-facing Layer parsed as one — whose
+		// target HTTPScopeStep checked (Context.ConnectAuthority) — opens
+		// a tunnel; a method rewritten to CONNECT later does not (review
+		// S-1). It then stays HTTP/1.x, as before USK-1504.
+		if env.Context.ConnectAuthority != "" {
+			notice.markSendConnect(env)
+		}
+		return
+	}
 	// HTTP/1.1 RFC 6455 Upgrade.
 	if isWSUpgradeRequest(msg) {
 		notice.markSendUpgrade()
@@ -493,12 +507,6 @@ func processUpgradeSend(notice *UpgradeNotice, env *envelope.Envelope, msg *enve
 	if isExtendedConnectWSRequest(msg) {
 		notice.markSendUpgradeH2()
 		notice.attachWSUpgradeRequest(env)
-		return
-	}
-	// USK-1504: an HTTP/1.x CONNECT relayed to an upstream proxy. A 2xx
-	// answer turns the connection into a byte tunnel.
-	if isHTTP1ConnectRequest(msg) {
-		notice.markSendConnect(env)
 	}
 }
 

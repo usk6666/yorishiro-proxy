@@ -302,3 +302,98 @@ func TestRunStackSession_ConnectTunnel_407KeepsHTTP1(t *testing.T) {
 		t.Fatalf("server read %q, %v; want the tunnel bytes", got, err)
 	}
 }
+
+// Decision 8 (raw-relay admission gate after the swap): a tunnel the scope
+// admits only for HTTP is refused before its first relayed byte. A
+// path-scoped allow for the upstream proxy lets the CONNECT — an HTTP
+// request — through HostScopeStep (the path is left to HTTPScopeStep),
+// but raw bytes carry no path, so the swapped relay must not start. The
+// scope never changes here, so only the gate can refuse: HostScopeStep
+// checks Send envelopes only, and without the gate a server-first banner
+// would reach the silent client.
+func TestRunStackSession_ConnectTunnel_AdmissionGateRefusesPathScopedProxy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	browser, proxyClientSide := pipePair()
+	proxyUpstreamSide, server := pipePair()
+	t.Cleanup(func() {
+		_ = browser.Close()
+		_ = server.Close()
+	})
+	envCtx := envelope.EnvelopeContext{ConnID: "conn-gate", TargetHost: "proxy.example:3128"}
+	stack := connector.NewConnectionStack("test-connect-gate")
+	clientLayer := http1.New(proxyClientSide, "client-stream", envelope.Send, http1.WithEnvelopeContext(envCtx))
+	upstreamLayer := http1.New(proxyUpstreamSide, "upstream-stream", envelope.Receive, http1.WithEnvelopeContext(envCtx))
+	stack.PushClient(clientLayer)
+	stack.PushUpstream(upstreamLayer)
+	t.Cleanup(func() { _ = stack.Close() })
+
+	scope := connector.NewTargetScope()
+	scope.SetPolicyRules([]connector.TargetRule{{Hostname: "proxy.example", PathPrefix: "/"}}, nil)
+
+	type drop struct {
+		blockedBy string
+		proto     envelope.Protocol
+	}
+	var dropMu sync.Mutex
+	var drops []drop
+	opts := SessionOptions{OnPipelineDrop: func(_ context.Context, env *envelope.Envelope, blockedBy string) {
+		dropMu.Lock()
+		defer dropMu.Unlock()
+		drops = append(drops, drop{blockedBy, env.Protocol})
+	}}
+
+	serverR := bufio.NewReader(server)
+	go func() {
+		for {
+			line, err := serverR.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		_, _ = io.WriteString(server, "HTTP/1.1 200 Connection established\r\n\r\n220 banner\r\n")
+	}()
+	dial := func(_ context.Context, _ *envelope.Envelope) (layer.Channel, error) {
+		ch, ok := <-upstreamLayer.Channels()
+		if !ok {
+			return nil, errors.New("upstream Channels closed before yielding")
+		}
+		return ch, nil
+	}
+	capture := &tunnelCaptureStep{}
+	done := make(chan error, 1)
+	go func() {
+		done <- RunStackSession(ctx, stack, dial,
+			pipeline.New(pipeline.NewHostScopeStep(scope), capture, NewUpgradeStep()), opts)
+	}()
+
+	br := bufio.NewReader(browser)
+	_ = browser.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(browser, "CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n"); err != nil {
+		t.Fatalf("browser write CONNECT: %v", err)
+	}
+	if status := readHead(t, br); !strings.Contains(status, " 200 ") {
+		t.Fatalf("browser status = %q, want 200 (the CONNECT itself is HTTP and passes)", status)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session still relaying the tunnel 5s after the 200, want the admission gate to refuse it")
+	}
+	_ = stack.Close()
+	rest, _ := io.ReadAll(br)
+	if len(rest) != 0 {
+		t.Fatalf("browser read %q through a refused tunnel, want nothing", rest)
+	}
+	for _, s := range capture.snapshot() {
+		if s.proto == envelope.ProtocolRaw {
+			t.Fatalf("raw chunk %+v ran through the Pipeline of a refused tunnel", s)
+		}
+	}
+	dropMu.Lock()
+	defer dropMu.Unlock()
+	if len(drops) != 1 || drops[0].blockedBy != pipeline.BlockedByTargetScope || drops[0].proto != envelope.ProtocolRaw {
+		t.Fatalf("OnPipelineDrop calls = %+v, want one raw %q audit", drops, pipeline.BlockedByTargetScope)
+	}
+}

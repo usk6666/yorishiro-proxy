@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	gohttp "net/http"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -55,10 +56,11 @@ type tunnelProxyOpts struct {
 // carrying HTTP/1.1 answered by serveHTTPS.
 type fakeTunnelProxy struct {
 	*tcpTestServer
-	ca    *cert.CA
-	mu    sync.Mutex
-	heads []string
-	lines []string
+	ca     *cert.CA
+	mu     sync.Mutex
+	heads  []string
+	lines  []string
+	tunnel *tapConn // the tunnel leg after the 2xx head (last connection)
 }
 
 func newFakeTunnelProxy(t *testing.T, o tunnelProxyOpts) *fakeTunnelProxy {
@@ -117,28 +119,38 @@ func newFakeTunnelProxy(t *testing.T, o tunnelProxyOpts) *fakeTunnelProxy {
 		if _, err := io.WriteString(conn, reply); err != nil {
 			return
 		}
+		// Everything past the 2xx head is tunnel payload; tap records it
+		// (a banner sharing the head's write included).
+		tap := &tapConn{Conn: conn, r: br}
+		if o.banner != "" && !o.bannerSeparate {
+			tap.noteSent(o.banner)
+		}
+		fp.mu.Lock()
+		fp.tunnel = tap
+		fp.mu.Unlock()
 		if o.banner != "" && o.bannerSeparate {
 			time.Sleep(50 * time.Millisecond)
-			if _, err := io.WriteString(conn, o.banner); err != nil {
+			if _, err := io.WriteString(tap, o.banner); err != nil {
 				return
 			}
 		}
 		if o.lineEcho {
+			lr := bufio.NewReader(tap)
 			for {
-				line, err := br.ReadString('\n')
+				line, err := lr.ReadString('\n')
 				if err != nil {
 					return
 				}
 				fp.mu.Lock()
 				fp.lines = append(fp.lines, line)
 				fp.mu.Unlock()
-				fmt.Fprintf(conn, "ok %s", line)
+				fmt.Fprintf(tap, "ok %s", line)
 				if strings.TrimSpace(line) == "QUIT" {
 					return
 				}
 			}
 		}
-		inner := tls.Server(&bufConn{Conn: conn, r: br}, tlsCfg)
+		inner := tls.Server(tap, tlsCfg)
 		if err := inner.Handshake(); err != nil {
 			return
 		}
@@ -157,6 +169,18 @@ func (fp *fakeTunnelProxy) seenLines() []string {
 	fp.mu.Lock()
 	defer fp.mu.Unlock()
 	return append([]string(nil), fp.lines...)
+}
+
+// tunnelBytes returns what the fake proxy read from and wrote into the
+// tunnel (after the 2xx head) on its last tunnel connection.
+func (fp *fakeTunnelProxy) tunnelBytes() (received, sent []byte) {
+	fp.mu.Lock()
+	tap := fp.tunnel
+	fp.mu.Unlock()
+	if tap == nil {
+		return nil, nil
+	}
+	return tap.bytes()
 }
 
 func (fp *fakeTunnelProxy) roots() *x509.CertPool {
@@ -189,6 +213,46 @@ type bufConn struct {
 
 func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
+// tapConn reads through r and writes to Conn like bufConn, keeping a copy
+// of every byte read and written.
+type tapConn struct {
+	net.Conn
+	r       io.Reader
+	mu      sync.Mutex
+	in, out bytes.Buffer
+}
+
+func (c *tapConn) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.mu.Lock()
+	c.in.Write(p[:n])
+	c.mu.Unlock()
+	return n, err
+}
+
+func (c *tapConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.mu.Lock()
+	c.out.Write(p[:n])
+	c.mu.Unlock()
+	return n, err
+}
+
+// noteSent records s as written without writing it (it went out in an
+// earlier write on the underlying conn).
+func (c *tapConn) noteSent(s string) {
+	c.mu.Lock()
+	c.out.WriteString(s)
+	c.mu.Unlock()
+}
+
+// bytes returns copies of everything read and written so far.
+func (c *tapConn) bytes() (in, out []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return bytes.Clone(c.in.Bytes()), bytes.Clone(c.out.Bytes())
+}
+
 // sendConnect writes a CONNECT for target (with extra header lines) and
 // reads the answer as a CONNECT response (a 2xx has no body).
 func sendConnect(t *testing.T, c net.Conn, br *bufio.Reader, target, extra string) *gohttp.Response {
@@ -212,7 +276,16 @@ func sendConnect(t *testing.T, c net.Conn, br *bufio.Reader, target, extra strin
 // tunnel on c/br and returns the body of one GET /inner.
 func innerTLSGet(t *testing.T, c net.Conn, br *bufio.Reader, fp *fakeTunnelProxy, sni string) string {
 	t.Helper()
-	tc := tls.Client(&bufConn{Conn: c, r: br}, &tls.Config{
+	body, _ := innerTLSGetTap(t, c, br, fp, sni)
+	return body
+}
+
+// innerTLSGetTap is innerTLSGet that also returns the client's tap of the
+// tunnel: every byte it wrote into and read out of it.
+func innerTLSGetTap(t *testing.T, c net.Conn, br *bufio.Reader, fp *fakeTunnelProxy, sni string) (string, *tapConn) {
+	t.Helper()
+	tap := &tapConn{Conn: c, r: br}
+	tc := tls.Client(tap, &tls.Config{
 		ServerName: sni,
 		RootCAs:    fp.roots(),
 		NextProtos: []string{"http/1.1"},
@@ -227,7 +300,7 @@ func innerTLSGet(t *testing.T, c net.Conn, br *bufio.Reader, fp *fakeTunnelProxy
 	if resp.StatusCode != 200 {
 		t.Fatalf("inner status = %d", resp.StatusCode)
 	}
-	return body
+	return body, tap
 }
 
 // issued reports whether leaf was signed by the fake proxy's own CA.
@@ -303,6 +376,49 @@ func assertTunnelRecordedAsRaw(t *testing.T, s *usk1181Store, st *flow.Stream, s
 	}
 }
 
+// assertTunnelBytes is the USK-1468 byte-equality oracle for a tunnel:
+// the recorded raw chunks (Sequence >= 2) of each direction, concatenated
+// in Sequence order, must equal what the client sent and what it read,
+// and those must equal what the fake proxy received and sent. Only the
+// chunk boundaries may differ (TCP keeps none), so a dropped or
+// duplicated chunk at a replay seam (the bufio remainder, a banner in the
+// 2xx's write) fails here.
+func assertTunnelBytes(t *testing.T, s *usk1181Store, st *flow.Stream, fp *fakeTunnelProxy, clientSent, clientRead []byte) {
+	t.Helper()
+	proxyReceived, proxySent := fp.tunnelBytes()
+	if !bytes.Equal(proxyReceived, clientSent) {
+		t.Errorf("upstream proxy received %d tunnel bytes, client sent %d (prefix %q vs %q)",
+			len(proxyReceived), len(clientSent), trimForLog(proxyReceived), trimForLog(clientSent))
+	}
+	if !bytes.Equal(clientRead, proxySent) {
+		t.Errorf("client read %d tunnel bytes, upstream proxy sent %d (prefix %q vs %q)",
+			len(clientRead), len(proxySent), trimForLog(clientRead), trimForLog(proxySent))
+	}
+	concat := func(dir string) []byte {
+		fl := s.flowsOf(st.ID)
+		sort.SliceStable(fl, func(i, j int) bool { return fl[i].Sequence < fl[j].Sequence })
+		var b []byte
+		for _, f := range fl {
+			if f.Direction == dir && f.Sequence >= 2 {
+				b = append(b, f.RawBytes...)
+			}
+		}
+		return b
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		send, recv := concat("send"), concat("receive")
+		if bytes.Equal(send, clientSent) && bytes.Equal(recv, proxySent) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("recorded tunnel bytes differ: send %d bytes (want %d, the client's), receive %d bytes (want %d, the proxy's)",
+				len(send), len(clientSent), len(recv), len(proxySent))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func trimForLog(b []byte) []byte {
 	if len(b) > 32 {
 		return b[:32]
@@ -326,7 +442,8 @@ func TestTransparent_ConnectTunnel_TLSThroughUpstreamProxy_Smoke(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("CONNECT status = %d, want 200", resp.StatusCode)
 	}
-	if got, want := innerTLSGet(t, c, br, fp, "inner.example"), "tls host=inner.example path=/inner proto=HTTP/1.1"; got != want {
+	got, tap := innerTLSGetTap(t, c, br, fp, "inner.example")
+	if want := "tls host=inner.example path=/inner proto=HTTP/1.1"; got != want {
 		t.Fatalf("inner body = %q, want %q", got, want)
 	}
 	if heads := fp.seenHeads(); len(heads) != 1 || !strings.HasPrefix(heads[0], "CONNECT inner.example:443 HTTP/1.1\r\n") {
@@ -336,4 +453,6 @@ func TestTransparent_ConnectTunnel_TLSThroughUpstreamProxy_Smoke(t *testing.T) {
 
 	st, _ := connectStream(t, p.store, "inner.example:443", 2)
 	assertTunnelRecordedAsRaw(t, p.store, st, []byte{0x16, 0x03})
+	clientRead, clientSent := tap.bytes()
+	assertTunnelBytes(t, p.store, st, fp, clientSent, clientRead)
 }
