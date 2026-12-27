@@ -78,7 +78,10 @@ func (c *channel) maybeStreamResponse(rawResp *parser.RawResponse) (probe *probe
 // probe cannot be reopened, or its raw capture was cut — which the
 // parser's per-Read framing bound rules out before the terminal chunk,
 // parser.MaxChunkFramingPerRead) does it keep buffering — the
-// pre-USK-1409 path, bounded by max_body_size.
+// pre-USK-1409 path, bounded by max_body_size. Since USK-1508 no wire
+// shape reaches that fallback: only a local I/O fault does — the raw
+// spill's write failing (which latches the capture as truncated, e.g. a
+// full disk) or the spilled probe failing to reopen.
 func (c *channel) applyBodyMode(mode layer.BodyMode, body io.Reader, declared int64) (probe *probedBody, src *h1BodySource, err error) {
 	switch mode.Kind {
 	case layer.BodyStream:
@@ -444,7 +447,9 @@ func bodyWriteErr(err error) error {
 // already read (nil when none); their wire bytes are still in the parser's
 // raw capture and are forwarded first. Returns nil when that capture was
 // cut (the prefix cannot be forwarded verbatim) or a spilled probe cannot
-// be reopened; probe is then left to the caller. Otherwise the stream owns
+// be reopened — after USK-1508 only local I/O faults (a raw-spill write
+// error, a spill reopen error) do either — and probe is then left to the
+// caller. Otherwise the stream owns
 // the probe's spilled copy, and the Channel's bodyStream is set.
 func (c *channel) newBodySource(body io.Reader, probe *probedBody) *h1BodySource {
 	src := &h1BodySource{
