@@ -336,18 +336,24 @@ func TestPreCommit_DeletingUnformattedGoPasses(t *testing.T) {
 	r.run("rm", "-q", "bad.go")
 	moved, out := r.commit()
 	assertPassed(t, moved, out)
-	if strings.Contains(out, "bad.go") {
-		t.Errorf("deleted bad.go was examined\n%s", out)
+	// The fake gitleaks prints nothing, so any output came from the gofmt
+	// step looking at the deleted file (e.g. git cat-file on the zero SHA).
+	if out != "" {
+		t.Errorf("hook printed output for a deletion-only commit\n%s", out)
 	}
 }
 
 func TestPreCommit_SymlinkNamedGoIsNotChecked(t *testing.T) {
 	t.Parallel()
 	r := newHookRepo(t).withBaseCommit()
-	if err := os.Symlink("README.txt", filepath.Join(r.dir, "link.go")); err != nil {
+	// The blob of a symlink is its target. gofmt reads "lib/real.txt" as the
+	// expression lib / real.txt and would report it as unformatted, so this
+	// fails if the hook ever feeds a symlink to gofmt.
+	r.write("lib/real.txt", "not go\n")
+	if err := os.Symlink("lib/real.txt", filepath.Join(r.dir, "link.go")); err != nil {
 		t.Fatal(err)
 	}
-	r.run("add", "link.go")
+	r.run("add", "link.go", "lib/real.txt")
 	moved, out := r.commit()
 	assertPassed(t, moved, out)
 	if strings.Contains(out, "link.go") {
