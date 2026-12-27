@@ -206,8 +206,12 @@ func TestChannelNext_RequestBodyTooLarge_Answers413AndReturnsError(t *testing.T)
 	}
 }
 
-// Probe fallback: a BufferUpTo probe whose raw capture was cut (heavy chunk
-// framing) falls back to buffering; over max_body_size it is refused too.
+// Probe fallback: a BufferUpTo probe whose raw capture was cut falls back
+// to buffering; over max_body_size it is refused too. Since USK-1495 a
+// probe stops before ordinary chunk framing (one-byte chunks, long chunk
+// extensions) reaches the raw cap and streams instead, so the cut is made
+// by the one framing a single Read cannot bound: a run of non-terminal
+// zero-size chunks ("00", parser.MaxChunkFramingPerRead exception (b)).
 func TestChannelNext_RequestBodyTooLarge_AfterProbeFallback(t *testing.T) {
 	SetRejectLingerTimeoutForTest(t, 200*time.Millisecond)
 	const (
@@ -237,6 +241,9 @@ func TestChannelNext_RequestBodyTooLarge_AfterProbeFallback(t *testing.T) {
 
 			sem := tooLargeBody(3 * maxBody)
 			var wire bytes.Buffer
+			// Well over the probe's raw cap (2 × max_body_size plus its
+			// per-Read headroom), all consumed by the first Read.
+			wire.WriteString(strings.Repeat("00\r\n", 20000))
 			for _, c := range sem {
 				fmt.Fprintf(&wire, "1\r\n%c\r\n", c)
 			}
