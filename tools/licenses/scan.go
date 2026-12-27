@@ -165,8 +165,14 @@ func scanDir(m *ModuleInfo, dir string) ([]File, error) {
 	}
 	var out []File
 	for _, e := range entries {
-		if !e.Type().IsRegular() || !isLicenseName(e.Name()) {
+		if e.IsDir() || !isLicenseName(e.Name()) {
 			continue
+		}
+		if !e.Type().IsRegular() {
+			// Never follow a symlink (or read a device / pipe), but do not
+			// drop it silently either: the listing would miss its text.
+			return nil, fmt.Errorf("module %s: %s: license-like file is not a regular file (%s); not followed",
+				m.Path, filepath.Join(dir, e.Name()), e.Type())
 		}
 		p := filepath.Join(dir, e.Name())
 		data, err := os.ReadFile(p)
@@ -187,8 +193,12 @@ func scanDir(m *ModuleInfo, dir string) ([]File, error) {
 // CONTRIBUTORS are deliberately not matched: they name people, not terms.
 var licenseName = regexp.MustCompile(`(?i)^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|PATENTS|UNLICENSE)([-._].*)?$`)
 
+// prefixedLicenseName matches LICENSE / COPYING after a prefix and a
+// separator, e.g. SQLITE-LICENSE, GO-LICENSE, THIRD_PARTY_LICENSES.
+var prefixedLicenseName = regexp.MustCompile(`(?i)^.+[-._](LICEN[CS]E|COPYING)S?([-._].*)?$`)
+
 // isLicenseName reports whether a file name looks like license text. Go
 // source files (e.g. copyright_test.go) never are.
 func isLicenseName(name string) bool {
-	return !strings.HasSuffix(strings.ToLower(name), ".go") && licenseName.MatchString(name)
+	return !strings.HasSuffix(strings.ToLower(name), ".go") && (licenseName.MatchString(name) || prefixedLicenseName.MatchString(name))
 }

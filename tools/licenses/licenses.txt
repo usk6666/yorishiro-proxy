@@ -66,3 +66,5 @@ modernc.org/memory LICENSE-GO BSD-3-Clause 2d36597f7117c38b006835ae7f537487207d8
 modernc.org/memory LICENSE-LOGO - 5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5
 modernc.org/memory LICENSE-MMAP-GO BSD-3-Clause c2eba69f20d05414538c3a5df7694dde392e065ff70882e1625e90f5d6659fff
 modernc.org/sqlite LICENSE BSD-3-Clause c6fe05491a60ae13bcd223088d2705e36dede24e5587226231d2459ada5c4822
+# SQLite's public-domain dedication for the transpiled C code: not a licence grant, so `-`.
+modernc.org/sqlite SQLITE-LICENSE - 8438c9c89b849131ead81d5435cb97fcf052df5b0b286dda8a2d4c29e6cb3fd0
