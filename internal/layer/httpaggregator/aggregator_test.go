@@ -198,8 +198,12 @@ func TestAggregator_PeekedFirstHeaders(t *testing.T) {
 	}
 }
 
-// TestAggregator_MaxBodySizeExceeded verifies that exceeding MaxBodySize
-// yields a *layer.StreamError from Next and RST_STREAMs the inner channel.
+// TestAggregator_MaxBodySizeExceeded verifies that a buffered request
+// exceeding MaxBodySize is refused: Next yields a *RequestBodyTooLargeError
+// (still an internal *layer.StreamError), the client-facing aggregator
+// answers 413 through the inner channel's Send (HEADERS + DATA END_STREAM),
+// and the stream is not reset with INTERNAL_ERROR (USK-1485: Close resets
+// the request half with NO_ERROR instead).
 func TestAggregator_MaxBodySizeExceeded(t *testing.T) {
 	inner := newFakeChannel()
 	inner.queue(&envelope.Envelope{
@@ -216,20 +220,34 @@ func TestAggregator_MaxBodySizeExceeded(t *testing.T) {
 
 	_, err := ch.Next(context.Background())
 	if err == nil {
-		t.Fatal("Next returned no error; expected layer.StreamError")
+		t.Fatal("Next returned no error; expected *RequestBodyTooLargeError")
+	}
+	var tl *RequestBodyTooLargeError
+	if !errors.As(err, &tl) || tl.Max != 50 || !tl.ResponseWritten {
+		t.Fatalf("err = %T %v, want *RequestBodyTooLargeError{Max:50, ResponseWritten:true}", err, err)
 	}
 	var se *layer.StreamError
 	if !errors.As(err, &se) {
-		t.Fatalf("err = %T %v, want *layer.StreamError", err, err)
+		t.Fatalf("err = %T %v, want it to match *layer.StreamError", err, err)
 	}
 	if se.Code != layer.ErrorInternalError {
 		t.Errorf("Code = %s, want internal_error", se.Code)
 	}
-	if inner.rstCalls != 1 {
-		t.Errorf("rstCalls = %d, want 1", inner.rstCalls)
+	inner.mu.Lock()
+	defer inner.mu.Unlock()
+	if inner.rstCalls != 0 {
+		t.Errorf("rstCalls = %d (code %d), want 0", inner.rstCalls, inner.rstCode)
 	}
-	if inner.rstCode != http2.ErrCodeInternal {
-		t.Errorf("rstCode = %d, want %d", inner.rstCode, http2.ErrCodeInternal)
+	if len(inner.sent) != 2 {
+		t.Fatalf("sent %d events, want HEADERS + DATA", len(inner.sent))
+	}
+	h, ok := inner.sent[0].Message.(*http2.H2HeadersEvent)
+	if !ok || h.Status != 413 || h.EndStream {
+		t.Errorf("sent[0] = %#v, want H2HeadersEvent :status 413 without END_STREAM", inner.sent[0].Message)
+	}
+	d, ok := inner.sent[1].Message.(*http2.H2DataEvent)
+	if !ok || !d.EndStream || string(d.Payload) != "request body too large\r\n" {
+		t.Errorf("sent[1] = %#v, want H2DataEvent END_STREAM with the 413 body", inner.sent[1].Message)
 	}
 }
 

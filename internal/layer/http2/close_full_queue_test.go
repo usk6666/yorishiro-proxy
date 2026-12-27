@@ -20,10 +20,12 @@ import (
 //   - the writer is stuck in a socket write because the peer stopped
 //     reading (net.Pipe has no buffer, so the first frame written after the
 //     peer pauses blocks);
-//   - the reader keeps enqueueing a connection-level WINDOW_UPDATE per DATA
-//     frame the peer sends (USK-1399: stream-level credit follows reads, so
-//     130 frames are needed to fill the 64-slot queue) until writerQueue is
-//     full, after which the reader itself parks in enqueueWrite.
+//   - the reader keeps enqueueing a PING ACK per PING the peer sends until
+//     writerQueue is full, after which the reader itself parks waiting for
+//     queue space. (Until USK-1418 a flood of DATA frames did the same
+//     through one connection WINDOW_UPDATE each; connection credit is now
+//     coalesced and never queued, so only frames that cannot be coalesced
+//     fill the queue.)
 //
 // Until USK-1166 the writer could also be stuck waiting for flow-control
 // window; that wedge no longer exists (the writer parks DATA per stream and
@@ -124,29 +126,6 @@ func drainChannel(ch layer.Channel) {
 	}()
 }
 
-// floodData writes HEADERS (if hdr is non-nil) and then n small DATA frames
-// on streamID from the peer side. It never sends a WINDOW_UPDATE for the
-// stream the Layer's writer is blocked on.
-func floodData(peer *h2Peer, streamID uint32, hdr []byte, endHeaders bool, n int) <-chan error {
-	done := make(chan error, 1)
-	go func() {
-		if hdr != nil {
-			if err := peer.wr.WriteHeaders(streamID, false, endHeaders, hdr); err != nil {
-				done <- err
-				return
-			}
-		}
-		for i := 0; i < n; i++ {
-			if err := peer.wr.WriteData(streamID, false, make([]byte, 100)); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
-	}()
-	return done
-}
-
 // waitWriterQueueFull polls until writerQueue is at capacity — the
 // precondition for the hang — or fails the test.
 func waitWriterQueueFull(t *testing.T, l *Layer) {
@@ -204,8 +183,7 @@ func TestLayer_Close_WriterBlockedQueueFull_ClientRole(t *testing.T) {
 	// The peer stops reading: the writer's next socket write blocks.
 	pause()
 	drainChannel(lc1)
-	hdr := peer.encoder.Encode([]hpack.HeaderField{{Name: ":status", Value: "200"}})
-	_ = floodData(peer, 1, hdr, true, 130)
+	_ = writePings(peer, 130)
 
 	waitWriterQueueFull(t, l)
 	assertCloseBoundedNoLeak(t, l, peer, ignore)
@@ -241,9 +219,13 @@ func TestLayer_Close_WriterBlockedQueueFull_ServerRole(t *testing.T) {
 
 	// The peer stops reading: the writer's next socket write blocks.
 	pause()
-	// Stream 1: POST whose request body the client floods in small frames.
-	_ = floodData(peer, 1, reqHdr("POST"), true, 130)
+	// Stream 1: an open POST whose consumer keeps reading, then a PING
+	// flood the Layer has to answer.
+	if err := peer.wr.WriteHeaders(1, false, true, reqHdr("POST")); err != nil {
+		t.Fatalf("write HEADERS: %v", err)
+	}
 	drainChannel(acceptChannel())
+	_ = writePings(peer, 130)
 
 	waitWriterQueueFull(t, l)
 	assertCloseBoundedNoLeak(t, l, peer, ignore)

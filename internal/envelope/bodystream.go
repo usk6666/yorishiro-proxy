@@ -64,7 +64,11 @@ type BodyStreamSource interface {
 // so their time is added to the transfer: observers should be cheap, and a
 // completion callback may do bounded synchronous work — RecordStep's callback saves
 // the Flow rows to the store, which for a chunked HTTP/1.x body happens
-// before the terminal chunk is flushed to the client.
+// before the terminal chunk is flushed to the client. Observers run under
+// the stream's lock: RecordStep's observers write a record copy past
+// body_spill_threshold to a temp file there (USK-1494), so a Close racing
+// a Read waits for at most one such write, and its completion callback
+// reads a spilled copy back before the save.
 type BodyStream struct {
 	src BodyStreamSource
 

@@ -99,12 +99,20 @@ func (m *Manager) handleTCPForwardH2ConnWithOverride(
 	upstreamConn, upstreamSnap, derr := dialForwardUpstream(connCtx, entry, override, parentStack, connLogger)
 	if derr != nil {
 		connLogger.Debug("tcp forward h2 upstream dial failed", "error", derr)
+		// USK-1483: connLogger already carries via=tcp-forward.
+		connector.LogUpstreamProxyFailure(connCtx, connLogger, parentStack.BuildConfig, "", derr)
 		// USK-916: TLS-dial failures should produce a state="error" Stream
-		// so MCP query("flows", filter:{state:"error"}) surfaces them.
+		// so MCP query("flows", filter:{state:"error"}) surfaces them. A
+		// plain TCP (h2c) dial failure is recorded as an
+		// upstream_dial_failed Stream (USK-1482) after the client
+		// connection is closed.
 		if entry.fc != nil && entry.fc.UpstreamTLS {
 			if rec := buildTLSStackBuildErrorRecorder(parentStack.FlowStore, nil, parentListenerName, parentStack.BuildConfig, connLogger); rec != nil {
 				rec(connCtx, entry.target, derr)
 			}
+		} else {
+			_ = clientConn.Close()
+			recordTCPForwardDialFailure(connCtx, parentStack, entry, fc, clientAddr, derr)
 		}
 		return
 	}
@@ -421,6 +429,8 @@ func dispatchForwardH2Stream(
 
 	aggH2FrameOpt := session.AggregatorH2FrameRecordOption(ctx, p, ch.StreamID(), streamFlowCtx)
 	streamAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt}
+	clientAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt,
+		session.AggregatorRefusedRequestRecordOption(ctx, p, ch.StreamID())}
 
 	grpcWebBase64Opt := session.GRPCWebBase64RecordOption(ctx, p, ch.StreamID(), streamFlowCtx)
 	streamGRPCWebOpts := make([]grpcweb.Option, 0, len(grpcwebOpts)+1)
@@ -429,7 +439,7 @@ func dispatchForwardH2Stream(
 
 	aggCh, derr := connector.DispatchH2StreamFull(
 		ctx, dispatchCh, httpaggregator.RoleServer,
-		clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, streamAggOpts,
+		clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, clientAggOpts,
 	)
 	if derr != nil {
 		logger.Debug("tcp forward h2 dispatch failed",
@@ -460,7 +470,7 @@ func dispatchForwardH2Stream(
 		), nil
 	}
 
-	if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, sessOpts); err != nil &&
+	if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, withStreamIDFallback(sessOpts, ch.StreamID())); err != nil &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
 		logger.Debug("tcp forward h2 stream exchange ended with error",
 			"target", target, "stream_id", ch.StreamID(), "error", err)
@@ -646,6 +656,7 @@ func tcpForwardH2SessionOpts(parent *Stack, connCtx context.Context, logger *slo
 			_ = store.UpdateStream(ctx, streamID, flow.StreamUpdate{
 				State:         state,
 				FailureReason: session.ClassifyError(err),
+				AppendTags:    refusedRequestTags(err),
 			})
 		}
 		// USK-782 parity: persist Pipeline-Drop audit Streams for the h2

@@ -46,6 +46,16 @@ func startH2ForwardForRedialTest(t *testing.T, ctx context.Context, fc config.Fo
 	*proxybuild.Manager, string, *flowStoreForH2Pool,
 ) {
 	t.Helper()
+	return startH2ForwardWithDeps(t, ctx, fc, nil)
+}
+
+// startH2ForwardWithDeps is startH2ForwardForRedialTest with a hook that
+// adjusts the live-stack Deps (e.g. to wire a rule engine) before each
+// BuildLiveStack call. A nil hook leaves the Deps unchanged.
+func startH2ForwardWithDeps(t *testing.T, ctx context.Context, fc config.ForwardConfig, adjust func(*proxybuild.Deps)) (
+	*proxybuild.Manager, string, *flowStoreForH2Pool,
+) {
+	t.Helper()
 	ca := &cert.CA{}
 	if err := ca.Generate(); err != nil {
 		t.Fatalf("ca.Generate: %v", err)
@@ -61,13 +71,17 @@ func startH2ForwardForRedialTest(t *testing.T, ctx context.Context, fc config.Fo
 		Logger:      logger,
 		BuildConfig: buildCfg,
 		StackFactory: func(ctx context.Context, name, addr string) (*proxybuild.Stack, error) {
-			return proxybuild.BuildLiveStack(ctx, proxybuild.Deps{
+			deps := proxybuild.Deps{
 				Logger:       logger,
 				ListenerName: name,
 				ListenAddr:   addr,
 				FlowStore:    store,
 				BuildConfig:  buildCfg,
-			})
+			}
+			if adjust != nil {
+				adjust(&deps)
+			}
+			return proxybuild.BuildLiveStack(ctx, deps)
 		},
 	})
 	if err != nil {

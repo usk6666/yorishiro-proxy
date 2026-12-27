@@ -89,9 +89,10 @@ func (e *StreamError) Is(target error) bool {
 }
 
 // ErrUpstreamStoppedReadingBody reports that the upstream peer stopped
-// reading a request body the proxy was still writing: a write of body bytes,
-// after the request head was written, failed because the peer closed or
-// reset the connection (EPIPE / ECONNRESET). The upstream may already have
+// reading a request body the proxy was still writing: over HTTP/1.x a write
+// of body bytes, after the request head was written, failed because the
+// peer closed or reset the connection (EPIPE / ECONNRESET); over HTTP/2 the
+// peer reset the stream with RST_STREAM(NO_ERROR). The upstream may already have
 // answered — an early final response such as 413 — and that response is
 // still read and delivered: a Channel whose Send returns an error matching
 // this sentinel ends only the request direction. The session treats it like
@@ -102,4 +103,9 @@ func (e *StreamError) Is(target error) bool {
 // The HTTP/1.x Layer composes it with its *StaleUpstreamError (stage
 // "body"), so errors.Is(err, ErrUpstreamStoppedReadingBody) and errors.As
 // to the stale error both hold.
+//
+// Over HTTP/2 the upstream-side aggregator returns it from the Send of a
+// streamed request body when the upstream reset the stream with
+// RST_STREAM(NO_ERROR) (RFC 9113 §8.1: stop sending the body, the response
+// stays valid; USK-1423).
 var ErrUpstreamStoppedReadingBody = errors.New("upstream stopped reading the request body")

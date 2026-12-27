@@ -45,7 +45,9 @@ type blockedConn struct {
 // listener's Observer.OnBlocked, the tcp_forwards accept-time scope and
 // rate-limit gates, and the CONNECT / plain-HTTP forward / SOCKS5 scope
 // and rate-limit gates (connector.OnGateRefusalFunc, via
-// gateRefusalCallback; scope refusals since USK-1403). A nil recorder
+// gateRefusalCallback; scope refusals since USK-1403), and the failed
+// plain upstream dials of the plain-HTTP forward, CONNECT / SOCKS5 inner
+// plaintext and tcp_forwards paths (USK-1482). A nil recorder
 // (no flow store) records nothing.
 //
 // Each record is one synchronous SaveStream on the refused connection's own
@@ -151,4 +153,39 @@ func gateRefusalProtocolScheme(via string) (protocol, scheme string) {
 	default:
 		return string(envelope.ProtocolRaw), ""
 	}
+}
+
+// upstreamDialFailureCallback adapts r to the connector's plain upstream
+// dial-failure hook (plain-HTTP forward, CONNECT / SOCKS5 inner
+// plaintext). The Stream's FailureReason is
+// connector.UpstreamDialFailureReason with no BlockedBy (a failed dial is
+// not a policy refusal); its tags are via, target and the verbatim dial
+// error. A nil recorder yields a nil callback, so the handlers only log.
+func upstreamDialFailureCallback(r *blockedConnRecorder) connector.OnUpstreamDialFailureFunc {
+	if r == nil {
+		return nil
+	}
+	return func(ctx context.Context, f connector.UpstreamDialFailure) {
+		r.record(ctx, blockedConn{
+			Protocol:      f.Protocol,
+			Scheme:        f.Scheme,
+			ClientAddr:    f.ClientAddr,
+			ScopeHost:     f.Host,
+			FailureReason: connector.UpstreamDialFailureReason,
+			Tags: map[string]string{
+				"via":    f.Via,
+				"target": f.Target,
+				"error":  dialErrorText(f.Err),
+			},
+		})
+	}
+}
+
+// dialErrorText is err's message capped by flow.TruncateErrorTag, or a
+// placeholder for a nil error so the error tag is never empty.
+func dialErrorText(err error) string {
+	if err == nil {
+		return "upstream dial failed"
+	}
+	return flow.TruncateErrorTag(err.Error())
 }

@@ -240,9 +240,8 @@ func TestStreamMode_UpstreamCutMidBody(t *testing.T) {
 	if b := readExactlyWithin(t, msg.BodyStream, 5); string(b) != "first" {
 		t.Fatalf("prefix = %q", b)
 	}
-	// Half-close (FIN) rather than Close: closing a socket whose receive
-	// buffer still holds the unread request sends RST, which the parser
-	// does not classify as a truncated body.
+	// Half-close (FIN): TestStreamMode_UpstreamResetMidBody covers the
+	// reset (RST) cut.
 	tcp, ok := peer.(*net.TCPConn)
 	if !ok {
 		t.Fatalf("peer is %T, want *net.TCPConn", peer)
@@ -268,6 +267,62 @@ func TestStreamMode_UpstreamCutMidBody(t *testing.T) {
 	}
 	if !l.Retired() {
 		t.Error("Layer not retired after the upstream cut the body")
+	}
+}
+
+// TestStreamMode_UpstreamResetMidBody (USK-1412) is the RST sibling of
+// TestStreamMode_UpstreamCutMidBody: an upstream that resets the
+// connection mid-body yields the same truncated result and aborted
+// exchange as a FIN cut.
+func TestStreamMode_UpstreamResetMidBody(t *testing.T) {
+	// tail completes the chunk framing so the decoder hands the prefix
+	// over before the reset; the reset then lands before the next chunk.
+	cases := []struct{ name, head, prefix, tail string }{
+		{name: "content-length", head: "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", prefix: "first"},
+		{name: "chunked", head: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n", prefix: "first", tail: "\r\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l, peer := newStreamingUpstream(t, streamAll)
+			ch := sendExchange(t, l, "GET", "/reset")
+			peerWrite(t, peer, tc.head+tc.prefix+tc.tail)
+			env := nextWithin(t, ch, 3*time.Second)
+			msg := streamedMsg(t, env)
+			if b := readExactlyWithin(t, msg.BodyStream, len(tc.prefix)); string(b) != tc.prefix {
+				t.Fatalf("prefix = %q", b)
+			}
+			tcp, ok := peer.(*net.TCPConn)
+			if !ok {
+				t.Fatalf("peer is %T, want *net.TCPConn", peer)
+			}
+			// SO_LINGER 0: Close sends RST, so the proxy's pending read
+			// fails with ECONNRESET rather than reading EOF.
+			if err := tcp.SetLinger(0); err != nil {
+				t.Fatalf("SetLinger: %v", err)
+			}
+			_ = tcp.Close()
+			rest, err := io.ReadAll(msg.BodyStream)
+			if err == nil {
+				t.Fatalf("ReadAll after the reset returned nil error (rest %q)", rest)
+			}
+			res, ok := msg.BodyStream.Result()
+			if !ok || !res.Truncated {
+				t.Fatalf("Result = %+v, %v; want Truncated", res, ok)
+			}
+			if !hasAnomalyType(res.Anomalies, envelope.AnomalyTruncatedBody) {
+				t.Errorf("Result.Anomalies = %v, want AnomalyTruncatedBody", res.Anomalies)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, nerr := ch.Next(ctx)
+			var se *layer.StreamError
+			if !errors.As(nerr, &se) || se.Code != layer.ErrorAborted {
+				t.Fatalf("Next after the reset = %v, want an aborted *layer.StreamError", nerr)
+			}
+			if !l.Retired() {
+				t.Error("Layer not retired after the upstream reset the body")
+			}
+		})
 	}
 }
 

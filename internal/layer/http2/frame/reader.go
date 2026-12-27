@@ -17,6 +17,22 @@ type Reader struct {
 	headerBuf    [HeaderSize]byte
 }
 
+// SizeError reports a frame whose declared payload length exceeds the
+// Reader's maximum frame size. Only the 9-byte header was consumed; the
+// payload is still unread, so the connection cannot continue (RFC 9113
+// §4.2: a connection error of type FRAME_SIZE_ERROR).
+type SizeError struct {
+	// Header is the parsed header of the oversized frame.
+	Header Header
+	// Max is the maximum frame size the Reader enforced.
+	Max uint32
+}
+
+// Error keeps the message ReadFrame returned before the error was typed.
+func (e *SizeError) Error() string {
+	return fmt.Sprintf("read frame: payload length %d exceeds max frame size %d", e.Header.Length, e.Max)
+}
+
 // NewReader creates a Reader that reads frames from r.
 // The initial maximum frame size is set to DefaultMaxFrameSize (16384).
 func NewReader(r io.Reader) *Reader {
@@ -44,7 +60,7 @@ func (rd *Reader) MaxFrameSize() uint32 {
 
 // ReadFrame reads the next HTTP/2 frame from the underlying reader.
 //
-// It returns an error if the frame payload exceeds the current maximum
+// It returns a *SizeError if the frame payload exceeds the current maximum
 // frame size. The returned Frame's RawBytes contains the complete frame
 // (header + payload) for L4 recording.
 //
@@ -73,7 +89,7 @@ func (rd *Reader) ReadFrame() (*Frame, error) {
 	// Enforce frame size limit.
 	maxSize := rd.maxFrameSize.Load()
 	if hdr.Length > maxSize {
-		return nil, fmt.Errorf("read frame: payload length %d exceeds max frame size %d", hdr.Length, maxSize)
+		return nil, &SizeError{Header: hdr, Max: maxSize}
 	}
 
 	// Allocate raw bytes buffer: header + payload.

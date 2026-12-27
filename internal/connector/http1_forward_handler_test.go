@@ -535,6 +535,87 @@ func TestNewHTTP1ForwardHandler_DialFailure(t *testing.T) {
 	}
 }
 
+// TestNewHTTP1ForwardHandler_RotationFailureReported covers the
+// upstream-proxy rotation fail-closed branch (USK-1482 review F-2): a
+// rotation resolver error is answered 502 and reported exactly once to
+// OnUpstreamDialFailure, and the reported error carries no proxy
+// credential from the template (review S-1, CWE-532).
+func TestNewHTTP1ForwardHandler_RotationFailureReported(t *testing.T) {
+	const secret = "s3cretpw"
+	bc := &BuildConfig{}
+	// The invalid port makes url.Parse reject the expanded URL; its
+	// *url.Error would otherwise quote the whole URL, password included.
+	bc.SetRotationForListener("rot", NewRotationResolver(RotationConfig{
+		Template: "http://user:" + secret + "@proxy.example:%zz",
+		Policy:   RotationPerRequest,
+	}, 0, 0))
+
+	var (
+		mu       sync.Mutex
+		failures []UpstreamDialFailure
+	)
+	var stackCalled atomic.Bool
+	handler := NewHTTP1ForwardHandler(HTTP1ForwardHandlerConfig{
+		BuildCfg: bc,
+		OnStack: func(ctx context.Context, stack *ConnectionStack, _, _ *envelope.TLSSnapshot, _ string) {
+			stackCalled.Store(true)
+		},
+		OnUpstreamDialFailure: func(_ context.Context, f UpstreamDialFailure) {
+			mu.Lock()
+			failures = append(failures, f)
+			mu.Unlock()
+		},
+	})
+
+	clientA, clientB := net.Pipe()
+	defer clientA.Close()
+	defer clientB.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		clientA.Write([]byte("GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n"))
+		buf := drainAndCapture(t, clientA)
+		if !bytes.Contains(buf, []byte("502")) {
+			t.Errorf("expected 502 on rotation failure, got %q", buf)
+		}
+	}()
+
+	pc := NewPeekConn(clientB)
+	ctx := ContextWithConnID(context.Background(), "test-conn")
+	ctx = ContextWithListenerName(ctx, "rot")
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := handler(ctx, pc); err != nil {
+		t.Errorf("handler returned error: %v", err)
+	}
+	clientB.Close()
+	wg.Wait()
+
+	if stackCalled.Load() {
+		t.Error("OnStack should not be called when upstream proxy rotation fails")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(failures) != 1 {
+		t.Fatalf("OnUpstreamDialFailure called %d times, want 1", len(failures))
+	}
+	f := failures[0]
+	if f.Via != "http1-forward" || f.Target != "127.0.0.1:1" || f.Host != "127.0.0.1" {
+		t.Errorf("failure Via=%q Target=%q Host=%q, want http1-forward / 127.0.0.1:1 / 127.0.0.1", f.Via, f.Target, f.Host)
+	}
+	if f.Protocol != "http" || f.Scheme != "http" {
+		t.Errorf("failure Protocol=%q Scheme=%q, want http / http", f.Protocol, f.Scheme)
+	}
+	if f.Err == nil || !strings.Contains(f.Err.Error(), "upstream_proxy.url_template") {
+		t.Fatalf("failure Err = %v, want the rotation error", f.Err)
+	}
+	if strings.Contains(f.Err.Error(), secret) {
+		t.Errorf("failure Err leaks the proxy password: %q", f.Err.Error())
+	}
+}
+
 func TestNewHTTP1ForwardHandler_RateLimitDenial(t *testing.T) {
 	rl := NewRateLimiter()
 	rl.SetPolicyLimits(RateLimitConfig{

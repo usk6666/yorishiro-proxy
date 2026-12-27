@@ -147,6 +147,13 @@ type CONNECTHandlerConfig struct {
 	// 403 (USK-1403). Nil disables — the refusal is only logged.
 	OnGateRefusal OnGateRefusalFunc
 
+	// OnUpstreamDialFailure is invoked after a tunnel whose plaintext
+	// inner protocol (HTTP/1.x, h2c, bytechunk) could not dial its
+	// upstream has been closed (USK-1482). The TLS MITM path reports
+	// through OnUpstreamTLSError instead. Nil disables — the failure is
+	// only logged.
+	OnUpstreamDialFailure OnUpstreamDialFailureFunc
+
 	// InnerPeekTimeout bounds how long the handler waits for the first
 	// inner byte after CONNECT 200 (USK-762). Zero means
 	// DefaultInnerPeekTimeout. Misbehaving clients that complete CONNECT
@@ -287,7 +294,7 @@ func NewCONNECTHandler(cfg CONNECTHandlerConfig) HandlerFunc {
 		}
 
 		// Step 6: TLS MITM path (existing behaviour).
-		runTLSMITM(ctx, cfg.BuildCfg, pc, ut, cfg.OnStack, cfg.OnHTTP2Stack, cfg.OnUpstreamTLSError, connLogger)
+		runTLSMITM(ctx, cfg.BuildCfg, "connect", pc, ut, cfg.OnStack, cfg.OnHTTP2Stack, cfg.OnUpstreamTLSError, connLogger)
 		return nil
 	}
 }
@@ -453,18 +460,22 @@ func connectPassthrough(ctx context.Context, cfg CONNECTHandlerConfig, pc *PeekC
 		return true
 	}
 	relayErr := runPassthroughRelay(dialCtx, pc, target, opts, cfg.PassthroughObserver)
-	logPassthroughEnd(logger, target, host, relayErr)
+	logPassthroughEnd(ctx, logger, cfg.BuildCfg, "connect", target, host, relayErr)
 	return true
 }
 
 // logPassthroughEnd logs a passthrough relay's abnormal end. A relay cut by
 // a policy change (USK-1160) was already logged at Info by
-// LiveConns.Reconcile, so it is only a Debug line here.
-func logPassthroughEnd(logger *slog.Logger, target, host string, relayErr error) {
+// LiveConns.Reconcile, so it is only a Debug line here. An upstream-proxy
+// hop failure gets the throttled hop-failure Warn (USK-1483) and a Debug
+// line instead of the unthrottled "TLS passthrough ended" Warn.
+func logPassthroughEnd(ctx context.Context, logger *slog.Logger, buildCfg *BuildConfig, via, target, host string, relayErr error) {
 	switch {
 	case relayErr == nil:
 	case errors.Is(relayErr, ErrTargetScopeRevoked):
 		logger.Debug("TLS passthrough closed: target no longer in scope", "target", target, "error", relayErr)
+	case LogUpstreamProxyFailure(ctx, logger, buildCfg, via, relayErr):
+		logger.Debug("TLS passthrough ended", "target", target, "sni_peek_target", host, "error", relayErr)
 	default:
 		logger.Warn("TLS passthrough ended", "target", target, "sni_peek_target", host, "error", relayErr)
 	}
@@ -493,13 +504,15 @@ func connectShouldRunTLSMITM(ctx context.Context, cfg CONNECTHandlerConfig, pc *
 		return true
 	}
 	return dispatchInnerProtocol(ctx, pc, ut.Dial, innerDispatchConfig{
-		PeekTimeout:         cfg.InnerPeekTimeout,
-		PeekTimeoutProvider: cfg.InnerPeekTimeoutProvider,
-		PeekTimeoutDisabled: cfg.InnerPeekTimeoutDisabled,
-		BuildCfg:            cfg.BuildCfg,
-		OnStack:             cfg.OnStack,
-		OnHTTP2Stack:        cfg.OnHTTP2Stack,
-		Logger:              logger,
+		PeekTimeout:           cfg.InnerPeekTimeout,
+		PeekTimeoutProvider:   cfg.InnerPeekTimeoutProvider,
+		PeekTimeoutDisabled:   cfg.InnerPeekTimeoutDisabled,
+		BuildCfg:              cfg.BuildCfg,
+		OnStack:               cfg.OnStack,
+		OnHTTP2Stack:          cfg.OnHTTP2Stack,
+		Via:                   "connect",
+		OnUpstreamDialFailure: cfg.OnUpstreamDialFailure,
+		Logger:                logger,
 	})
 }
 
@@ -534,6 +547,7 @@ func connectShouldRunTLSMITM(ctx context.Context, cfg CONNECTHandlerConfig, pc *
 func runTLSMITM(
 	ctx context.Context,
 	buildCfg *BuildConfig,
+	via string,
 	pc *PeekConn,
 	ut UpstreamTarget,
 	onStack OnStackFunc,
@@ -554,7 +568,14 @@ func runTLSMITM(
 		// to MITM diagnostic users. Surface it through the callback so the
 		// flow store gets a state="error" entry tagged with the authority
 		// and the error reason (USK-784 parity with USK-188).
-		logger.Warn("stack build failed", "error", err)
+		//
+		// An upstream-proxy hop failure gets the throttled hop-failure
+		// Warn (USK-1483) and only a Debug line here.
+		if LogUpstreamProxyFailure(ctx, logger, buildCfg, via, err) {
+			logger.Debug("stack build failed", "error", err)
+		} else {
+			logger.Warn("stack build failed", "error", err)
+		}
 		if onUpstreamTLSError != nil {
 			onUpstreamTLSError(ctx, ut.Dial, err)
 		}

@@ -70,6 +70,10 @@ type rawH2Upstream struct {
 	requests []rawH2Request
 	conns    int
 	got      chan struct{}
+
+	// cut makes every response end mid-body: HEADERS, a DATA frame without
+	// END_STREAM, then RST_STREAM(NO_ERROR) (USK-1424).
+	cut atomic.Bool
 }
 
 // clientHelloVerdict classifies a ClientHello: GREASE in cipher_suites
@@ -160,6 +164,11 @@ func (u *rawH2Upstream) serve(c *tls.Conn, lastHello *atomic.Pointer[string]) {
 		_ = enc.WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
 		_ = enc.WriteField(hpack.HeaderField{Name: "content-type", Value: "text/plain"})
 		_ = fr.WriteHeaders(http2.HeadersFrameParam{StreamID: streamID, BlockFragment: hb.Bytes(), EndHeaders: true})
+		if u.cut.Load() {
+			_ = fr.WriteData(streamID, false, []byte("h2-partial"))
+			_ = fr.WriteRSTStream(streamID, http2.ErrCodeNo)
+			return
+		}
 		_ = fr.WriteData(streamID, true, []byte("h2-only-ok"))
 	}
 	for {
@@ -392,6 +401,50 @@ func TestResendHTTP_H2Flow_H2OnlyUpstream(t *testing.T) {
 	send, recv, _ := flowVersions(t, store, out.StreamID)
 	if send != "h2" || recv != "h2" {
 		t.Errorf("recorded http_version send=%q receive=%q, want h2/h2", send, recv)
+	}
+}
+
+// TestResendHTTP_H2Flow_UpstreamCutMidBody (USK-1424): the upstream ends the
+// response with RST_STREAM(NO_ERROR) after part of the body. resend_http
+// returns the partial response instead of failing with "upstream receive:
+// EOF", and the recorded receive Flow marks the body truncated.
+func TestResendHTTP_H2Flow_UpstreamCutMidBody(t *testing.T) {
+	up := startRawH2Upstream(t)
+	up.cut.Store(true)
+	cs, store := setupResendHTTPVersionSession(t, &transport.StandardTransport{InsecureSkipVerify: true}, "")
+	flowID := saveVersionedHTTPFlow(t, store, "https://"+up.addr()+"/cut", "h2", h2RecordedHeaders())
+
+	res := callResendHTTP(t, cs, map[string]any{"flow_id": flowID, "timeout_ms": 5000})
+	if res.IsError {
+		t.Fatalf("resend_http to an upstream that cuts the body failed: %s", extractTextContent(res))
+	}
+	var out resendHTTPResult
+	decodeStructuredResult(t, res, &out)
+	if out.StatusCode != 200 || out.Body != "h2-partial" {
+		t.Errorf("result = %d %q, want 200 %q", out.StatusCode, out.Body, "h2-partial")
+	}
+	// The agent must be told the response was cut without querying the flow.
+	var warned int
+	for _, w := range out.Warnings {
+		if strings.Contains(w, "response body was truncated") {
+			warned++
+		}
+	}
+	if warned != 1 {
+		t.Errorf("warnings = %q, want exactly one response-truncated warning", out.Warnings)
+	}
+	flows, err := store.GetFlows(context.Background(), out.StreamID, flow.FlowListOptions{WireLevel: flow.WireLevelSemantic})
+	if err != nil {
+		t.Fatalf("GetFlows: %v", err)
+	}
+	var marked bool
+	for _, f := range flows {
+		if f.Direction == "receive" {
+			marked = marked || f.Metadata["http_anomaly_truncated_body"] != ""
+		}
+	}
+	if !marked {
+		t.Errorf("no receive Flow carries http_anomaly_truncated_body (%d flows)", len(flows))
 	}
 }
 

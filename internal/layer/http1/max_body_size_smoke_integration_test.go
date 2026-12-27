@@ -143,7 +143,8 @@ func TestSmoke_HTTP1_MaxBodySize_BufferedStreamErrorOnExceed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	target, _ := startMaxBodySizeUpstream(t, makeSmokeBody(smokeBodySize))
+	respBody := makeSmokeBody(smokeBodySize)
+	target, respHead := startMaxBodySizeUpstream(t, respBody)
 
 	tf := httprules.NewTransformEngine()
 	rule, err := httprules.CompileTransformRule("force-buffer", 0, httprules.DirectionResponse,
@@ -163,7 +164,12 @@ func TestSmoke_HTTP1_MaxBodySize_BufferedStreamErrorOnExceed(t *testing.T) {
 	opts.responseBodyMode = bodyModeFor(opts)
 	proxyAddr, store, sessionDone := startHTTPMITMProxy(t, ctx, target, opts)
 
-	_ = fetchToobig(t, proxyAddr, target)
+	// The proxy never synthesizes a response the upstream did not
+	// complete (USK-1444): the client gets no bytes, then the connection
+	// closes — unchanged by USK-1486.
+	if got := fetchToobig(t, proxyAddr, target); len(got) != 0 {
+		t.Errorf("client received %d bytes (%q...), want none", len(got), got[:min(len(got), 64)])
+	}
 
 	select {
 	case <-sessionDone:
@@ -174,6 +180,26 @@ func TestSmoke_HTTP1_MaxBodySize_BufferedStreamErrorOnExceed(t *testing.T) {
 	st := waitStreamState(t, store, "error")
 	if st.FailureReason != "internal_error" {
 		t.Errorf("Stream.FailureReason = %q, want %q", st.FailureReason, "internal_error")
+	}
+
+	// USK-1486: the response is recorded with the head and the leading
+	// max_body_size body bytes, marked BodyTooLarge.
+	recv := waitFlowsByDirection(t, store, "receive", 1)
+	if len(recv) != 1 {
+		t.Fatalf("receive flows = %d, want 1", len(recv))
+	}
+	fl := recv[0]
+	if fl.StatusCode != 200 {
+		t.Errorf("receive flow status = %d, want 200", fl.StatusCode)
+	}
+	if len(fl.Body) != smokeMaxBodyCap || !bytes.Equal(fl.Body, respBody[:len(fl.Body)]) {
+		t.Errorf("recorded body = %d bytes, want the leading %d upstream body bytes", len(fl.Body), smokeMaxBodyCap)
+	}
+	if got, want := fl.Metadata["http_anomaly_body_too_large"], fmt.Sprintf("max_body_size=%d", smokeMaxBodyCap); got != want {
+		t.Errorf("receive flow http_anomaly_body_too_large = %q, want %q (metadata %v)", got, want, fl.Metadata)
+	}
+	if !bytes.HasPrefix(fl.RawBytes, []byte(respHead)) {
+		t.Errorf("receive flow raw bytes (%d) do not start with the response head", len(fl.RawBytes))
 	}
 
 	if n := countSpillFilesSmoke(t, spillDir); n != 0 {

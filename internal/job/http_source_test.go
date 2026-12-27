@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
@@ -514,5 +515,55 @@ func TestApplyHeaderOverrides_RemoveDuplicates(t *testing.T) {
 	}
 	if result[0].Value != "c=3" {
 		t.Errorf("cookie value: got %q, want %q", result[0].Value, "c=3")
+	}
+}
+
+// USK-1400: a send Flow whose body was truncated at record time is
+// resent with Content-Length set to the recorded body length (name
+// casing kept), and BodyTruncated reports it. A body override or an
+// explicit Content-Length header override wins.
+func TestHTTPResendSource_BodyTruncated(t *testing.T) {
+	tests := []struct {
+		name          string
+		truncated     bool
+		overrides     HTTPResendOverrides
+		wantCL        string
+		wantTruncated bool
+	}{
+		{name: "truncated flow aligns CL", truncated: true, wantCL: "4", wantTruncated: true},
+		{name: "body override keeps original CL", truncated: true, overrides: HTTPResendOverrides{Body: []byte("xy"), BodySet: true}, wantCL: "20"},
+		{name: "explicit CL header override wins", truncated: true, overrides: HTTPResendOverrides{Headers: map[string]string{"Content-Length": "7"}}, wantCL: "7", wantTruncated: true},
+		{name: "not truncated unchanged", truncated: false, wantCL: "20"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sendFlow := makeSendFlow("POST", "http://example.com/u",
+				map[string][]string{"Host": {"example.com"}, "content-length": {"20"}},
+				[]byte("abcd"),
+			)
+			sendFlow.BodyTruncated = tt.truncated
+			reader := &mockFlowReader{flows: map[string][]*flow.Flow{"s": {sendFlow}}}
+			src := NewHTTPResendSource(reader, "s", tt.overrides)
+			env, err := src.Next(context.Background())
+			if err != nil {
+				t.Fatalf("Next: %v", err)
+			}
+			msg := env.Message.(*envelope.HTTPMessage)
+			var cls []envelope.KeyValue
+			for _, kv := range msg.Headers {
+				if strings.EqualFold(kv.Name, "content-length") {
+					cls = append(cls, kv)
+				}
+			}
+			if len(cls) != 1 || cls[0].Value != tt.wantCL {
+				t.Errorf("Content-Length headers = %+v, want one with value %q", cls, tt.wantCL)
+			}
+			if tt.overrides.Headers == nil && len(cls) == 1 && cls[0].Name != "content-length" {
+				t.Errorf("Content-Length name = %q, want the recorded casing %q", cls[0].Name, "content-length")
+			}
+			if got := src.BodyTruncated(); got != tt.wantTruncated {
+				t.Errorf("BodyTruncated() = %v, want %v", got, tt.wantTruncated)
+			}
+		})
 	}
 }

@@ -19,7 +19,7 @@ func parseReqFixture(t *testing.T, raw string) *envelope.Envelope {
 	if err != nil {
 		t.Fatalf("parse request: %v", err)
 	}
-	bb, body, err := readBodyWithThreshold(rawReq.Body, "", 10<<20, 254<<20)
+	bb, body, err := readBodyWithThreshold(rawReq.Body, rawReq.Body, "", 10<<20, 254<<20)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
@@ -62,7 +62,7 @@ func parseRespFixture(t *testing.T, raw string) *envelope.Envelope {
 	if err != nil {
 		t.Fatalf("parse response: %v", err)
 	}
-	bb, body, err := readBodyWithThreshold(rawResp.Body, "", 10<<20, 254<<20)
+	bb, body, err := readBodyWithThreshold(rawResp.Body, rawResp.Body, "", 10<<20, 254<<20)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}

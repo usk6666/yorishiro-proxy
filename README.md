@@ -110,6 +110,23 @@ WebUI available url=http://127.0.0.1:3000/
 
 The authentication token is written to `~/.yorishiro-proxy/server.json` and included in the URL at debug log level (`-log-level debug`).
 
+The plain HTTP MCP listener only binds loopback. To reach MCP from another host, add an HTTPS listener (TLS 1.3, your own certificate, Bearer token still required; `-mcp-tools` applies to it too):
+
+```bash
+export YP_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
+yorishiro-proxy server -mcp-https-addr 0.0.0.0:8443 \
+  -mcp-https-cert /etc/yp/mcp.crt -mcp-https-key /etc/yp/mcp.key
+```
+
+The env vars are `YP_MCP_HTTPS_ADDR`, `YP_MCP_HTTPS_CERT` and `YP_MCP_HTTPS_KEY`. With `-no-http-mcp` the HTTPS listener runs alone, and `-mcp-http-token` must then be set explicitly (no `server.json` is written). Pass the token through `YP_MCP_HTTP_TOKEN` rather than `-mcp-http-token`, which other local users can read from the process list, and use a random value of at least 32 characters (shorter tokens log a warning at startup). See `yorishiro-proxy docs getting-started` for details.
+
+To call tools from the CLI over HTTPS, give the `https://` address and the PEM file of the CA that signed the certificate (the token goes in `YP_CLIENT_TOKEN`, as server.json is not read for https; `YP_CLIENT_CA` also works, but it is rejected for plain `host:port` / `http://` targets, including server.json auto-detect, so set it together with an `https://` `YP_CLIENT_ADDR` rather than exporting it globally; without it the system CA pool is used, and there is no option to skip verification):
+
+```bash
+yorishiro-proxy client query resource=status \
+  -server-addr https://mcp.example.internal:8443 -server-ca /etc/yp/mcp-ca.crt
+```
+
 ### 4. First Capture
 
 Once the MCP server is running, the AI agent can start capturing traffic:

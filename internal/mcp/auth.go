@@ -26,7 +26,7 @@ func BearerAuthMiddleware(next http.Handler, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
-			slog.Warn("MCP HTTP auth: missing Authorization header",
+			slog.Debug("MCP HTTP auth: missing Authorization header",
 				"remote_addr", r.RemoteAddr)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -35,7 +35,7 @@ func BearerAuthMiddleware(next http.Handler, token string) http.Handler {
 		// Expect "Bearer <token>" format.
 		const prefix = "Bearer "
 		if !strings.HasPrefix(authHeader, prefix) {
-			slog.Warn("MCP HTTP auth: invalid Authorization scheme",
+			slog.Debug("MCP HTTP auth: invalid Authorization scheme",
 				"remote_addr", r.RemoteAddr)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -43,7 +43,7 @@ func BearerAuthMiddleware(next http.Handler, token string) http.Handler {
 
 		provided := authHeader[len(prefix):]
 		if subtle.ConstantTimeCompare([]byte(provided), tokenBuf) != 1 {
-			slog.Warn("MCP HTTP auth: invalid token",
+			slog.Debug("MCP HTTP auth: invalid token",
 				"remote_addr", r.RemoteAddr)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return

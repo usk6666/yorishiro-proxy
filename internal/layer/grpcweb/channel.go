@@ -323,15 +323,26 @@ func (c *channel) Next(ctx context.Context) (*envelope.Envelope, error) {
 			return nil, se
 		}
 
-		err = c.refillFromHTTPMessage(ctx, env, httpMsg)
-		// The inbound message's body wire capture (Envelope.RawBuffer: the
-		// HTTP/2 aggregator's raw capture, USK-1401 U1, or an HTTP/1.x
-		// parser spill) never reaches the session, which only sees the
-		// gRPC-Web envelopes built from it; release it here.
-		if env.RawBuffer != nil {
-			_ = env.RawBuffer.Release()
-			env.RawBuffer = nil
+		if overMaxBodySize(env, httpMsg) {
+			// USK-1486: a buffered response over max_body_size carries only
+			// its leading bytes, and the inner Channel's next Next returns
+			// the terminal error. It is not split into gRPC-Web events, so
+			// the client wire is unchanged (no response, then the session
+			// resets / closes) — recording the partial as gRPC-Web flows
+			// is a known gap (RFC-001 §3.2.1).
+			env.ReleaseBuffers()
+			continue
 		}
+
+		err = c.refillFromHTTPMessage(ctx, env, httpMsg)
+		// The inbound HTTPMessage never reaches the session, which only
+		// sees the gRPC-Web envelopes built from it, so this Layer owns
+		// both of its buffers: the body wire capture (Envelope.RawBuffer:
+		// the HTTP/2 aggregator's raw capture, USK-1401 U1, or an HTTP/1.x
+		// parser spill) and the decoded body (HTTPMessage.BodyBuffer,
+		// spilled past body_spill_threshold; USK-1429). Everything emitted
+		// holds copies, so release both here, on the error path too.
+		env.ReleaseBuffers()
 		if err != nil {
 			c.terminate(err)
 			return nil, err
@@ -1274,6 +1285,20 @@ func hasMalformedBodyAnomaly(anomalies []envelope.Anomaly) bool {
 	return ok
 }
 
+// overMaxBodySize reports whether env is an inner buffered response whose
+// body exceeded max_body_size (AnomalyBodyTooLarge, USK-1486).
+func overMaxBodySize(env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
+	if env.Direction != envelope.Receive || msg.BodyStream != nil {
+		return false
+	}
+	for _, a := range msg.Anomalies {
+		if a.Type == envelope.AnomalyBodyTooLarge {
+			return true
+		}
+	}
+	return false
+}
+
 // carryTruncatedBody copies a body-truncation anomaly (HTTP/1.x
 // TruncatedBody: the peer cut the body short) from msg onto start, so the
 // HTTPMessage re-assembled on the opposite side keeps it
@@ -1332,9 +1357,11 @@ func trailerFrameBytes(env *envelope.Envelope, m *envelope.GRPCEndMessage, isBas
 
 // --- helpers ---
 
-// materializeBody returns the body bytes for an HTTPMessage. http1 produces
-// Body []byte; httpaggregator may produce BodyBuffer for large bodies. Empty
-// body returns nil with no error.
+// materializeBody returns the body bytes for an HTTPMessage. http1 and
+// httpaggregator produce Body []byte, or a BodyBuffer for a body past
+// body_spill_threshold. Empty body returns nil with no error. A BodyBuffer
+// is copied out (Bytes), so the caller may release it once this returns
+// (channel.Next does).
 func materializeBody(ctx context.Context, msg *envelope.HTTPMessage) ([]byte, error) {
 	if msg.Body != nil {
 		return msg.Body, nil

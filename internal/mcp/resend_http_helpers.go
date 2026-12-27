@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -295,7 +296,15 @@ func (s *Server) buildResendHTTPEnvelope(ctx context.Context, input *resendHTTPI
 type resendHTTPEnvelopeMeta struct {
 	HostInjected    bool
 	UserHeaderCount int
+	// Warnings are operator-visible notes about the built request (e.g.
+	// the inherited request body was truncated at record time; USK-1400).
+	Warnings []string
 }
+
+// resendHTTPTruncatedWarningPrefix is the stable part of the warning
+// resend_http / fuzz_http attach when the inherited request body was cut
+// at record time (USK-1400).
+const resendHTTPTruncatedWarningPrefix = "recorded request body was truncated at record time (max_record_body_size)"
 
 // buildResendHTTPEnvelopeWithMeta is the metadata-bearing variant of
 // buildResendHTTPEnvelope used by fuzz_http. It never replays the
@@ -334,14 +343,10 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 		return nil, resendHTTPEnvelopeMeta{}, err
 	}
 
+	sendsTruncated := resendHTTPSendsTruncated(input, &f)
+
 	if allowReplay && f.replay != nil && input.Headers == nil && httpVersion == f.replayVersion {
-		env, err := buildResendHTTPReplayEnvelope(input, &f, path, rawQuery)
-		if err != nil {
-			return nil, resendHTTPEnvelopeMeta{}, err
-		}
-		return env, resendHTTPEnvelopeMeta{
-			UserHeaderCount: len(env.Message.(*envelope.HTTPMessage).Headers),
-		}, nil
+		return buildResendHTTPReplayEnvelopeWithMeta(input, &f, path, rawQuery, sendsTruncated)
 	}
 
 	headers := origHeaders
@@ -364,6 +369,11 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 		return nil, resendHTTPEnvelopeMeta{}, err
 	}
 
+	var warnings []string
+	if sendsTruncated {
+		headers, warnings = alignResendHTTPTruncatedSynthetic(input, headers, len(body))
+	}
+
 	env := http1.BuildSendEnvelope(method, scheme, authority, path, rawQuery, headers, body)
 	// The resolved version is the send plan: the dial and the encoder
 	// registry key off it, and RecordStep projects it onto the new Send
@@ -376,7 +386,94 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 	return env, resendHTTPEnvelopeMeta{
 		HostInjected:    injected,
 		UserHeaderCount: preInjectionCount,
+		Warnings:        warnings,
 	}, nil
+}
+
+// resendHTTPSendsTruncated reports whether the request will carry an
+// inherited body that was cut at record time (USK-1400): the send Flow
+// is BodyTruncated and the caller did not replace the body as a whole
+// (the same condition resolveResendHTTPBody uses). body_patches edit the
+// recorded prefix and still count.
+func resendHTTPSendsTruncated(input *resendHTTPInput, f *resendHTTPBaseFields) bool {
+	return f.bodyTruncated && input.Body == "" && !input.BodySet
+}
+
+// buildResendHTTPReplayEnvelopeWithMeta wraps buildResendHTTPReplayEnvelope
+// with the envelope metadata, including the USK-1400 warning when
+// sendsTruncated.
+func buildResendHTTPReplayEnvelopeWithMeta(input *resendHTTPInput, f *resendHTTPBaseFields, path, rawQuery string, sendsTruncated bool) (*envelope.Envelope, resendHTTPEnvelopeMeta, error) {
+	env, err := buildResendHTTPReplayEnvelope(input, f, path, rawQuery)
+	if err != nil {
+		return nil, resendHTTPEnvelopeMeta{}, err
+	}
+	msg := env.Message.(*envelope.HTTPMessage)
+	meta := resendHTTPEnvelopeMeta{UserHeaderCount: len(msg.Headers)}
+	if sendsTruncated {
+		meta.Warnings = resendHTTPReplayTruncatedWarnings(input.FlowID, f, len(msg.Body))
+	}
+	return env, meta, nil
+}
+
+// resendHTTPReplayTruncatedWarnings is the USK-1400 warning for the
+// replay path. The replay Channel already re-frames a cut raw body with
+// Content-Length = len(body) (http1 replayReframed), so no header is
+// rewritten here.
+func resendHTTPReplayTruncatedWarnings(flowID string, f *resendHTTPBaseFields, n int) []string {
+	note := ""
+	if f.rawBodyCut {
+		note = fmt.Sprintf(", Content-Length set to %d", n)
+	}
+	return []string{resendHTTPTruncatedWarning(flowID, n, note)}
+}
+
+// alignResendHTTPTruncatedSynthetic handles a synthetic request that
+// carries a body truncated at record time (USK-1400): inherited
+// Content-Length values are set to n, while an explicit headers list is
+// the operator's wire plan (smuggling tests set Content-Length on
+// purpose) and is never rewritten. Returns the headers and the warning.
+func alignResendHTTPTruncatedSynthetic(input *resendHTTPInput, headers []envelope.KeyValue, n int) ([]envelope.KeyValue, []string) {
+	var note string
+	if input.Headers != nil {
+		note = "; Content-Length not adjusted because headers were given explicitly"
+	} else {
+		var adjusted bool
+		headers, adjusted = alignResendHTTPContentLength(headers, n)
+		if adjusted {
+			note = fmt.Sprintf(", Content-Length set to %d", n)
+		}
+	}
+	return headers, []string{resendHTTPTruncatedWarning(input.FlowID, n, note)}
+}
+
+// resendHTTPTruncatedWarning renders the USK-1400 warning for a request
+// that carries a body truncated at record time. note describes what
+// happened to Content-Length ("" when nothing is claimed).
+func resendHTTPTruncatedWarning(flowID string, n int, note string) string {
+	return fmt.Sprintf("flow %s: %s; sent the recorded %d bytes%s", flowID, resendHTTPTruncatedWarningPrefix, n, note)
+}
+
+// alignResendHTTPContentLength returns headers with the value of every
+// Content-Length header (case-insensitive name match) replaced by n. Name
+// casing, position and count are kept; none is added when absent. The
+// input slice is not modified. adjusted reports whether any header was
+// present (USK-1400).
+func alignResendHTTPContentLength(headers []envelope.KeyValue, n int) ([]envelope.KeyValue, bool) {
+	var out []envelope.KeyValue
+	value := strconv.Itoa(n)
+	for i, kv := range headers {
+		if !strings.EqualFold(kv.Name, "Content-Length") {
+			continue
+		}
+		if out == nil {
+			out = append([]envelope.KeyValue(nil), headers...)
+		}
+		out[i].Value = value
+	}
+	if out == nil {
+		return headers, false
+	}
+	return out, true
 }
 
 // resendHTTPBaseFields are the request fields a resend starts from: the
@@ -395,6 +492,12 @@ type resendHTTPBaseFields struct {
 	// replayVersion is its version. USK-1430.
 	replay        *envelope.Envelope
 	replayVersion string
+	// bodyTruncated mirrors the recorded send Flow's BodyTruncated: body
+	// is only the leading bytes the recorder kept (USK-1400).
+	bodyTruncated bool
+	// rawBodyCut is true when the recorded raw body was cut at a cap;
+	// the replay envelope then re-frames with Content-Length = len(body).
+	rawBodyCut bool
 }
 
 // buildResendHTTPReplayEnvelope applies the caller's overrides to the
@@ -507,6 +610,8 @@ func (s *Server) inheritResendHTTPFlow(ctx context.Context, flowID string, f *re
 	}
 	f.body = sendFlow.Body
 	f.httpVersion = sendFlow.HTTPVersion
+	f.bodyTruncated = sendFlow.BodyTruncated
+	f.rawBodyCut = sendFlow.Metadata[resendHTTPRawBodyCutKey] != ""
 	return nil
 }
 
@@ -1129,6 +1234,9 @@ func upgradeResendTLS(ctx context.Context, transport httputilpkg.TLSTransport, c
 // send envelope through the resend pipeline, writes the request, reads the
 // response, ties the response envelope to the same StreamID + Sequence=1,
 // runs it through the same pipeline, and returns the response envelope.
+// release frees the response's spilled buffers (USK-1428); the caller
+// calls it once it no longer reads the envelope. It is never nil, and on
+// a non-nil error there is nothing left to release.
 //
 // If the pipeline drops or responds short-circuits the send, runResendHTTP
 // returns the produced response envelope (or nil for Drop) without
@@ -1145,33 +1253,33 @@ func upgradeResendTLS(ctx context.Context, transport httputilpkg.TLSTransport, c
 // fall through to the legacy "dropped by pipeline" error without
 // recording an audit row — matches the live data path's selective
 // recording policy.
-func (s *Server) runResendHTTP(ctx context.Context, env *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, err error) {
+func (s *Server) runResendHTTP(ctx context.Context, env *envelope.Envelope, dial session.DialFunc, p *pipeline.Pipeline) (respEnv *envelope.Envelope, release func(), err error) {
 	if p == nil {
-		return nil, errors.New("resend pipeline is nil")
+		return nil, noopRelease, errors.New("resend pipeline is nil")
 	}
 
 	s.fillResendHTTPSendRaw(ctx, env)
 	sendEnv, action, custom, blockedBy := p.RunWithBlockedBy(ctx, env)
 	switch action {
 	case pipeline.Drop:
-		return nil, s.resendSendDropError(ctx, sendEnv, sendEnv.StreamID, blockedBy, flow.OriginResend)
+		return nil, noopRelease, s.resendSendDropError(ctx, sendEnv, sendEnv.StreamID, blockedBy, flow.OriginResend)
 	case pipeline.Respond:
 		// Custom response short-circuit. The pipeline already recorded
 		// the send and the synthetic reply on the send's Stream.
 		if custom == nil {
-			return nil, errors.New("pipeline returned Respond with nil response envelope")
+			return nil, noopRelease, errors.New("pipeline returned Respond with nil response envelope")
 		}
-		return custom, nil
+		return custom, noopRelease, nil
 	}
 
 	ch, err := dial(ctx, sendEnv)
 	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
+		return nil, noopRelease, fmt.Errorf("dial: %w", err)
 	}
 	defer ch.Close()
 
 	if err := ch.Send(ctx, sendEnv); err != nil {
-		return nil, fmt.Errorf("upstream send: %w", err)
+		return nil, noopRelease, fmt.Errorf("upstream send: %w", err)
 	}
 	return receiveResendHTTPResponse(ctx, ch, p, sendEnv.StreamID)
 }
@@ -1198,11 +1306,18 @@ const maxResendHTTPInterimResponses = 32
 // on the wire to us); discarding the action keeps the tools' contract
 // simple — the caller always sees the upstream reply, masking applied when
 // the result is formatted.
-func receiveResendHTTPResponse(ctx context.Context, ch layer.Channel, p *pipeline.Pipeline, streamID string) (*envelope.Envelope, error) {
+//
+// The returned func releases the final response's spilled body / raw
+// buffers (USK-1428) and must be called once the caller is done reading
+// the envelope; interim responses are released here as soon as they are
+// recorded. On error the Layer has released any partial buffers itself and
+// every interim response is already released, so the returned func is a
+// no-op and callers need not distinguish.
+func receiveResendHTTPResponse(ctx context.Context, ch layer.Channel, p *pipeline.Pipeline, streamID string) (*envelope.Envelope, func(), error) {
 	for seq := 1; ; seq++ {
 		respEnv, err := ch.Next(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("upstream receive: %w", err)
+			return nil, noopRelease, fmt.Errorf("upstream receive: %w", err)
 		}
 		respEnv.StreamID = streamID
 		respEnv.Sequence = seq
@@ -1212,12 +1327,14 @@ func receiveResendHTTPResponse(ctx context.Context, ch layer.Channel, p *pipelin
 		// maxResendHTTPInterimResponses interim Flows are recorded; the
 		// over-cap 1xx itself is not.
 		if interim && seq > maxResendHTTPInterimResponses {
-			return nil, fmt.Errorf("upstream receive: more than %d interim (1xx) responses without a final response", maxResendHTTPInterimResponses)
+			return nil, noopRelease, fmt.Errorf("upstream receive: more than %d interim (1xx) responses without a final response", maxResendHTTPInterimResponses)
 		}
-		respEnv, _, _ = p.Run(ctx, respEnv)
+		respEnv, release := runResendPipeline(ctx, p, respEnv)
 		if !interim {
-			return respEnv, nil
+			return respEnv, release, nil
 		}
+		// Recorded and not returned: an interim response is done with.
+		release()
 	}
 }
 
@@ -1243,6 +1360,36 @@ func (s *Server) formatResendHTTPResult(streamID string, respEnv *envelope.Envel
 	result.Body, result.BodyEncoding = encodeResendHTTPBody(maskedBody)
 	result.Headers = filterResendHTTPHeaders(s, msg.Headers)
 	return result
+}
+
+// resendHTTPResponseTruncatedWarnings returns a warning when the response
+// body is partial, so the agent sees it without querying the recorded flow:
+// the body ended before its declared end (AnomalyTruncatedBody: an
+// upstream reset or close mid-body, USK-1424), or it exceeded
+// max_body_size and only its leading bytes were read (AnomalyBodyTooLarge,
+// USK-1486).
+func resendHTTPResponseTruncatedWarnings(respEnv *envelope.Envelope) []string {
+	if respEnv == nil {
+		return nil
+	}
+	msg, ok := respEnv.Message.(*envelope.HTTPMessage)
+	if !ok {
+		return nil
+	}
+	for _, a := range msg.Anomalies {
+		switch a.Type {
+		case envelope.AnomalyTruncatedBody:
+			w := fmt.Sprintf("response body was truncated: the upstream ended it after %d bytes", len(msg.Body))
+			if a.Detail != "" {
+				w += " (" + a.Detail + ")"
+			}
+			return []string{w}
+		case envelope.AnomalyBodyTooLarge:
+			n := strings.TrimPrefix(a.Detail, "max_body_size=")
+			return []string{fmt.Sprintf("response body exceeded max_body_size (%s bytes); body is the leading %s bytes", n, n)}
+		}
+	}
+	return nil
 }
 
 // encodeResendHTTPBody returns the body string and its declared encoding.

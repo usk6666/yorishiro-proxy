@@ -200,6 +200,29 @@ func upstreamPeer(c net.Conn, reply string) {
 	_ = c.Close()
 }
 
+// upstreamPeerReset is upstreamPeer ending with a TCP reset: SO_LINGER 0
+// makes Close send RST, so the proxy's pending read fails with ECONNRESET
+// rather than reading EOF (USK-1412). The request head is read first, so
+// the RST is not caused by unread data.
+func upstreamPeerReset(c net.Conn, reply string) {
+	br := bufio.NewReader(c)
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			_ = c.Close()
+			return
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	_, _ = c.Write([]byte(reply))
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	_ = c.Close()
+}
+
 func sendGET(t *testing.T, ch layer.Channel) {
 	t.Helper()
 	req := &envelope.Envelope{
@@ -300,7 +323,8 @@ func TestLayer_Receive_NextWithoutSend_KeepsEOF(t *testing.T) {
 // TestLayer_Receive_TruncatedBody covers Test Plan #13: an upstream that
 // closes mid-body yields the response exactly as received, tagged with the
 // TruncatedBody anomaly, followed by an aborted terminal error. Both the
-// in-memory and the disk-spill body paths are covered.
+// in-memory and the disk-spill body paths are covered, and both a FIN and
+// a TCP reset (USK-1412) cut.
 func TestLayer_Receive_TruncatedBody(t *testing.T) {
 	const clHead = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"
 	const chunkedHead = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -321,51 +345,60 @@ func TestLayer_Receive_TruncatedBody(t *testing.T) {
 		{name: "memory"},
 		{name: "spill", opts: []Option{WithBodySpillThreshold(4), WithBodySpillDir(t.TempDir())}},
 	}
-	for _, sp := range spills {
-		for _, tc := range cases {
-			t.Run(sp.name+"/"+tc.name, func(t *testing.T) {
-				client, server := testConn(t)
-				defer client.Close()
-				defer server.Close()
-				go upstreamPeer(server, tc.reply)
+	cuts := []struct {
+		name string
+		peer func(net.Conn, string)
+	}{
+		{name: "fin", peer: upstreamPeer},
+		{name: "rst", peer: upstreamPeerReset},
+	}
+	for _, cut := range cuts {
+		for _, sp := range spills {
+			for _, tc := range cases {
+				t.Run(cut.name+"/"+sp.name+"/"+tc.name, func(t *testing.T) {
+					client, server := testConn(t)
+					defer client.Close()
+					defer server.Close()
+					go cut.peer(server, tc.reply)
 
-				l := New(client, "up-1", envelope.Receive, sp.opts...)
-				defer l.Close()
-				ch := l.OpenExchange()
-				sendGET(t, ch)
+					l := New(client, "up-1", envelope.Receive, sp.opts...)
+					defer l.Close()
+					ch := l.OpenExchange()
+					sendGET(t, ch)
 
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				env, err := ch.Next(ctx)
-				if err != nil {
-					t.Fatalf("Next: %v; want the truncated response delivered", err)
-				}
-				msg := env.Message.(*envelope.HTTPMessage)
-				body := msg.Body
-				if msg.BodyBuffer != nil {
-					b, berr := msg.BodyBuffer.Bytes(ctx)
-					if berr != nil {
-						t.Fatalf("BodyBuffer.Bytes: %v", berr)
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					env, err := ch.Next(ctx)
+					if err != nil {
+						t.Fatalf("Next: %v; want the truncated response delivered", err)
 					}
-					body = b
-				}
-				if string(body) != tc.wantBody {
-					t.Errorf("body = %q, want %q", body, tc.wantBody)
-				}
-				wire, werr := env.WireBytes(ctx)
-				if werr != nil {
-					t.Fatalf("WireBytes: %v", werr)
-				}
-				if !bytes.Equal(wire, []byte(tc.reply)) {
-					t.Errorf("wire bytes = %q, want exactly what the upstream sent %q", wire, tc.reply)
-				}
-				if !hasAnomaly(msg, envelope.AnomalyTruncatedBody) {
-					t.Errorf("anomalies = %+v, want %s", msg.Anomalies, envelope.AnomalyTruncatedBody)
-				}
+					msg := env.Message.(*envelope.HTTPMessage)
+					body := msg.Body
+					if msg.BodyBuffer != nil {
+						b, berr := msg.BodyBuffer.Bytes(ctx)
+						if berr != nil {
+							t.Fatalf("BodyBuffer.Bytes: %v", berr)
+						}
+						body = b
+					}
+					if string(body) != tc.wantBody {
+						t.Errorf("body = %q, want %q", body, tc.wantBody)
+					}
+					wire, werr := env.WireBytes(ctx)
+					if werr != nil {
+						t.Fatalf("WireBytes: %v", werr)
+					}
+					if !bytes.Equal(wire, []byte(tc.reply)) {
+						t.Errorf("wire bytes = %q, want exactly what the upstream sent %q", wire, tc.reply)
+					}
+					if !hasAnomaly(msg, envelope.AnomalyTruncatedBody) {
+						t.Errorf("anomalies = %+v, want %s", msg.Anomalies, envelope.AnomalyTruncatedBody)
+					}
 
-				_, err = ch.Next(ctx)
-				requireAborted(t, err, "upstream closed the connection mid-body")
-			})
+					_, err = ch.Next(ctx)
+					requireAborted(t, err, "upstream closed the connection mid-body")
+				})
+			}
 		}
 	}
 }
@@ -421,6 +454,38 @@ func TestLayer_Send_TruncatedRequestBody_RecordsAnomaly(t *testing.T) {
 	go func() {
 		_, _ = client.Write([]byte("POST /p HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100\r\n\r\n0123456789"))
 		_ = client.(*net.TCPConn).CloseWrite()
+	}()
+
+	ch, _ := nextRequestPathEnv(t, l)
+	defer ch.ch.Close()
+	msg := ch.env.Message.(*envelope.HTTPMessage)
+	if string(msg.Body) != "0123456789" {
+		t.Errorf("body = %q, want the 10 received bytes", msg.Body)
+	}
+	if !hasAnomaly(msg, envelope.AnomalyTruncatedBody) {
+		t.Errorf("anomalies = %+v, want %s", msg.Anomalies, envelope.AnomalyTruncatedBody)
+	}
+}
+
+// TestLayer_Send_ResetRequestBody_RecordsAnomaly (USK-1412): a client that
+// resets the connection (TCP RST) mid-body on a buffered request yields a
+// request tagged with the TruncatedBody anomaly carrying exactly the bytes
+// received, as a FIN cut does.
+func TestLayer_Send_ResetRequestBody_RecordsAnomaly(t *testing.T) {
+	client, server := testConn(t)
+	defer client.Close()
+	defer server.Close()
+
+	l := New(server, "conn-1", envelope.Send)
+	defer l.Close()
+
+	go func() {
+		_, _ = client.Write([]byte("POST /p HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100\r\n\r\n0123456789"))
+		// Let the bytes reach the proxy before the reset: SO_LINGER 0
+		// discards anything still in the send queue.
+		time.Sleep(50 * time.Millisecond)
+		_ = client.(*net.TCPConn).SetLinger(0)
+		_ = client.Close()
 	}()
 
 	ch, _ := nextRequestPathEnv(t, l)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
@@ -35,6 +36,9 @@ type HTTPResendSource struct {
 	streamID  string
 	overrides HTTPResendOverrides
 	yielded   bool
+	// bodyTruncated is set by Next when the yielded envelope carries a
+	// body truncated at record time (USK-1400).
+	bodyTruncated bool
 }
 
 // NewHTTPResendSource creates a source that fetches the send flow for the
@@ -61,6 +65,14 @@ func (s *HTTPResendSource) Next(ctx context.Context) (*envelope.Envelope, error)
 
 	env := s.buildEnvelope(sendFlow)
 	return env, nil
+}
+
+// BodyTruncated reports whether the envelope returned by Next carries a
+// request body that was truncated at record time and not overridden.
+// Valid after Next; the Content-Length of such an envelope is set to the
+// recorded body length unless a header override replaces it.
+func (s *HTTPResendSource) BodyTruncated() bool {
+	return s.bodyTruncated
 }
 
 // fetchSendFlow retrieves the first send-direction flow for the stream.
@@ -90,14 +102,27 @@ func (s *HTTPResendSource) buildEnvelope(f *flow.Flow) *envelope.Envelope {
 		scheme, authority, path, rawQuery = parseOverrideURL(s.overrides.URL, scheme)
 	}
 
-	headers := flowHeadersToKeyValues(f.Headers)
-	if s.overrides.Headers != nil {
-		headers = applyHeaderOverrides(headers, s.overrides.Headers)
-	}
-
 	body := f.Body
 	if s.overrides.BodySet {
 		body = s.overrides.Body
+	}
+
+	headers := flowHeadersToKeyValues(f.Headers)
+	// USK-1400: a body cut at record time is sent as recorded, so the
+	// recorded Content-Length would make the upstream wait for bytes that
+	// never come. Align it before the header overrides so an explicit
+	// Content-Length override still wins.
+	s.bodyTruncated = f.BodyTruncated && !s.overrides.BodySet
+	if s.bodyTruncated {
+		cl := strconv.Itoa(len(body))
+		for i := range headers {
+			if strings.EqualFold(headers[i].Name, "Content-Length") {
+				headers[i].Value = cl
+			}
+		}
+	}
+	if s.overrides.Headers != nil {
+		headers = applyHeaderOverrides(headers, s.overrides.Headers)
 	}
 
 	return http1.BuildSendEnvelope(method, scheme, authority, path, rawQuery, headers, body)

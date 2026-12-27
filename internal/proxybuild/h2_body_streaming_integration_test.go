@@ -545,3 +545,76 @@ func TestH2BodyStreaming_TCPForwardH2(t *testing.T) {
 		t.Fatalf("forward stream did not complete: %v", evs)
 	}
 }
+
+// TestH2BodyStreaming_OverlayByteBudget (T7): with max_record_body_size =
+// 20 a streamed response of three 16-byte DATA frames reaches the client
+// whole, while the Receive h2-frame overlay records 16 bytes then the
+// leading 4 bytes of the second frame (marked truncated) and no third row;
+// the Stream is tagged records_truncated and the semantic Receive flow's
+// body is cut at the same cap.
+func TestH2BodyStreaming_OverlayByteBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	frames := [][]byte{
+		bytes.Repeat([]byte("a"), 16),
+		bytes.Repeat([]byte("b"), 16),
+		bytes.Repeat([]byte("c"), 16),
+	}
+	origin := startScriptedH2Origin(t, func(_ int, p *h2Peer, req h2Ev) {
+		_ = p.writeHeaders(req.stream, false, okStatus, octetCT)
+		for i, f := range frames {
+			_ = p.writeData(req.stream, i == len(frames)-1, f)
+		}
+	})
+	store := &flowStoreForH2Pool{}
+	proxyAddr := startH2StreamProxy(t, ctx, store, h2StreamProxyOpts{recordCap: 20})
+	cli := dialH2PeerThroughProxy(t, proxyAddr, origin.addr)
+	mustWrite(t, cli.writeHeaders(1, true, requestFields("GET", origin.addr, "/budget")...))
+	evs := cli.collectUntilEnd(t, 1, 10*time.Second)
+	body, _ := dataPayloads(evs)
+	want := bytes.Join(frames, nil)
+	if !bytes.Equal(body, want) {
+		t.Fatalf("client body = %q, want all %d bytes unchanged", body, len(want))
+	}
+
+	waitStreamOutcomes(t, store, map[string]int{"complete/": 1}, 10*time.Second)
+	recv := waitSemanticFlow(t, store, "receive", 5*time.Second)
+	if !recv.BodyTruncated {
+		t.Errorf("semantic receive flow BodyTruncated = false, want true (body %d bytes)", len(recv.Body))
+	}
+
+	var overlays []*flow.Flow
+	for _, f := range store.Flows() {
+		if f.Direction == "receive" && f.WireLevel == flow.WireLevelH2Frame {
+			overlays = append(overlays, f)
+		}
+	}
+	if len(overlays) != 2 {
+		var lens []int
+		for _, f := range overlays {
+			lens = append(lens, len(f.RawBytes))
+		}
+		t.Fatalf("receive h2-frame overlay row lengths = %v, want [16 4]", lens)
+	}
+	if !bytes.Equal(overlays[0].RawBytes, frames[0]) {
+		t.Errorf("first overlay row = %q, want %q", overlays[0].RawBytes, frames[0])
+	}
+	if !bytes.Equal(overlays[1].RawBytes, frames[1][:4]) {
+		t.Errorf("second overlay row = %q, want the leading 4 bytes %q", overlays[1].RawBytes, frames[1][:4])
+	}
+	if md := overlays[1].Metadata["http_anomaly_raw_body_truncated"]; md == "" {
+		t.Errorf("cut overlay row lacks http_anomaly_raw_body_truncated: %v", overlays[1].Metadata)
+	}
+
+	streamID := store.Streams()[0].ID
+	tagged := false
+	for _, u := range store.updatesFor(streamID) {
+		if u.AppendTags["records_truncated"] == "per_stream_cap_reached" {
+			tagged = true
+		}
+	}
+	if !tagged {
+		t.Errorf("stream %s never tagged records_truncated=per_stream_cap_reached", streamID)
+	}
+}

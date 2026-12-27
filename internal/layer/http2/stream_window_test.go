@@ -39,6 +39,8 @@ type wfFrame struct {
 	inc      uint32  // WINDOW_UPDATE increment
 	code     uint32  // RST_STREAM / GOAWAY error code
 	ping     [8]byte // PING data
+	length   uint32  // payload length (frame header)
+	last     uint32  // GOAWAY last_stream_id
 }
 
 // wfPeer is an h2Peer whose inbound frames are read continuously by a
@@ -72,14 +74,14 @@ func (p *wfPeer) readLoop() {
 		if err != nil {
 			return
 		}
-		s := wfFrame{typ: f.Header.Type, streamID: f.Header.StreamID, flags: f.Header.Flags}
+		s := wfFrame{typ: f.Header.Type, streamID: f.Header.StreamID, flags: f.Header.Flags, length: f.Header.Length}
 		switch f.Header.Type {
 		case frame.TypeWindowUpdate:
 			s.inc, _ = f.WindowUpdateIncrement()
 		case frame.TypeRSTStream:
 			s.code, _ = f.RSTStreamErrorCode()
 		case frame.TypeGoAway:
-			_, s.code, _, _ = f.GoAwayInfo()
+			s.last, s.code, _, _ = f.GoAwayInfo()
 		case frame.TypePing:
 			s.ping, _ = f.PingData()
 		}
@@ -436,8 +438,11 @@ func TestStreamWindow_StreamCreditFollowsReads(t *testing.T) {
 		return nil
 	})
 	got := windowUpdates(p.barrier(t, 1))
-	if got.connCount != 4 || got.connSum != 40000 {
-		t.Errorf("connection WINDOW_UPDATE on arrival = %d frames / %d bytes, want 4 / 40000", got.connCount, got.connSum)
+	// USK-1418: connection credit is coalesced by the writer, so the four
+	// DATA frames may be returned in fewer WINDOW_UPDATEs; what is pinned is
+	// that every byte comes back on arrival.
+	if got.connCount < 1 || got.connCount > 4 || got.connSum != 40000 {
+		t.Errorf("connection WINDOW_UPDATE on arrival = %d frames / %d bytes, want 1-4 frames / 40000", got.connCount, got.connSum)
 	}
 	if got.streamCount[1] != 0 {
 		t.Fatalf("stream WINDOW_UPDATE before any read: %v, want none", got.streamIncs[1])

@@ -3062,6 +3062,8 @@ func TestRecordStep_HTTPAnomaliesProjectedToMetadata(t *testing.T) {
 		{name: "TrailerForbidden", typ: envelope.AnomalyTrailerForbidden, detail: "Content-Length", wantKey: "http_anomaly_trailer_forbidden"},
 		{name: "TrailersInPassthrough", typ: envelope.AnomalyTrailersInPassthrough, detail: "", wantKey: "http_anomaly_trailers_in_passthrough"},
 		{name: "RawBodyTruncated", typ: envelope.AnomalyRawBodyTruncated, detail: "1048576", wantKey: "http_anomaly_raw_body_truncated"},
+		// Proxy-generated: the proxy answered Expect: 100-continue itself (USK-1420).
+		{name: "ProxyContinue", typ: envelope.AnomalyType("ProxyContinue"), detail: "HTTP/1.1 100 Continue", wantKey: "http_anomaly_proxy_continue"},
 		// HTTP/2 receive-side anomalies.
 		{name: "H2DuplicatePseudoHeader", typ: envelope.H2DuplicatePseudoHeader, detail: ":authority", wantKey: "http_anomaly_h2_duplicate_pseudo_header"},
 		{name: "H2PseudoHeaderAfterRegular", typ: envelope.H2PseudoHeaderAfterRegular, detail: ":method", wantKey: "http_anomaly_h2_pseudo_header_after_regular"},

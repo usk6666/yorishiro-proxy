@@ -85,6 +85,9 @@ type resendHTTPResult struct {
 	BodyEncoding string     `json:"body_encoding"`
 	DurationMs   int64      `json:"duration_ms"`
 	Tag          string     `json:"tag,omitempty"`
+	// Warnings lists non-fatal notes about the resend, e.g. that the
+	// recorded request body was truncated at record time (USK-1400).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // registerResendHTTP wires the resend_http tool into the MCP server.
@@ -127,7 +130,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 		return nil, nil, err
 	}
 
-	env, err := s.buildResendHTTPEnvelope(ctx, &input)
+	env, meta, err := s.buildResendHTTPEnvelopeCore(ctx, &input, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -191,7 +194,10 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 		return nil, nil, fmt.Errorf("resend_http: %w", err)
 	}
 
-	respEnv, err := s.runResendHTTP(rtCtx, env, dial, pipe)
+	respEnv, release, err := s.runResendHTTP(rtCtx, env, dial, pipe)
+	// USK-1428: free the response's spilled buffers once the result is
+	// formatted (the deferred call runs after formatResendHTTPResult).
+	defer release()
 	// USK-1393: a plugin Drop / Respond on the Send side is recorded by
 	// the pipeline, so env.StreamID names a Stream on every path.
 	streamID := env.StreamID
@@ -205,5 +211,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	}
 
 	duration := time.Since(start)
-	return nil, s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration), nil
+	result := s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration)
+	result.Warnings = append(meta.Warnings, resendHTTPResponseTruncatedWarnings(respEnv)...)
+	return nil, result, nil
 }

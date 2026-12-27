@@ -38,6 +38,9 @@ type framePeer struct {
 
 	mu      sync.Mutex
 	streams map[uint32]chan peerEv
+
+	// pingAcks receives one value per PING ACK read (see sync).
+	pingAcks chan struct{}
 }
 
 // peerEv is one non-control frame the peer read (payloads copied).
@@ -50,7 +53,7 @@ type peerEv struct {
 }
 
 func newFramePeer(c net.Conn) *framePeer {
-	p := &framePeer{conn: c, fr: xhttp2.NewFramer(c, c), streams: make(map[uint32]chan peerEv)}
+	p := &framePeer{conn: c, fr: xhttp2.NewFramer(c, c), streams: make(map[uint32]chan peerEv), pingAcks: make(chan struct{}, 16)}
 	p.enc = hpack.NewEncoder(&p.buf)
 	p.fr.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
 	return p
@@ -84,6 +87,12 @@ func (p *framePeer) readLoop() {
 			}
 			continue
 		case *xhttp2.PingFrame:
+			if ff.IsAck() {
+				select {
+				case p.pingAcks <- struct{}{}:
+				default:
+				}
+			}
 			continue
 		case *xhttp2.MetaHeadersFrame:
 			id, ev = ff.StreamID, peerEv{kind: "headers", end: ff.StreamEnded(), fields: append([]hpack.HeaderField(nil), ff.Fields...)}
@@ -137,6 +146,23 @@ func (p *framePeer) rst(t *testing.T, id uint32, code xhttp2.ErrCode) {
 	defer p.wmu.Unlock()
 	if err := p.fr.WriteRSTStream(id, code); err != nil {
 		t.Fatalf("peer RST_STREAM: %v", err)
+	}
+}
+
+// sync writes a PING and waits for its ACK: the Layer's reader handles
+// frames in order, so every frame the peer wrote before has been processed.
+func (p *framePeer) sync(t *testing.T) {
+	t.Helper()
+	p.wmu.Lock()
+	err := p.fr.WritePing(false, [8]byte{'s', 'y', 'n', 'c'})
+	p.wmu.Unlock()
+	if err != nil {
+		t.Fatalf("peer PING: %v", err)
+	}
+	select {
+	case <-p.pingAcks:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer: no PING ACK within 5s")
 	}
 }
 
@@ -735,6 +761,52 @@ func TestStreamedResponse_UpstreamResetEndsBodyNotSend(t *testing.T) {
 	var se *layer.StreamError
 	if !errors.As(nerr, &se) || !se.HasPeerWireCode || se.PeerWireCode != 0x1234 {
 		t.Errorf("Next after the reset = %v, want the StreamError with peer code 0x1234", nerr)
+	}
+}
+
+// TestStreamedResponse_OversizedFrameRecordsFrameSizeError (USK-1426): the
+// upstream sends a DATA frame larger than the MAX_FRAME_SIZE the Layer
+// advertised (16384) mid-body. The connection ends with FRAME_SIZE_ERROR,
+// and the streamed body's truncation anomaly says so rather than reporting
+// a plain close.
+func TestStreamedResponse_OversizedFrameRecordsFrameSizeError(t *testing.T) {
+	up := newClientSide(t)
+	ch, _ := up.l.OpenStream(context.Background())
+	agg := Wrap(ch, RoleClient, nil, WrapOptions{BodyMode: streamAll})
+	sendRequest(t, agg, "GET", "/big", "", nil)
+	up.peer.next(t, 1)
+	up.peer.headers(t, 1, false, st200, ctBin)
+	up.peer.data(t, 1, false, []byte("abc"))
+	env, err := nextWithin(t, agg, 5*time.Second)
+	if err != nil || httpMsg(t, env).BodyStream == nil {
+		t.Fatalf("Next: %v", err)
+	}
+	msg := httpMsg(t, env)
+
+	// A 16385-byte DATA frame on stream 1. The Layer reads only its header,
+	// so the write stays blocked until cleanup closes the pipe.
+	n := int(frame.DefaultMaxFrameSize) + 1
+	oversized := append([]byte{byte(n >> 16), byte(n >> 8), byte(n), byte(frame.TypeData), 0, 0, 0, 0, 1}, make([]byte, n)...)
+	go func() { _, _ = up.peer.conn.Write(oversized) }()
+
+	_, rerr := readAllWithin(t, msg.BodyStream, 5*time.Second)
+	if rerr == nil {
+		t.Fatal("body read ended cleanly, want an error")
+	}
+	res, ok := msg.BodyStream.Result()
+	if !ok {
+		t.Fatal("BodyResult not available after the body ended")
+	}
+	var detail []string
+	found := false
+	for _, a := range res.Anomalies {
+		detail = append(detail, string(a.Type)+": "+a.Detail)
+		if a.Type == envelope.AnomalyTruncatedBody && strings.Contains(a.Detail, "FRAME_SIZE_ERROR") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("BodyResult.Anomalies = %v, want an AnomalyTruncatedBody naming FRAME_SIZE_ERROR", detail)
 	}
 }
 

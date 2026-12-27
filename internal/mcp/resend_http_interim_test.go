@@ -67,7 +67,7 @@ func (s *countingStep) Process(_ context.Context, env *envelope.Envelope) pipeli
 func TestReceiveResendHTTPResponse_InterimThenFinal(t *testing.T) {
 	ch := newScriptedRespChannel(100, 103, 200)
 	step := &countingStep{}
-	resp, err := receiveResendHTTPResponse(context.Background(), ch, pipeline.New(step), "stream-1")
+	resp, _, err := receiveResendHTTPResponse(context.Background(), ch, pipeline.New(step), "stream-1")
 	if err != nil {
 		t.Fatalf("receiveResendHTTPResponse: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestReceiveResendHTTPResponse_InterimCap(t *testing.T) {
 	ch := newScriptedRespChannel(statuses...)
 	step := &countingStep{}
 
-	resp, err := receiveResendHTTPResponse(context.Background(), ch, pipeline.New(step), "stream-1")
+	resp, _, err := receiveResendHTTPResponse(context.Background(), ch, pipeline.New(step), "stream-1")
 	if err == nil {
 		t.Fatalf("receiveResendHTTPResponse returned %+v, want interim-cap error", resp)
 	}
@@ -126,7 +126,7 @@ func TestReceiveResendHTTPResponse_ExactlyCapInterimThenFinal(t *testing.T) {
 	}
 	statuses = append(statuses, 204)
 	step := &countingStep{}
-	resp, err := receiveResendHTTPResponse(context.Background(), newScriptedRespChannel(statuses...), pipeline.New(step), "s")
+	resp, _, err := receiveResendHTTPResponse(context.Background(), newScriptedRespChannel(statuses...), pipeline.New(step), "s")
 	if err != nil {
 		t.Fatalf("receiveResendHTTPResponse: %v", err)
 	}

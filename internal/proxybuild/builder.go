@@ -522,7 +522,7 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	// USK-1181: recorder for request heads the HTTP/1 Layer closes itself
 	// (header deadline with bytes received, 414, 431) before any Envelope
 	// exists. Called from every HTTP/1 exchange loop.
-	headRecorder := buildRequestHeadRecorder(deps.FlowStore, deps.RecordScope, listenerName, logger)
+	headRecorder := buildRequestHeadRecorder(deps.FlowStore, deps.RecordScope, listenerName, deps.RecordMaxBodySize, logger)
 
 	// Recorder for connections a listener-level gate refuses before any
 	// Envelope exists: the tcp_forwards scope and rate-limit gates, and the
@@ -530,6 +530,9 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	// onGateRefusal (USK-1381 / USK-1403).
 	blockedRecorder := newBlockedConnRecorder(deps.FlowStore, listenerName, logger, deps.RecordScope)
 	onGateRefusal := gateRefusalCallback(blockedRecorder)
+	// USK-1482: a failed plain upstream dial (plain-HTTP forward, CONNECT /
+	// SOCKS5 inner plaintext) is recorded by the same recorder.
+	onUpstreamDialFailure := upstreamDialFailureCallback(blockedRecorder)
 
 	// proxybuild.Listener wraps the FullListener so it can interpose
 	// connection.on_connect / on_disconnect lifecycle hooks AND host the
@@ -566,7 +569,8 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 		OnRequestHeadFailure: connectorRequestHeadCallback(headRecorder),
 		// USK-1381: a rate-limit refusal is recorded as a blocked_by
 		// rate_limit Stream.
-		OnGateRefusal: onGateRefusal,
+		OnGateRefusal:         onGateRefusal,
+		OnUpstreamDialFailure: onUpstreamDialFailure,
 		// USK-844: thread the configured request timeout into the inner-byte
 		// peek deadline. The provider closure reads the wrapper's atomic
 		// slot so a runtime configure { request_timeout_ms } reaches the
@@ -600,15 +604,16 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	}
 	socks5Negotiator.RateLimiter = deps.RateLimiter
 	socks5Handler := connector.NewSOCKS5Handler(connector.SOCKS5HandlerConfig{
-		Negotiator:          socks5Negotiator,
-		BuildCfg:            deps.BuildConfig,
-		LiveConns:           deps.LiveConns,
-		PassthroughList:     deps.PassthroughList,
-		PassthroughObserver: passthroughObserver,
-		OnStack:             buildOnStack(p, deps, headRecorder, logger),
-		OnHTTP2Stack:        buildOnHTTP2Stack(pH2, deps, logger),
-		OnUpstreamTLSError:  upstreamTLSErrorRecorder,
-		OnGateRefusal:       onGateRefusal,
+		Negotiator:            socks5Negotiator,
+		BuildCfg:              deps.BuildConfig,
+		LiveConns:             deps.LiveConns,
+		PassthroughList:       deps.PassthroughList,
+		PassthroughObserver:   passthroughObserver,
+		OnStack:               buildOnStack(p, deps, headRecorder, logger),
+		OnHTTP2Stack:          buildOnHTTP2Stack(pH2, deps, logger),
+		OnUpstreamTLSError:    upstreamTLSErrorRecorder,
+		OnGateRefusal:         onGateRefusal,
+		OnUpstreamDialFailure: onUpstreamDialFailure,
 		// USK-844: thread the configured request timeout into the inner-byte
 		// peek deadline (SOCKS5 mirrors CONNECT). See the comment above
 		// CONNECTHandlerConfig.InnerPeekTimeoutProvider for the precedence.
@@ -636,8 +641,9 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 		RequestTimeoutDisabled: wrapper.RequestTimeoutDisabled,
 		// USK-1189: a target peek cut off by its deadline is recorded
 		// with the 400 the handler returns.
-		OnRequestHeadFailure: connectorRequestHeadCallback(headRecorder),
-		OnGateRefusal:        onGateRefusal,
+		OnRequestHeadFailure:  connectorRequestHeadCallback(headRecorder),
+		OnGateRefusal:         onGateRefusal,
+		OnUpstreamDialFailure: onUpstreamDialFailure,
 		// USK-1117: origin-form + Proxy-* removal unless forward_as_received.
 		ForwardAsReceived: deps.ForwardAsReceived,
 		Logger:            logger,
@@ -761,6 +767,16 @@ func buildPipeline(deps Deps, encoders *pipeline.WireEncoderRegistry, logger *sl
 	}
 	if deps.RecordScope != nil {
 		recordOpts = append(recordOpts, pipeline.WithRecordScope(deps.RecordScope))
+	}
+	// USK-1494: the record copies of a streamed HTTP body spill like the
+	// buffered bodies the Layers hold (body_spill_dir / body_spill_threshold).
+	// BuildConfig is non-nil here (validated by BuildLiveStack); an empty dir
+	// or a zero threshold resolves to the same defaults the Layers use.
+	if deps.BuildConfig != nil {
+		recordOpts = append(recordOpts,
+			pipeline.WithBodySpillDir(deps.BuildConfig.BodySpillDir),
+			pipeline.WithBodySpillThreshold(deps.BuildConfig.BodySpillThreshold),
+		)
 	}
 	// USK-802: per-Stream record caps for streaming protocols. The Options
 	// silently no-op on zero / negative input, so passing the unresolved
@@ -1409,6 +1425,11 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 					// envelopes instead via streamGRPCOpts above.
 					aggH2FrameOpt := session.AggregatorH2FrameRecordOption(ctx, p, ch.StreamID(), streamFlowCtx)
 					streamAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt}
+					// USK-1485: the client-side wrap also records a
+					// buffered request it refused over max_body_size (the
+					// request never reaches the Pipeline).
+					clientAggOpts := []httpaggregator.WrapOption{aggH2FrameOpt,
+						session.AggregatorRefusedRequestRecordOption(ctx, p, ch.StreamID())}
 
 					// USK-898: per-stream gRPC-Web base64 body wire-
 					// record Option. Same wiring shape as the gRPC LPM
@@ -1429,7 +1450,7 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 
 					aggCh, derr := connector.DispatchH2StreamFull(
 						ctx, ch, httpaggregator.RoleServer,
-						clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, streamAggOpts,
+						clientLOpts, logger, streamGRPCOpts, streamGRPCWebOpts, clientAggOpts,
 					)
 					if derr != nil {
 						logger.Debug("proxybuild: h2 dispatch failed",
@@ -1469,7 +1490,7 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 							upCh, reqProto, lopts, streamGRPCOpts, streamGRPCWebOpts, streamAggOpts,
 						), nil
 					}
-					if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, sessOpts); err != nil && !errors.Is(err, context.Canceled) {
+					if err := session.RunStackSessionExchange(ctx, stack, aggCh, dial, p, withStreamIDFallback(sessOpts, ch.StreamID())); err != nil && !errors.Is(err, context.Canceled) {
 						logger.Debug("proxybuild: h2 stream exchange ended with error",
 							"target", target, "stream_id", ch.StreamID(), "error", err)
 					}
@@ -2532,6 +2553,9 @@ func buildOnCompleteFunc(store flow.Writer, blocked *blockedStreamSet) func(cont
 			update.AppendTags = map[string]string{
 				"error": flow.TruncateErrorTag(err.Error()),
 			}
+			for k, v := range refusedRequestTags(err) {
+				update.AppendTags[k] = v
+			}
 		}
 		// USK-903: stamp the client-cancel attribution tag. Mutually
 		// exclusive with tags["error"] above (clientClosed forces
@@ -2543,6 +2567,46 @@ func buildOnCompleteFunc(store flow.Writer, blocked *blockedStreamSet) func(cont
 		}
 		_ = store.UpdateStream(ctx, streamID, update)
 	}
+}
+
+// refusedRequestTags returns the Stream tags of a buffered HTTP/2 request
+// the client-side aggregator refused over max_body_size (USK-1485), with
+// the keys and values HTTP/1.x records for the same refusal
+// (requestHeadTags): closed_by=proxy, phase=body, and wrote_response —
+// whether the 413 was written whole. nil for any other error.
+func refusedRequestTags(err error) map[string]string {
+	var tl *httpaggregator.RequestBodyTooLargeError
+	if !errors.As(err, &tl) {
+		return nil
+	}
+	return map[string]string{
+		"closed_by":      "proxy",
+		"phase":          http1.RequestHeadPhaseBody,
+		"wrote_response": strconv.FormatBool(tl.ResponseWritten),
+	}
+}
+
+// withStreamIDFallback returns opts with OnComplete wrapped so an empty
+// streamID is replaced by id, the per-h2-stream StreamID the h2-frame
+// overlay records under (USK-1425). A buffered h2 request that the client
+// resets mid-body never yields an envelope to the session, so the session's
+// captured StreamID stays empty, yet the overlay has already created the
+// Stream row from the first DATA frame; without the fallback that row would
+// stay active. When no row exists (reset before any DATA) the fallback
+// UpdateStream touches nothing. A non-empty streamID from the session is
+// passed through unchanged.
+func withStreamIDFallback(opts session.SessionOptions, id string) session.SessionOptions {
+	onComplete := opts.OnComplete
+	if onComplete == nil || id == "" {
+		return opts
+	}
+	opts.OnComplete = func(ctx context.Context, streamID string, err error) {
+		if streamID == "" {
+			streamID = id
+		}
+		onComplete(ctx, streamID, err)
+	}
+	return opts
 }
 
 // computeStreamDuration returns time.Since(Stream.Timestamp) for the

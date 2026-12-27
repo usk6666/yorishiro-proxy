@@ -91,7 +91,10 @@ func diffH2ReceiveMetadata(t *testing.T, h *mcptest.Harness, flowID string) map[
 // TestE2E_DifferentialH2_RecordCap: a 33768-byte response (16384+16384+
 // 1000) under max_record_body_size 4096 reaches the client whole in both
 // body modes; the raw dump is cut (flagged, a strict prefix — checked by
-// the oracle's rebuild) while the h2-frame overlay rows stay whole.
+// the oracle's rebuild), and so are the h2-frame overlay rows, whose
+// payload bytes the same limit bounds (USK-1427): the first DATA frame's
+// row keeps its leading 4096 bytes, flagged, and the later frames get no
+// row (checked by the oracle's allowH2OverlayByteCut).
 func TestE2E_DifferentialH2_RecordCap(t *testing.T) {
 	for _, mode := range []string{"streamed", "buffered"} {
 		t.Run(mode, func(t *testing.T) {
@@ -110,8 +113,8 @@ func TestE2E_DifferentialH2_RecordCap(t *testing.T) {
 			if _, ok := diffH2ReceiveMetadata(t, h, res.FlowID)["http_anomaly_raw_body_truncated"]; !ok {
 				t.Errorf("receive row lacks http_anomaly_raw_body_truncated: the record cap did not cut")
 			}
-			if n := len(res.RecordedResponse.Data); n != 3 {
-				t.Errorf("RecordedResponse has %d DATA frames, want 3 whole overlay rows", n)
+			if d := res.RecordedResponse.Data; len(d) != 1 || len(d[0]) != 4096 {
+				t.Errorf("RecordedResponse has %d DATA frames, want 1 overlay row cut at the 4096-byte record cap", len(d))
 			}
 		})
 	}

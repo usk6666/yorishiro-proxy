@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/layer"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2"
 )
 
@@ -65,6 +67,9 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 	if !ok {
 		return fmt.Errorf("httpaggregator: Send requires *HTTPMessage, got %T", env.Message)
 	}
+	if withholdIncomplete(ctx, env, msg) {
+		return nil
+	}
 	if msg.BodyStream != nil {
 		// USK-1401: Send owns a streamed body from here and closes it on
 		// every exit (a no-op once it ended), so its producer is released
@@ -104,12 +109,7 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 	// aggregator (which owns the HTTPMessage envelope on Send) is the
 	// natural attachment point — the inner h2 channel only sees event
 	// envelopes.
-	if stripped := connectionSpecificHeadersInSend(msg.Headers); len(stripped) > 0 {
-		msg.Anomalies = append(msg.Anomalies, envelope.Anomaly{
-			Type:   envelope.H2ConnectionSpecificHeaderStrippedOnSend,
-			Detail: strings.Join(stripped, ", "),
-		})
-	}
+	noteStrippedHeaders(msg)
 
 	// 1. HEADERS event.
 	hdrEvt := &http2.H2HeadersEvent{
@@ -153,6 +153,46 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 		return nil
 	}
 	return a.sendBodyAndTrailers(ctx, env, msg, hasBody, hasTrailers)
+}
+
+// withholdIncomplete reports whether Send must write nothing for env: a
+// buffered response the upstream did not complete — cut before END_STREAM
+// (AnomalyTruncatedBody, USK-1424) or over max_body_size, of which only the
+// leading bytes were read (AnomalyBodyTooLarge, USK-1486). The proxy never
+// synthesizes a response the upstream did not complete, and on HTTP/2 a
+// body cannot be ended short without looking complete. The upstream's next
+// Next returns the terminal error, and the session's teardown resets this
+// stream (the upstream's code for a reset, CANCEL otherwise). Send returns
+// nil, not an error: an error would replace that upstream error as the
+// session's outcome.
+//
+// Invariant: whoever produces a buffered Receive message carrying either
+// anomaly must make its next Next return a terminal error, so the session
+// resets this client stream. Today emitTruncated and tripMaxBodyLocked
+// (phaseTerminated with termErr), the HTTP/1.x upstream Channel
+// (receiveEnding: postFinalErr), and gRPC-Web's carryTruncatedBody (the
+// inner aggregator's terminal error follows; gRPC-Web drops an over-max
+// response itself) all do. A path that forwarded such a message without
+// that error would leave the client stream with neither a response nor
+// RST_STREAM until a timeout.
+func withholdIncomplete(ctx context.Context, env *envelope.Envelope, msg *envelope.HTTPMessage) bool {
+	if env.Direction != envelope.Receive || msg.BodyStream != nil || !hasIncompleteBody(msg.Anomalies) {
+		return false
+	}
+	slog.DebugContext(ctx, "httpaggregator: incomplete buffered response withheld from the client",
+		"stream_id", env.StreamID, "status", msg.Status)
+	return true
+}
+
+// noteStrippedHeaders records, as an H2ConnectionSpecificHeaderStrippedOnSend
+// anomaly on msg, the connection-specific headers the wire encoder drops.
+func noteStrippedHeaders(msg *envelope.HTTPMessage) {
+	if stripped := connectionSpecificHeadersInSend(msg.Headers); len(stripped) > 0 {
+		msg.Anomalies = append(msg.Anomalies, envelope.Anomaly{
+			Type:   envelope.H2ConnectionSpecificHeaderStrippedOnSend,
+			Detail: strings.Join(stripped, ", "),
+		})
+	}
 }
 
 // capturePairedRequest records the request line a RoleClient aggregator
@@ -226,13 +266,23 @@ func eventEnvelope(env *envelope.Envelope, m envelope.Message) *envelope.Envelop
 // producing aggregator's next Next reports the error, so the session resets
 // this stream with the producer's code (R13 / R14). A forward error or a
 // cancellation is returned.
+//
+// An upstream that reset the request stream with RST_STREAM(NO_ERROR)
+// (USK-1423) stops the forwarding: the error matches
+// layer.ErrUpstreamStoppedReadingBody, which ends only the request
+// direction, and Send's deferred Close ends the client's body unread. The
+// chunk whose forward saw the reset was read and stays recorded.
 func (a *aggregatorChannel) sendStreamedBody(ctx context.Context, env *envelope.Envelope, bs *envelope.BodyStream) (ended bool, err error) {
 	src, ok := bs.Source().(*h2BodySource)
 	if !ok {
 		return a.sendForeignStream(ctx, env, bs)
 	}
 	src.forwardTo(func(m envelope.Message) error {
-		return a.inner.Send(ctx, eventEnvelope(env, m))
+		err := a.inner.Send(ctx, eventEnvelope(env, m))
+		if a.upstreamStoppedReading(env) {
+			return layer.ErrUpstreamStoppedReadingBody
+		}
+		return err
 	})
 	buf := make([]byte, streamReadBufSize)
 	for {
@@ -251,6 +301,22 @@ func (a *aggregatorChannel) sendStreamedBody(ctx context.Context, env *envelope.
 		}
 		return false, fmt.Errorf("httpaggregator: read streamed body: %w", rerr)
 	}
+}
+
+// upstreamStoppedReading reports whether the upstream reset the stream of
+// the request body being forwarded with RST_STREAM(NO_ERROR) (USK-1423):
+// RFC 9113 §8.1's "stop sending the request body, without error", sent
+// after an early final response such as a 413. The h2 Layer completes the
+// Sends that follow with nil and writes nothing, so without this check the
+// rest of the client's upload would be read only to be dropped. Scoped to
+// a request forwarded upstream (RoleClient, Send); an inner Channel without
+// PeerResetNoError keeps forwarding.
+func (a *aggregatorChannel) upstreamStoppedReading(env *envelope.Envelope) bool {
+	if a.role != RoleClient || env.Direction != envelope.Send {
+		return false
+	}
+	pr, ok := a.inner.(interface{ PeerResetNoError() bool })
+	return ok && pr.PeerResetNoError()
 }
 
 // sendForeignStream sends a BodyStream another protocol produced (R23; no
@@ -443,6 +509,17 @@ func hasSSEContentType(headers []envelope.KeyValue) bool {
 		}
 		ct = strings.TrimSpace(ct)
 		if strings.EqualFold(ct, "text/event-stream") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasIncompleteBody reports whether anomalies mark the body truncated or
+// cut at max_body_size.
+func hasIncompleteBody(anomalies []envelope.Anomaly) bool {
+	for _, a := range anomalies {
+		if a.Type == envelope.AnomalyTruncatedBody || a.Type == envelope.AnomalyBodyTooLarge {
 			return true
 		}
 	}

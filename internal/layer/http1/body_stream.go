@@ -71,9 +71,12 @@ func (c *channel) maybeStreamResponse(rawResp *parser.RawResponse) (probe *probe
 // body reader is body; declared is its Content-Length (-1 when not
 // Content-Length framed). It returns src != nil when the body is streamed.
 // For layer.BodyBufferUpTo, probe holds what the probe read when the body
-// is buffered (probe.ended when it fit; otherwise the probe's raw capture
-// was cut and the body cannot stream verbatim, so it keeps buffering — the
-// pre-USK-1409 path, bounded by max_body_size).
+// is buffered: probe.ended when it fit. A body that did not fit — over the
+// limit, or framed so heavily that the probe's raw capture reached
+// probeRawCaptureCap before the limit (USK-1495) — streams with the probed
+// prefix replayed. Only when that prefix cannot be replayed (its raw
+// capture was cut, or a spilled probe cannot be reopened) does it keep
+// buffering — the pre-USK-1409 path, bounded by max_body_size.
 func (c *channel) applyBodyMode(mode layer.BodyMode, body io.Reader, declared int64) (probe *probedBody, src *h1BodySource, err error) {
 	switch mode.Kind {
 	case layer.BodyStream:
@@ -108,15 +111,59 @@ func (c *channel) probeLimit(limit int64) int64 {
 	return min(limit, c.maxBodySize()-1)
 }
 
-// probeRawCaptureCap is the raw-capture cap during a probe: twice
+// probeRawCaptureCap is the probe's raw-capture budget: twice
 // max_body_size (saturating), so chunk framing of up to the body's own size
-// fits. A body framed more heavily than that cannot stream after a probe
-// and falls back to buffering, bounded by max_body_size.
+// fits. The probe stops reading once its raw capture reaches it, and a body
+// framed more heavily than that streams with the probed prefix replayed
+// (USK-1495), like a body over the probe's limit. The capture itself is
+// capped a little higher (probeRawCaptureHardCap), so stopping at this
+// budget never cuts it.
 func probeRawCaptureCap(maxBody int64) int64 {
 	if maxBody > math.MaxInt64/2 {
 		return math.MaxInt64
 	}
 	return 2 * maxBody
+}
+
+// probeReadStep is the largest Read the probe issues, so one Read adds at
+// most probeReadStep+parser.MaxChunkFramingPerRead raw bytes.
+const probeReadStep = streamCopyBufSize
+
+// probeRawCaptureHardCap is the raw-capture cap during a probe: the budget
+// (soft) plus the most one probe Read can add past it (saturating). The
+// parser's exceptions to its per-Read bound (terminal-chunk trailers, a run
+// of non-terminal zero-size chunks; parser.MaxChunkFramingPerRead) can
+// still cut the capture; such a body falls back to buffering.
+func probeRawCaptureHardCap(soft int64) int64 {
+	const perRead = probeReadStep + parser.MaxChunkFramingPerRead
+	if soft > math.MaxInt64-perRead {
+		return math.MaxInt64
+	}
+	return soft + perRead
+}
+
+// errProbeRawBudget is returned by probeBudgetReader once the probe's raw
+// capture reached its budget.
+var errProbeRawBudget = errors.New("http1: probe raw-capture budget reached")
+
+// probeBudgetReader is the reader a probe reads the body through (USK-1495).
+// Before each Read it checks the parser's raw capture against budget and
+// returns errProbeRawBudget once it is reached; otherwise it reads at most
+// probeReadStep bytes, so the capture stays under probeRawCaptureHardCap.
+type probeBudgetReader struct {
+	r      io.Reader
+	raw    parser.RawBodyLenProvider
+	budget int64
+}
+
+func (b *probeBudgetReader) Read(p []byte) (int, error) {
+	if b.raw.RawBodyLen() >= b.budget {
+		return 0, errProbeRawBudget
+	}
+	if len(p) > probeReadStep {
+		p = p[:probeReadStep]
+	}
+	return b.r.Read(p)
 }
 
 // maxBodySize is the resolved max_body_size.
@@ -245,15 +292,24 @@ func (p *probedBody) release() {
 // body_spill_threshold, past which the probe spills to a BodyBuffer file
 // bounded by max_body_size — as readBodyWithThreshold does for a buffered
 // body. Raw-body spill is configured first, as for a buffered body, so the
-// wire bytes of the probed prefix are captured whatever its size.
+// wire bytes of the probed prefix are captured whatever its size. The probe
+// stops early, not ended, once that capture reaches probeRawCaptureCap
+// (USK-1495), so a heavily framed body streams instead of having its
+// capture cut.
 func (c *channel) probeBody(body io.Reader, declared, limit int64) (probe *probedBody, err error) {
 	// The raw capture holds the probed prefix's wire bytes, which a streamed
-	// body forwards first; if it is cut, the body cannot stream. Its cap
+	// body forwards first; if it is cut, the body cannot stream. Its budget
 	// leaves headroom over the semantic bound (limit < max_body_size) for
-	// chunk framing (USK-1409 review F-6).
+	// chunk framing (USK-1409 review F-6); the probe stops at the budget,
+	// and the cap sits one probe Read above it (USK-1495).
+	budget := probeRawCaptureCap(c.maxBodySize())
 	rawOpts := c.bodyOpts
-	rawOpts.maxBody = probeRawCaptureCap(c.maxBodySize())
+	rawOpts.maxBody = probeRawCaptureHardCap(budget)
 	configureRawBodySpill(body, rawOpts)
+	src := body
+	if lp, ok := body.(parser.RawBodyLenProvider); ok {
+		src = &probeBudgetReader{r: body, raw: lp, budget: budget}
+	}
 	if limit < 0 {
 		limit = 0
 	}
@@ -281,9 +337,13 @@ func (c *channel) probeBody(body io.Reader, declared, limit int64) (probe *probe
 	}()
 
 	var rerr error
-	probe.body, rerr = readUpTo(body, memCap, hint)
+	probe.body, rerr = readUpTo(src, memCap, hint)
 	if rerr != nil {
-		if isBodyEnd(rerr) {
+		if errors.Is(rerr, errProbeRawBudget) {
+			// Not ended: the body streams with this prefix replayed.
+			return probe, nil
+		}
+		if bodyEndedOrCut(body, rerr) {
 			probe.ended = true
 			if probe.body == nil {
 				probe.body = []byte{}
@@ -308,11 +368,11 @@ func (c *channel) probeBody(body io.Reader, declared, limit int64) (probe *probe
 	if _, werr := bb.Write(head); werr != nil {
 		return nil, bodyWriteErr(werr)
 	}
-	_, cerr := io.CopyN(bb, body, limit+1-int64(len(head)))
+	_, cerr := io.CopyN(bb, src, limit+1-int64(len(head)))
 	switch {
-	case cerr == nil:
+	case cerr == nil, errors.Is(cerr, errProbeRawBudget):
 		return probe, nil
-	case isBodyEnd(cerr):
+	case bodyEndedOrCut(body, cerr):
 		probe.ended = true
 		return probe, nil
 	default:
@@ -345,6 +405,24 @@ func readUpTo(r io.Reader, n, hint int64) ([]byte, error) {
 // (clean, or truncated — truncation is surfaced via bodyTruncationAnomaly).
 func isBodyEnd(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// bodyEndedOrCut reports whether err, from reading (or copying out of) the
+// parser body reader parserBody, marks the body's end: a clean end, or a
+// cut the parser flagged (BodyTruncated) — a FIN, or a connection reset
+// whose error is returned unchanged (USK-1412). A buffered body then ends
+// with the bytes received, as on the streamed path; the truncation is
+// surfaced via bodyTruncationAnomaly. A BodyBuffer write error (max size)
+// is never an end.
+func bodyEndedOrCut(parserBody io.Reader, err error) bool {
+	if isBodyEnd(err) {
+		return true
+	}
+	if err == nil || errors.Is(err, bodybuf.ErrMaxSizeExceeded) {
+		return false
+	}
+	_, cut := bodyTruncationAnomaly(parserBody)
+	return cut
 }
 
 // bodyWriteErr maps a BodyBuffer write / copy error the way

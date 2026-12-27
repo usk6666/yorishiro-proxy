@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -384,6 +385,48 @@ func TestBearerRoundTripper_EmptyTokenNoHeader(t *testing.T) {
 
 	if captured != "" {
 		t.Errorf("expected no Authorization header for empty token, got %q", captured)
+	}
+}
+
+// TestRunClientTool_RedirectDoesNotLeakToken checks that the client does not
+// follow a redirect from the MCP endpoint: the bearer token is attached at
+// the RoundTripper, below net/http's redirect header stripping, so following
+// a 3xx to another host would hand that host the token.
+func TestRunClientTool_RedirectDoesNotLeakToken(t *testing.T) {
+	isolateClientEnv(t)
+
+	var (
+		mu       sync.Mutex
+		leaked   []string
+		redirHit int
+	)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		redirHit++
+		if a := r.Header.Get("Authorization"); a != "" {
+			leaked = append(leaked, a)
+		}
+		mu.Unlock()
+		http.Error(w, "not an MCP server", http.StatusNotFound)
+	}))
+	defer other.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/mcp", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	t.Setenv("YP_CLIENT_TOKEN", "secret-token-redirect")
+	addr := strings.TrimPrefix(origin.URL, "http://")
+	err := runClientTool(context.Background(), "query", []string{"--server-addr=" + addr, "--quiet", "resource=status"})
+	if err == nil {
+		t.Fatal("runClientTool against a redirecting endpoint succeeded, want error")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if redirHit != 0 {
+		t.Errorf("redirect target received %d request(s), want 0 (redirects must not be followed); Authorization headers seen: %q", redirHit, leaked)
 	}
 }
 

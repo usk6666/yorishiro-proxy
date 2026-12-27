@@ -151,9 +151,11 @@ func TestBodyStream_BufferUpToProbe_SpilledPrefixStreams(t *testing.T) {
 
 // TestBodyStream_BufferUpToProbe_ErrorAfterSpillReleasesFile covers a
 // BufferUpTo probe that spilled past body_spill_threshold and then hit a
-// non-EOF read error — a malformed chunk size, or the upstream resetting
-// the connection. The probe's spill file must be released with the error,
-// not leaked (USK-1409 review round 2, F-5).
+// read error. A malformed chunk size fails the exchange and the probe's
+// spill file must be released with the error, not leaked (USK-1409 review
+// round 2, F-5). The upstream resetting the connection is a cut body
+// (USK-1412): the truncated response is delivered carrying the spilled
+// probe, and releasing it leaves no spill file behind.
 func TestBodyStream_BufferUpToProbe_ErrorAfterSpillReleasesFile(t *testing.T) {
 	const (
 		limit     = 256 << 10
@@ -165,6 +167,9 @@ func TestBodyStream_BufferUpToProbe_ErrorAfterSpillReleasesFile(t *testing.T) {
 		// fail drives the upstream peer into the error once the probe
 		// spilled. It runs on its own goroutine: report with t.Error only.
 		fail func(t *testing.T, peer net.Conn, dir string)
+		// truncated: the read error is a cut, so Next delivers the
+		// truncated response instead of failing.
+		truncated bool
 	}{
 		{
 			name: "bad chunk size after threshold",
@@ -191,6 +196,7 @@ func TestBodyStream_BufferUpToProbe_ErrorAfterSpillReleasesFile(t *testing.T) {
 				_ = tc.SetLinger(0)
 				_ = tc.Close()
 			},
+			truncated: true,
 		},
 	}
 	for _, tc := range cases {
@@ -209,7 +215,29 @@ func TestBodyStream_BufferUpToProbe_ErrorAfterSpillReleasesFile(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if _, err := ch.Next(ctx); err == nil {
+			env, err := ch.Next(ctx)
+			if tc.truncated {
+				if err != nil {
+					t.Fatalf("Next = %v; want the truncated response", err)
+				}
+				msg := env.Message.(*envelope.HTTPMessage)
+				if !hasAnomaly(msg, envelope.AnomalyTruncatedBody) {
+					t.Errorf("anomalies = %+v, want %s", msg.Anomalies, envelope.AnomalyTruncatedBody)
+				}
+				if msg.BodyBuffer == nil {
+					t.Fatal("BodyBuffer = nil; want the spilled probe carried on the response")
+				}
+				// SO_LINGER 0 may discard bytes still in the peer's send
+				// queue, so the exact count is not fixed; it is past the
+				// spill threshold and at most what was written.
+				if n := msg.BodyBuffer.Len(); n <= threshold || n > int64(len(chunk)) {
+					t.Errorf("body = %d bytes, want (%d, %d]", n, threshold, len(chunk))
+				}
+				_ = msg.BodyBuffer.Release()
+				if env.RawBuffer != nil {
+					_ = env.RawBuffer.Release()
+				}
+			} else if err == nil {
 				t.Fatal("Next succeeded; want the body read error")
 			}
 			if n := probeSpillFiles(t, dir); n != 0 {

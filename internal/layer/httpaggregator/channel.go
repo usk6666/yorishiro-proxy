@@ -107,6 +107,11 @@ type aggregatorChannel struct {
 	// payload is appended to the body buffer. See
 	// WithH2FrameRecordCallback for the contract.
 	h2FrameCB func(*envelope.Envelope)
+	// refusedCB / refusal: the refused-request record callback
+	// (WithRefusedRequestRecordCallback) and a refusal absorbData detected
+	// for collect to answer (USK-1485).
+	refusedCB func(req, resp *envelope.Envelope)
+	refusal   *pendingRefusal
 
 	// USK-1401 body streaming. stream is the body of the head emitted in
 	// phaseStreamingBody (nil once Next settled it). probing / probeLimit /
@@ -365,13 +370,28 @@ func (a *aggregatorChannel) Next(ctx context.Context) (*envelope.Envelope, error
 		}
 	}
 
+	return a.collect(ctx)
+}
+
+// collect reads events until one complete HTTPMessage is aggregated or a
+// terminal error occurs.
+func (a *aggregatorChannel) collect(ctx context.Context) (*envelope.Envelope, error) {
 	for {
 		ev, err := a.nextEvent(ctx)
 		if err != nil {
+			if out := a.emitTruncated(ctx, err); out != nil {
+				return out, nil
+			}
 			return nil, err
 		}
 		out, done, aggErr := a.absorb(ctx, ev)
 		if aggErr != nil {
+			a.mu.Lock()
+			r := a.takeRefusalLocked()
+			a.mu.Unlock()
+			if r != nil {
+				return nil, a.refuse(ctx, r)
+			}
 			return nil, aggErr
 		}
 		if done {
@@ -429,6 +449,44 @@ func (a *aggregatorChannel) settleStream(ctx context.Context, src *h2BodySource)
 		a.termErr = res.Err
 		return true, res.Err
 	}
+}
+
+// emitTruncated handles a buffered response whose upstream ended the stream
+// before END_STREAM (USK-1424): an RST_STREAM — NO_ERROR (io.EOF) or any
+// other code (*layer.StreamError) — or a dropped connection (io.EOF). The
+// partial message is emitted with AnomalyTruncatedBody, its body and raw
+// capture as collected so far, so RecordStep records the Receive Flow; the
+// aggregator terminates and its next Next returns the terminal error
+// (classifyBodyEnd), so the session ends the Stream in error and resets the
+// client with the upstream's code. The client-facing aggregator withholds
+// the truncated message (see Send).
+//
+// It returns nil — Next returns err unchanged — outside that case: on the
+// request side (RoleServer), with no body being collected, and when the
+// proxy ended the read itself (ctx cancelled, the aggregator closed), which
+// is not a truncation.
+func (a *aggregatorChannel) emitTruncated(ctx context.Context, err error) *envelope.Envelope {
+	if ctx.Err() != nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.role != RoleClient || a.phase != phaseCollectingBody || a.inflight == nil {
+		return nil
+	}
+	detail, truncated, endErr := classifyBodyEnd(err)
+	if !truncated {
+		return nil
+	}
+	a.inflightMsg.Anomalies = append(a.inflightMsg.Anomalies, envelope.Anomaly{Type: envelope.AnomalyTruncatedBody, Detail: detail})
+	// The body and raw capture move to the emitted envelope.
+	a.finalizeBodyLocked()
+	out := a.inflight
+	a.recordEmittedLocked(out)
+	a.resetLocked()
+	a.phase = phaseTerminated
+	a.termErr = endErr
+	return out
 }
 
 // nextEvent reads the next event envelope from the underlying Channel,
@@ -827,19 +885,7 @@ func (a *aggregatorChannel) absorbData(ctx context.Context, env *envelope.Envelo
 	if len(evt.Payload) > 0 {
 		newLen := a.bodyLen + int64(len(evt.Payload))
 		if maxBody > 0 && newLen > maxBody {
-			// Trip the MaxBodySize gate: RST the underlying stream,
-			// terminate the aggregator, surface *layer.StreamError.
-			se := &layer.StreamError{
-				Code:   layer.ErrorInternalError,
-				Reason: "http2: body exceeds max size",
-			}
-			a.terminateLocked(se)
-			if rstCh, ok := a.inner.(interface {
-				MarkTerminatedWithRST(code uint32, err error)
-			}); ok {
-				rstCh.MarkTerminatedWithRST(http2.ErrCodeInternal, se)
-			}
-			return nil, false, se
+			return a.tripMaxBodyLocked(evt.Payload, maxBody)
 		}
 		if err := a.appendBodyLocked(evt.Payload); err != nil {
 			a.terminateLocked(err)
@@ -869,6 +915,74 @@ func (a *aggregatorChannel) absorbData(ctx context.Context, env *envelope.Envelo
 	}
 
 	return nil, false, nil
+}
+
+// tripMaxBodyLocked handles a DATA payload that takes the buffered body
+// over maxBody. The message is finalized (emitOverMaxLocked) with the
+// leading maxBody body bytes — the tripping payload split — the whole
+// payload in the raw capture (wire-observed bytes are never trimmed) and
+// AnomalyBodyTooLarge, and the aggregator terminates.
+//
+// On the response side (RoleClient, USK-1486) the underlying stream is
+// reset with INTERNAL_ERROR and the message is emitted, so RecordStep
+// records the Receive Flow; the next Next returns an internal
+// *layer.StreamError. The client-facing aggregator withholds it (see
+// withholdIncomplete in Send).
+//
+// On the request side (RoleServer, USK-1485) the request is never emitted:
+// it is left pending for collect, which answers 413 and hands it to the
+// refused-request callback after the mutex is released (refuse); Next
+// returns *RequestBodyTooLargeError. Must hold a.mu.
+func (a *aggregatorChannel) tripMaxBodyLocked(payload []byte, maxBody int64) (*envelope.Envelope, bool, error) {
+	if a.role == RoleServer {
+		head := a.inflight
+		req := a.emitOverMaxLocked(payload, maxBody)
+		tl := &RequestBodyTooLargeError{Max: maxBody}
+		a.terminateLocked(tl)
+		a.refusal = &pendingRefusal{req: req, head: head, err: tl}
+		return nil, false, tl
+	}
+	se := &layer.StreamError{
+		Code:   layer.ErrorInternalError,
+		Reason: "http2: body exceeds max size",
+	}
+	out := a.emitOverMaxLocked(payload, maxBody)
+	a.terminateLocked(se)
+	if rstCh, ok := a.inner.(interface {
+		MarkTerminatedWithRST(code uint32, err error)
+	}); ok {
+		rstCh.MarkTerminatedWithRST(http2.ErrCodeInternal, se)
+	}
+	if out == nil {
+		return nil, false, se
+	}
+	return out, true, nil
+}
+
+// emitOverMaxLocked finalizes the in-flight message with the leading
+// maxBody body bytes and the whole tripping payload in its raw capture
+// (tripMaxBodyLocked). Returns nil — the caller then surfaces the error
+// alone — if the body buffer write fails. Must hold a.mu.
+func (a *aggregatorChannel) emitOverMaxLocked(payload []byte, maxBody int64) *envelope.Envelope {
+	if keep := maxBody - a.bodyLen; keep > 0 {
+		if err := a.appendBodyLocked(payload[:keep]); err != nil {
+			slog.Debug("httpaggregator: keeping the leading body bytes of an over-max message failed",
+				"stream_id", a.inflight.StreamID, "err", err)
+			return nil
+		}
+		a.bodyLen = maxBody
+	}
+	a.appendRawLocked(payload)
+	a.inflightMsg.Anomalies = append(a.inflightMsg.Anomalies, envelope.Anomaly{
+		Type:   envelope.AnomalyBodyTooLarge,
+		Detail: fmt.Sprintf("max_body_size=%d", maxBody),
+	})
+	// The body and raw capture move to the emitted envelope.
+	a.finalizeBodyLocked()
+	out := a.inflight
+	a.recordEmittedLocked(out)
+	a.resetLocked()
+	return out
 }
 
 // absorbTrailers consumes an H2TrailersEvent. The trailers are attached to

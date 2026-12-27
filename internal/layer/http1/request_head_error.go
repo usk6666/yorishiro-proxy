@@ -1,8 +1,11 @@
 package http1
 
 import (
+	"sync"
 	"time"
 
+	"github.com/usk6666/yorishiro-proxy/internal/envelope"
+	"github.com/usk6666/yorishiro-proxy/internal/envelope/bodybuf"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http1/parser"
 )
 
@@ -31,6 +34,13 @@ const (
 	// Host, an unusable port, ...) and the Layer answered 400 Bad Request
 	// (USK-1410, WithForwardTargetResolver).
 	RequestHeadForwardTargetInvalid RequestHeadReason = "forward_target_invalid"
+	// RequestBodyTooLarge: a request whose body had to be buffered whole
+	// (a Safety input rule, an intercept / replace_body rule or a plugin
+	// hook needs it) carried more than max_body_size bytes, and the Layer
+	// answered 413 Content Too Large (USK-1422). The request is never
+	// forwarded; the error carries the head and the leading max_body_size
+	// body bytes.
+	RequestBodyTooLarge RequestHeadReason = "request_body_too_large"
 )
 
 // Request-head phases reported in RequestHeadError.Phase.
@@ -40,6 +50,9 @@ const (
 	// RequestHeadPhaseCONNECTRequest marks a CONNECT request read by the
 	// connector before any Layer existed (USK-1189).
 	RequestHeadPhaseCONNECTRequest = "connect_request"
+	// RequestHeadPhaseBody marks a request whose head was complete and
+	// whose body was refused (RequestBodyTooLarge, USK-1422).
+	RequestHeadPhaseBody = "body"
 )
 
 // RequestHeadError is the terminal error a Send-direction Channel's Next
@@ -94,6 +107,41 @@ type RequestHeadError struct {
 	Started time.Time
 	// Err is the underlying error.
 	Err error
+
+	// The fields below are set only for RequestBodyTooLarge (USK-1422).
+	// Body / BodyBuffer hold the leading max_body_size decoded body bytes
+	// (BodyBuffer when they were spilled to disk; at most one is set).
+	// RawBody / RawBodyBuffer hold the leading body wire bytes (chunk
+	// framing included) as the parser's raw capture kept them, bounded by
+	// max_body_size. Raw stays the header section only. Anomalies are the
+	// request's anomalies: the parser's, AnomalyBodyTooLarge and, when the
+	// raw capture was cut, AnomalyRawBodyTruncated.
+	//
+	// The error owns BodyBuffer and RawBodyBuffer; whoever takes it from
+	// Next must call Release once done with them.
+	Body          []byte
+	BodyBuffer    *bodybuf.BodyBuffer
+	RawBody       []byte
+	RawBodyBuffer *bodybuf.BodyBuffer
+	Anomalies     []envelope.Anomaly
+
+	releaseOnce sync.Once
+}
+
+// Release frees the spilled body buffers the error owns (USK-1422). Safe
+// to call more than once, and on a nil receiver.
+func (e *RequestHeadError) Release() {
+	if e == nil {
+		return
+	}
+	e.releaseOnce.Do(func() {
+		if e.BodyBuffer != nil {
+			_ = e.BodyBuffer.Release()
+		}
+		if e.RawBodyBuffer != nil {
+			_ = e.RawBodyBuffer.Release()
+		}
+	})
 }
 
 // ApplyPartialRequest copies what perr observed into e: the received bytes

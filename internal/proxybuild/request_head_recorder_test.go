@@ -67,14 +67,14 @@ func timeoutHead() *http1.RequestHeadError {
 }
 
 func TestRequestHeadRecorder_NilStore(t *testing.T) {
-	if rec := buildRequestHeadRecorder(nil, nil, "l", silentLogger()); rec != nil {
+	if rec := buildRequestHeadRecorder(nil, nil, "l", 0, silentLogger()); rec != nil {
 		t.Fatal("expected nil recorder for nil store")
 	}
 }
 
 func TestRequestHeadRecorder_Timeout(t *testing.T) {
 	store := &headRecStore{}
-	rec := buildRequestHeadRecorder(store, nil, "live", silentLogger())
+	rec := buildRequestHeadRecorder(store, nil, "live", 0, silentLogger())
 	head := timeoutHead()
 	rec(context.Background(), requestHeadFailure{
 		ConnID: "conn-1", ClientAddr: "127.0.0.1:5555", Target: "example.test:443", Head: head,
@@ -156,7 +156,7 @@ func TestRequestHeadRecorder_RejectWithResponse(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &headRecStore{}
-			rec := buildRequestHeadRecorder(store, nil, "live", silentLogger())
+			rec := buildRequestHeadRecorder(store, nil, "live", 0, silentLogger())
 			head := &http1.RequestHeadError{
 				Reason:          http1.RequestHeadHeaderTooLarge,
 				Phase:           http1.RequestHeadPhaseHeaders,
@@ -253,7 +253,7 @@ func TestRequestHeadRecorder_CaptureScope(t *testing.T) {
 			scope := flow.NewRecordScope()
 			scope.SetRules(tc.includes, tc.excludes)
 			store := &headRecStore{}
-			rec := buildRequestHeadRecorder(store, scope, "live", silentLogger())
+			rec := buildRequestHeadRecorder(store, scope, "live", 0, silentLogger())
 			head := timeoutHead()
 			head.Authority = tc.authority
 			if tc.authority == "" {

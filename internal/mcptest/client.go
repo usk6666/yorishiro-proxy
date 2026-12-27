@@ -74,8 +74,10 @@ type ToolResult struct {
 // cmd/yorishiro-proxy/client.go:runClientTool — same RoundTripper,
 // same Bearer-Authorization header, same per-call deadlines. A positive
 // callTimeout replaces the default 30 s per-call deadline
-// (HarnessOptions.ToolCallTimeout).
-func newClient(ctx context.Context, endpoint, token string, callTimeout time.Duration) (*Client, error) {
+// (HarnessOptions.ToolCallTimeout). base is the transport under the
+// Bearer round-tripper (http.DefaultTransport, or one trusting the HTTPS
+// listener's certificate).
+func newClient(ctx context.Context, endpoint, token string, callTimeout time.Duration, base http.RoundTripper) (*Client, error) {
 	if callTimeout <= 0 {
 		callTimeout = defaultToolCallTimeout
 	}
@@ -83,7 +85,7 @@ func newClient(ctx context.Context, endpoint, token string, callTimeout time.Dur
 		Timeout: callTimeout,
 		Transport: &bearerRoundTripper{
 			token: token,
-			base:  http.DefaultTransport,
+			base:  base,
 		},
 	}
 

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,9 +119,10 @@ func (c *channel) streamRequest(rawReq *parser.RawRequest, env *envelope.Envelop
 // the connection once the exchange is over (Layer.requestBodyEnded): a
 // body closed unread (possibly concurrent with a Read; no reader state is
 // touched) also arms an immediate read deadline so an in-flight read
-// returns; a client that closed mid-body — a FIN, or a reset (ECONNRESET)
-// — yields AnomalyTruncatedBody and an aborted error; a framing or other
-// read error (a read deadline included) a protocol error.
+// returns; a client that closed mid-body — a FIN, or a reset (ECONNRESET),
+// both flagged by the parser (BodyTruncated; USK-1412) — yields
+// AnomalyTruncatedBody and an aborted error; a framing or other read error
+// (a read deadline included) a protocol error.
 func (s *h1BodySource) finishRequest(cause error) envelope.BodyResult {
 	c := s.ch
 	var res envelope.BodyResult
@@ -133,16 +133,7 @@ func (s *h1BodySource) finishRequest(cause error) envelope.BodyResult {
 		return res
 	}
 	res.Trailers, res.Anomalies = extractTrailers(s.body)
-	a, ok := bodyTruncationAnomaly(s.body)
-	if !ok && errors.Is(cause, syscall.ECONNRESET) {
-		// The parser flags a cut only at EOF; a reset ends the body the
-		// same way (USK-1414 U1).
-		a, ok = envelope.Anomaly{
-			Type:   envelope.AnomalyTruncatedBody,
-			Detail: "connection reset by the client before the end of the body",
-		}, true
-	}
-	if ok {
+	if a, ok := bodyTruncationAnomaly(s.body); ok {
 		res.Anomalies = append(res.Anomalies, a)
 		res.Truncated = true
 		res.Err = &layer.StreamError{

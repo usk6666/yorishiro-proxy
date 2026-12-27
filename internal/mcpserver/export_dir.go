@@ -93,6 +93,8 @@ func protectedBootPaths(cfg *config.Config, configFile, targetPolicyFile string,
 	// may not exist yet — InitCA creates it on first boot).
 	add("-ca-cert file", cfg.CACertPath)
 	add("-ca-key file", cfg.CAKeyPath)
+	add("-mcp-https-cert file", cfg.MCPHTTPSCertPath)
+	add("-mcp-https-key file", cfg.MCPHTTPSKeyPath)
 	if !cfg.CAEphemeral && cfg.CACertPath == "" && cfg.CAKeyPath == "" {
 		certPath, keyPath := cert.DefaultCACertPath(), cert.DefaultCAKeyPath()
 		if cfg.CADataDir != "" {

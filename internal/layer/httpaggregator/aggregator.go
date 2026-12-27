@@ -82,6 +82,9 @@ type wrapState struct {
 	// installed by WithH2FrameRecordCallback. nil = no-op (the aggregator
 	// behaves identically to the pre-USK-897 contract).
 	h2FrameCB func(*envelope.Envelope)
+	// refusedCB is the optional refused-request record callback installed
+	// by WithRefusedRequestRecordCallback (USK-1485).
+	refusedCB func(req, resp *envelope.Envelope)
 }
 
 // WithH2FrameRecordCallback installs a synchronous per-H2DataEvent
@@ -212,6 +215,7 @@ func Wrap(stream layer.Channel, role Role, firstHeaders *envelope.Envelope, opts
 		peeked:    firstHeaders,
 		recvDone:  make(chan struct{}),
 		h2FrameCB: st.h2FrameCB,
+		refusedCB: st.refusedCB,
 	}
 	return ac
 }
