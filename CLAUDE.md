@@ -344,7 +344,7 @@ Level selection for `log/slog` follows these criteria:
 
 ### Allowed
 
-MIT, BSD (2-clause, 3-clause), Apache-2.0, ISC, MPL-2.0
+MIT, MIT-0, BSD (2-clause, 3-clause), Apache-2.0, ISC, MPL-2.0
 
 ### Prohibited
 
