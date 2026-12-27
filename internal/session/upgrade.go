@@ -140,6 +140,10 @@ type UpgradeNotice struct {
 	// runUpgradeConnect can reuse its StreamID and connection-scoped
 	// EnvelopeContext for the tunnel's raw envelopes.
 	connectReq *envelope.Envelope
+	// connectRespCtx is the Context of the 2xx that latched
+	// UpgradeConnectTunnel: the upstream leg's TLS snapshot for the
+	// tunnel's upstream bytechunk Layer.
+	connectRespCtx envelope.EnvelopeContext
 }
 
 // ConnectRequest returns the cached HTTP/1.x CONNECT request envelope, or
@@ -151,6 +155,43 @@ func (n *UpgradeNotice) ConnectRequest() *envelope.Envelope {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.connectReq
+}
+
+// markSendConnect records an HTTP/1.x CONNECT request and caches a
+// deep clone of it (latch-once, like attachWSUpgradeRequest) so
+// runUpgradeConnect can reuse its StreamID and connection Context.
+func (n *UpgradeNotice) markSendConnect(env *envelope.Envelope) {
+	if n == nil || env == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.seenSendConnect = true
+	if n.connectReq == nil {
+		n.connectReq = cloneEnvelope(env)
+	}
+}
+
+// attachConnectResponse records the Context of the latching 2xx.
+func (n *UpgradeNotice) attachConnectResponse(env *envelope.Envelope) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.connectRespCtx = env.Context
+}
+
+// connectResponseContext returns the Context recorded by
+// attachConnectResponse.
+func (n *UpgradeNotice) connectResponseContext() envelope.EnvelopeContext {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.connectRespCtx
+}
+
+// hasSendConnect reports whether markSendConnect has been called.
+func (n *UpgradeNotice) hasSendConnect() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.seenSendConnect
 }
 
 // markSendUpgrade is called by UpgradeStep when it observes a Send envelope
@@ -452,6 +493,12 @@ func processUpgradeSend(notice *UpgradeNotice, env *envelope.Envelope, msg *enve
 	if isExtendedConnectWSRequest(msg) {
 		notice.markSendUpgradeH2()
 		notice.attachWSUpgradeRequest(env)
+		return
+	}
+	// USK-1504: an HTTP/1.x CONNECT relayed to an upstream proxy. A 2xx
+	// answer turns the connection into a byte tunnel.
+	if isHTTP1ConnectRequest(msg) {
+		notice.markSendConnect(env)
 	}
 }
 
@@ -475,6 +522,15 @@ func processUpgradeReceive(notice *UpgradeNotice, env *envelope.Envelope, msg *e
 	if notice.hasSendUpgrade() && isWS101Response(msg) {
 		if notice.trySetPending(UpgradeWS) {
 			notice.attachWSExtensionHeader(lookupHeader(msg.Headers, "Sec-WebSocket-Extensions"))
+		}
+		return
+	}
+	// USK-1504: a 2xx to an HTTP/1.x CONNECT is a tunnel, whatever its
+	// headers say — checked before SSE so a text/event-stream 200 to a
+	// CONNECT still tunnels (the response has no body to parse as SSE).
+	if notice.hasSendConnect() {
+		if msg.Status >= 200 && msg.Status < 300 && notice.trySetPending(UpgradeConnectTunnel) {
+			notice.attachConnectResponse(env)
 		}
 		return
 	}
@@ -505,6 +561,23 @@ func sseUpgradeKindFor(msg *envelope.HTTPMessage) UpgradeKind {
 	default:
 		return UpgradeSSE
 	}
+}
+
+// isHTTP1ConnectRequest reports whether msg is an HTTP/1.x CONNECT whose
+// 2xx answer opens a tunnel (RFC 9110 §9.3.6): the method is exactly
+// "CONNECT" — the case parser.ResponseFraming gives a bodiless 2xx, so the
+// tunnel bytes are still unread when the swap runs — and it is not an
+// RFC 8441 extended CONNECT. HTTP/2 CONNECT tunnels are out of scope; an
+// empty HTTPVersion counts as HTTP/1.x.
+func isHTTP1ConnectRequest(msg *envelope.HTTPMessage) bool {
+	if msg == nil || msg.Method != "CONNECT" || msg.ConnectProtocol != "" {
+		return false
+	}
+	switch msg.HTTPVersion {
+	case envelope.HTTPVersionH2, envelope.HTTPVersionH2C:
+		return false
+	}
+	return true
 }
 
 // isWSUpgradeRequest reports whether msg looks like an HTTP request that
