@@ -730,9 +730,14 @@ func TestUpgradeStep_ExtendedCONNECT_NonWSProtocol_NoMatch(t *testing.T) {
 			c := WithUpgradeNotice(context.Background(), n)
 			req := &envelope.Envelope{
 				Direction: envelope.Send, Protocol: envelope.ProtocolHTTP,
+				// RFC 8441 extended CONNECT is HTTP/2-only. The version
+				// is explicit since an HTTP/1.x CONNECT answered 2xx is
+				// a tunnel (USK-1504), which the empty-:protocol case
+				// would otherwise be.
 				Message: &envelope.HTTPMessage{
 					Method:          "CONNECT",
 					ConnectProtocol: proto,
+					HTTPVersion:     envelope.HTTPVersionH2,
 				},
 			}
 			step.Process(c, req)

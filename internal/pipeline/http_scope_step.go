@@ -156,6 +156,9 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 		// (RFC 9112 §3.2.2).
 		allowed, _ = s.scope.CheckAbsoluteFormAuthority(scheme, env.Context.AbsoluteFormAuthority, path, dialTarget)
 	}
+	if allowed && env.Context.ConnectAuthority != "" {
+		allowed = s.checkConnectAuthority(env.Context.ConnectAuthority, bindTo != nil)
+	}
 	if allowed && bindTo != nil {
 		// The DNS binding runs last, on names every allow / deny check
 		// above already admitted: a refused name is never resolved.
@@ -167,6 +170,27 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 		return targetScopeBlock(env)
 	}
 	return Result{}
+}
+
+// checkConnectAuthority checks an HTTP/1.x CONNECT request-target
+// (USK-1504). When an upstream proxy answers 2xx the connection becomes
+// an opaque tunnel to that target, so it is a dial leg of its own,
+// checked strictly: a strict host:port split (no default port; failure
+// refuses) and CheckOpaqueTarget, so neither an IP-literal allow for the
+// proxy nor a path-scoped allow admits it. A transparent connection whose
+// destination was admitted only by DNS-binding a name (boundByName) may
+// not open a tunnel at all: the binding vouches for the proxy, not for
+// whatever it connects to, so the proxy must be allow-listed itself.
+func (s *HTTPScopeStep) checkConnectAuthority(target string, boundByName bool) bool {
+	if boundByName {
+		return false
+	}
+	host, port, err := connector.SplitTargetHostPort(target)
+	if err != nil {
+		return false
+	}
+	allowed, _ := s.scope.CheckOpaqueTarget("https", host, port)
+	return allowed
 }
 
 // checkHostPort checks scheme, the host and port of hostPort (a port-less
