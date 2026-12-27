@@ -102,7 +102,9 @@ type RecordStep struct {
 	// http_anomaly_raw_body_truncated). Zero means config.MaxBodySize,
 	// so a cap always applies. See recordCap. It is also the per-(Stream,
 	// direction) budget for the payload bytes recorded across h2-frame
-	// overlay rows (USK-1427, see overlayByteBudget).
+	// overlay rows (USK-1427, see overlayByteBudget). A streamed body's
+	// copies are captured up to it but held in memory only up to
+	// spillThreshold each (USK-1494).
 	maxBodySize int64
 	// spillDir and spillThreshold place the copies a streamed HTTP body's
 	// record keeps while it is forwarded (USK-1494): each copy (decoded
