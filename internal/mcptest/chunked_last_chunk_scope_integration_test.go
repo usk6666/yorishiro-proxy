@@ -139,9 +139,9 @@ func readProxyResponse(t *testing.T, br *bufio.Reader, what string) (int, string
 	return resp.StatusCode, resp.Header.Get("Server")
 }
 
-// recordedRawRequest returns the raw_request of the complete http Stream
-// whose URL contains path, waiting up to 5s.
-func recordedRawRequest(t *testing.T, h *mcptest.Harness, path string) string {
+// recordedRawRequest returns the raw_request and conn_id of the complete
+// http Stream whose URL ends with path, waiting up to 5s.
+func recordedRawRequest(t *testing.T, h *mcptest.Harness, path string) (string, any) {
 	t.Helper()
 	var id string
 	deadline := time.Now().Add(5 * time.Second)
@@ -164,7 +164,7 @@ func recordedRawRequest(t *testing.T, h *mcptest.Harness, path string) string {
 	if err != nil {
 		t.Fatalf("decode raw_request: %v", err)
 	}
-	return string(raw)
+	return string(raw), detail.Decoded["conn_id"]
 }
 
 func TestE2E_ChunkedLastChunk00_HiddenRequestScopeChecked(t *testing.T) {
@@ -229,12 +229,18 @@ func TestE2E_ChunkedLastChunk00_HiddenRequestScopeChecked(t *testing.T) {
 			if got := up.received(); got != wantUp || strings.Contains(got, tt.marker) {
 				t.Errorf("upstream received %q, want exactly %q (no %q)", got, wantUp, tt.marker)
 			}
-			if raw := recordedRawRequest(t, h, "/a"); raw != first {
+			raw, connID := recordedRawRequest(t, h, "/a")
+			if raw != first {
 				t.Errorf("recorded raw_request = %q, want the request as received %q", raw, first)
 			}
+			// A Stream refused by target scope is recorded without messages;
+			// the one blocked Stream on the client's connection is the
+			// hidden request.
 			blocked := waitBlockedHTTPStreams(t, h, 1)
-			if u, _ := blocked[0]["url"].(string); !strings.Contains(u, "smuggled") {
-				t.Errorf("blocked Stream url = %q, want the hidden request", u)
+			id, _ := blocked[0]["id"].(string)
+			detail := h.MustOK(t, "query", map[string]any{"resource": "flow", "id": id})
+			if got, want := detail.Decoded["conn_id"], connID; want == nil || want == "" || got != want {
+				t.Errorf("blocked Stream conn_id = %v, want %v (the connection that carried /a)", got, want)
 			}
 		})
 	}
@@ -268,10 +274,10 @@ func TestE2E_ChunkedLastChunk00_KeepAliveNextRequest(t *testing.T) {
 	if code, _ := readProxyResponse(t, br, "response to /second"); code != http.StatusOK {
 		t.Errorf("/second = %d, want 200", code)
 	}
-	if raw := recordedRawRequest(t, h, "/first"); raw != first {
+	if raw, _ := recordedRawRequest(t, h, "/first"); raw != first {
 		t.Errorf("recorded raw_request = %q, want %q", raw, first)
 	}
-	if raw := recordedRawRequest(t, h, "/second"); raw != second {
+	if raw, _ := recordedRawRequest(t, h, "/second"); raw != second {
 		t.Errorf("recorded raw_request = %q, want %q", raw, second)
 	}
 }
