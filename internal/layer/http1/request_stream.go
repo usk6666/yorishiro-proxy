@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -78,6 +79,12 @@ func (c *channel) requestHeadEnvelope(rawReq *parser.RawRequest, streamID, path,
 	// Set on this request envelope's copy, not on ctxTmpl, so the paired
 	// Receive envelopes do not carry it.
 	envCtx.AbsoluteFormAuthority = absoluteFormAuthority(rawReq.RequestURI)
+	// USK-1504: a CONNECT request-target names the tunnel destination
+	// an upstream proxy opens on a 2xx. Stamped (method compared
+	// case-insensitively, target verbatim) for the scope check only.
+	if strings.EqualFold(rawReq.Method, "CONNECT") {
+		envCtx.ConnectAuthority = rawReq.RequestURI
+	}
 	env := &envelope.Envelope{
 		StreamID:  streamID,
 		FlowID:    uuid.New().String(),

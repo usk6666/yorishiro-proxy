@@ -192,7 +192,7 @@ func TestRunSingleChannelSession_UnconditionalAllowRawRelayRelays(t *testing.T) 
 
 // USK-1283: a raw relay that started under a host-only allow must be cut by
 // the live-connection registry when the scope is narrowed to a path-scoped
-// allow only — an identical new relay would be refused (refuseRawRelay), so
+// allow only — an identical new relay would be refused (session.RefuseRawRelay), so
 // the live one must not survive. Before the fix Reconcile kept re-running
 // the gate's provisional check, which a path-scoped allow passes, and a
 // server-first upstream kept relaying to the client.
