@@ -74,9 +74,11 @@ func (c *channel) maybeStreamResponse(rawResp *parser.RawResponse) (probe *probe
 // is buffered: probe.ended when it fit. A body that did not fit — over the
 // limit, or framed so heavily that the probe's raw capture reached
 // probeRawCaptureCap before the limit (USK-1495) — streams with the probed
-// prefix replayed. Only when that prefix cannot be replayed (its raw
-// capture was cut, or a spilled probe cannot be reopened) does it keep
-// buffering — the pre-USK-1409 path, bounded by max_body_size.
+// prefix replayed. Only when that prefix cannot be replayed (a spilled
+// probe cannot be reopened, or its raw capture was cut — which the
+// parser's per-Read framing bound rules out before the terminal chunk,
+// parser.MaxChunkFramingPerRead) does it keep buffering — the
+// pre-USK-1409 path, bounded by max_body_size.
 func (c *channel) applyBodyMode(mode layer.BodyMode, body io.Reader, declared int64) (probe *probedBody, src *h1BodySource, err error) {
 	switch mode.Kind {
 	case layer.BodyStream:
@@ -131,9 +133,9 @@ const probeReadStep = streamCopyBufSize
 
 // probeRawCaptureHardCap is the raw-capture cap during a probe: the budget
 // (soft) plus the most one probe Read can add past it (saturating). The
-// parser's exceptions to its per-Read bound (terminal-chunk trailers, a run
-// of non-terminal zero-size chunks; parser.MaxChunkFramingPerRead) can
-// still cut the capture; such a body falls back to buffering.
+// parser's one exception to its per-Read bound, the terminal chunk's
+// trailer section (parser.MaxChunkFramingPerRead), can still cut the
+// capture; that body has ended, so it is buffered.
 func probeRawCaptureHardCap(soft int64) int64 {
 	const perRead = probeReadStep + parser.MaxChunkFramingPerRead
 	if soft > math.MaxInt64-perRead {
