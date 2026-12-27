@@ -1,5 +1,6 @@
 # Tools run by `make lint-workflows` and `make secrets-scan` (and the gitleaks
-# pre-commit hook). Single source of truth for their versions and integrity
+# pre-commit hook), plus typos, which is pinned here but not yet run by any
+# make target (wiring it into make / CI is a follow-up). Single source of truth for their versions and integrity
 # pins: CI runs the same `make` targets, so local == CI.
 # tools/lint-workflows/install.sh validates this file's shape on every run.
 #
@@ -11,7 +12,7 @@
 # take the hashes from the release assets themselves, and re-run the target.
 # All are build-time tools run as separate executables and never shipped, so
 # they are outside the Dependency License Policy (CLAUDE.md); shellcheck is GPL-3.0,
-# gitleaks is MIT.
+# gitleaks is MIT, typos is MIT OR Apache-2.0.
 pinact     v5.0.0  checksums=ea650a629b9b2aaceb98b9b421ae302aca3087a3bc8aeadd777e8b6f16b5c2c6
 ghalint    v1.5.6  checksums=3f64dc66a4aa379ab7361bab31cbb5e3a591aa0f38ae2575b94a48129e161e21
 actionlint v1.7.12 checksums=433028cf0ba3c42163ea1a668dedce30fcdbe84fe912b1a5e288c006eab8a4f5
@@ -21,3 +22,5 @@ shellcheck v0.11.0 linux_amd64=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d3
 # read; per-platform binary hashes instead (cross-checked against that file).
 yq         v4.54.1 linux_amd64=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f linux_arm64=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b darwin_amd64=3a812fce205a4d67014fb71b7fa297092210e580df3d8f52dddc2cf3a599c22b darwin_arm64=fee511a181bd8b3e6b7da98842b41973bfac8cd3bcd341ed29a584620b5b2844
 gitleaks   v8.30.1 checksums=061476c21adaf5441516f96f185c1a4706a83cd6329b9b38762271b3d4a52fae
+# typos publishes no checksums file: per-platform .tar.gz hashes (musl builds on Linux).
+typos      v1.53.0 linux_amd64=e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681 linux_arm64=836dc050ba38f728ec8ed35ecb6d47d2959a8a6a9f22003c2dac0e08e605f7e6 darwin_amd64=5324d78ad8e0ee0579e515fdfb473c5730b5c76ebbc3da99832f5c48bd08e3b2 darwin_arm64=a4877e9ec7062dcd4115a65184c31452dbdc59f06e42c81e13a2230710d92717
