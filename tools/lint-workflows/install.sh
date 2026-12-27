@@ -3,6 +3,8 @@
 # version pinned in .workflow-lint-tools and print the path of its binary on
 # stdout. Used by `make lint-workflows`, `make secrets-scan` and the gitleaks
 # pre-commit hook (tools/gitleaks/pre-commit), always from a worktree root.
+# typos (spell checker) is pinned and installable (`install.sh typos`) but not
+# yet run by any make target.
 #
 # Integrity. The pin file carries, per tool, either
 #   checksums=<sha256>       the sha256 of the release's *_checksums.txt; the
@@ -10,8 +12,8 @@
 #                            file, so one in-repo hash covers every OS/arch, or
 #   <os>_<arch>=<sha256>     the sha256 of the platform's asset itself, for
 #                            releases without a usable checksums file
-#                            (shellcheck publishes none; yq's needs a second
-#                            column-order file to read).
+#                            (shellcheck and typos publish none; yq's needs a
+#                            second column-order file to read).
 # Every run re-hashes the cached download against the pin and re-extracts the
 # binary from it, so editing a pin (or the cache) takes effect immediately and a
 # mismatch stops `make lint-workflows` before any tool runs.
@@ -28,7 +30,7 @@ set -eu
 set -f # no globbing: pin-file fields are split on purpose, never expanded
 
 PIN_FILE=.workflow-lint-tools
-TOOLS="pinact ghalint actionlint shellcheck yq gitleaks"
+TOOLS="pinact ghalint actionlint shellcheck yq gitleaks typos"
 GH=https://github.com
 
 die() {
@@ -124,8 +126,8 @@ actionlint)
 	repo=rhysd/actionlint
 	;;
 shellcheck)
-	case "$arch" in amd64) sarch=x86_64 ;; arm64) sarch=aarch64 ;; esac
-	asset="shellcheck-${version}.${os}.${sarch}.tar.gz"
+	case "$arch" in amd64) sc_arch=x86_64 ;; arm64) sc_arch=aarch64 ;; esac
+	asset="shellcheck-${version}.${os}.${sc_arch}.tar.gz"
 	member="shellcheck-${version}/shellcheck"
 	repo=koalaman/shellcheck
 	;;
@@ -140,6 +142,15 @@ gitleaks)
 	sumfile="gitleaks_${v}_checksums.txt"
 	member=gitleaks
 	repo=gitleaks/gitleaks
+	;;
+typos)
+	case "$arch" in amd64) tarch=x86_64 ;; arm64) tarch=aarch64 ;; esac
+	case "$os" in linux) target="${tarch}-unknown-linux-musl" ;; darwin) target="${tarch}-apple-darwin" ;; esac
+	asset="typos-${version}-${target}.tar.gz"
+	# The archive stores the binary as ./typos; GNU tar does not match a plain
+	# "typos" member name against it.
+	member=./typos
+	repo=crate-ci/typos
 	;;
 esac
 base="$GH/$repo/releases/download/$version"

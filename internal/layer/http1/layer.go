@@ -957,7 +957,7 @@ func (l *Layer) receiveBuffered(head *channel, env *envelope.Envelope, isInforma
 	}
 	if head.connClosed || l.isDetached() || l.retired.Load() {
 		// Peer signalled connection-close (or the Layer was retired);
-		// remaining pendings are futile.
+		// remaining pending requests are futile.
 		l.failPending(io.EOF)
 		return false
 	}
