@@ -44,21 +44,22 @@ extend-ignore-re = [
     # Two-letter payload generator output in a doc comment.
     '"aa", "ab", "ba", "bb"',
     # nmap's "skip host discovery" flag.
-    'nmap .*-Pn\b',
+    '\s-Pn\b',
     # Temporary CA directory name in a setup test.
     '"/testca"',
 
     # --- Hyphenated prefix ---
     # "mis-call", "mis-route", "mis-scope", ...: the "mis-" prefix, not "miss".
     '\bmis-[a-z]',
-]
 
-# A protocol keyword in capitals followed by an English suffix ("CONNECTs",
-# "CONNECTing", "REDIRECTed", "WINDOW_UPDATEs", "FINed", "ANDed", "DELETEs");
-# typos splits these into a truncated keyword plus a word.
-extend-ignore-identifiers-re = [
-    '(CONNECT|REDIRECT|WINDOW_UPDATE|FIN|AND|DELETE)(s|ed|ing)$',
-    # Plural of GOAWAY in Go identifiers (goAways, countGoAwaysUntilEOF, ...).
+    # --- Protocol keyword in capitals with an English suffix ---
+    # "CONNECTs", "CONNECTing", "REDIRECTed", "WINDOW_UPDATEs", "FINed",
+    # "ANDed", "DELETEs": typos splits these into a truncated keyword plus a
+    # word. Span-level, so the rest of an identifier such as
+    # TestFooTwoCONNECTs is still checked.
+    '(CONNECT|REDIRECT|WINDOW_UPDATE|FIN|AND|DELETE)(s|ed|ing)\b',
+    # Plural of GOAWAY (goAways, countGoAwaysUntilEOF, ...); span-level for
+    # the same reason.
     '[Gg]oAways',
 ]
 
