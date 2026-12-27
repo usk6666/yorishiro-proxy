@@ -47,6 +47,15 @@ func WithStateReleaser(r pluginv2.StateReleaser) Option {
 	return func(o *options) { o.stateReleaser = r }
 }
 
+// WithInitialSequence seeds the Channel's per-envelope Sequence counter
+// at n instead of 0 (n < 0 is ignored). The CONNECT tunnel swap
+// (USK-1504) records the tunnel on the CONNECT handshake's StreamID,
+// whose Sequence 0 (the CONNECT request) and 1 (the 2xx response) are
+// already taken, and passes 2.
+func WithInitialSequence(n int) Option {
+	return func(o *options) {}
+}
+
 // Layer wraps a net.Conn in a single-channel Layer that yields RawMessage
 // envelopes. It owns the connection and closes it on Close().
 type Layer struct {

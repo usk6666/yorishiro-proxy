@@ -396,6 +396,22 @@ type EnvelopeContext struct {
 	// writable knob (an HTTPMessage field would suggest it is).
 	AbsoluteFormAuthority string
 
+	// ConnectAuthority is the request-target of an HTTP/1.x CONNECT
+	// request ("CONNECT host:443 HTTP/1.1" → "host:443"), verbatim from
+	// the wire; the method is matched case-insensitively. Empty for every
+	// other method, for every protocol other than HTTP/1.x, and on Receive
+	// envelopes. Set by the client-facing HTTP/1.x Layer on the request
+	// envelope only.
+	//
+	// USK-1504: an upstream proxy routes a CONNECT on this value (RFC 9110
+	// §9.3.6), not on Host, and once it answers 2xx the session relays the
+	// tunnel as raw bytes. HTTPScopeStep therefore checks it strictly — as
+	// the CONNECT gate checks a tunnel target (CheckOpaqueTarget, scheme
+	// "https"), deny and allow, with no IP-literal exemption. Like
+	// AbsoluteFormAuthority it is read-only diagnostic context: it is
+	// never written to the wire or recorded.
+	ConnectAuthority string
+
 	// Synthetic is true when this Envelope was synthesized by the proxy
 	// (not observed on the wire). Producers: the USK-854 WS hold-window
 	// keepalive injection path in internal/session/session.go, which

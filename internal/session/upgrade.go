@@ -53,6 +53,12 @@ const (
 	// so the orchestrator can dispatch to runUpgradeSSEOverH2 instead of
 	// runUpgradeSSE (which detaches an entire HTTP/1.x connection).
 	UpgradeSSEOverH2 UpgradeKind = "sse-h2"
+	// UpgradeConnectTunnel marks an HTTP/1.x CONNECT request answered with
+	// a 2xx (RFC 9110 §9.3.6): the client tunnels through an upstream
+	// proxy that yorishiro relays as HTTP/1.x. Both sides swap to
+	// bytechunk Layers over the detached HTTP/1.x byte streams and the
+	// tunnel is relayed (and recorded) as raw bytes (USK-1504).
+	UpgradeConnectTunnel UpgradeKind = "connect"
 )
 
 // ErrUpgradePending is the sentinel returned by clientToUpstream /
@@ -125,6 +131,26 @@ type UpgradeNotice struct {
 	// header observed on the response"; downstream the Option is a no-op
 	// on empty input.
 	wsExtensionHeader string
+
+	// seenSendConnect is set when UpgradeStep observes an HTTP/1.x CONNECT
+	// request (USK-1504); only a 2xx answer then latches
+	// UpgradeConnectTunnel.
+	seenSendConnect bool
+	// connectReq caches a defensive deep-clone of that CONNECT request so
+	// runUpgradeConnect can reuse its StreamID and connection-scoped
+	// EnvelopeContext for the tunnel's raw envelopes.
+	connectReq *envelope.Envelope
+}
+
+// ConnectRequest returns the cached HTTP/1.x CONNECT request envelope, or
+// nil if no CONNECT was observed on this exchange.
+func (n *UpgradeNotice) ConnectRequest() *envelope.Envelope {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.connectReq
 }
 
 // markSendUpgrade is called by UpgradeStep when it observes a Send envelope
