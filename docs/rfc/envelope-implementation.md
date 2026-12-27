@@ -508,7 +508,7 @@ Layer decode → Scope → RateLimit → Safety → PluginStepPre → Intercept
 
 1. Header を Go の `gohttp.Header` 風 map で渡すと case と order と duplicate が壊れる (CLAUDE.md MITM 原則違反)
 2. Message field 名を Go 側の PascalCase で渡すと Starlark 慣習 (snake_case) と乖離し、AI agent script が読みにくい
-3. Plugin が Raw byte を直接編集できないと smuggling 診断 (N2 vertical slice) のユースケースが pluging API でカバーできない
+3. Plugin が Raw byte を直接編集できないと smuggling 診断 (N2 vertical slice) のユースケースが plugin API でカバーできない
 4. Mutation した結果を `Envelope.Raw` に正しく反映しないと wire との同期が崩れる
 
 **解決 (RFC §9.3 resolution):**
