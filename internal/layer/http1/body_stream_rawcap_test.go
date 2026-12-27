@@ -57,14 +57,16 @@ type rawCapCase struct {
 	wire      []byte
 }
 
-func rawCapCases() []rawCapCase {
-	oneByte := rawCapBody(2 << 20)
+// rawCapCases returns the heavily framed bodies. oneByteMax is
+// max_body_size for the one-byte-chunk case, whose body is twice that.
+func rawCapCases(oneByteMax int64) []rawCapCase {
+	oneByte := rawCapBody(int(2 * oneByteMax))
 	ext := rawCapBody(128 << 10)
 	return []rawCapCase{
 		{
 			name:      "one-byte chunks",
-			maxBody:   1 << 20,
-			threshold: 64 << 10,
+			maxBody:   oneByteMax,
+			threshold: min(64<<10, oneByteMax),
 			sem:       oneByte,
 			wire:      chunkedWire(oneByte, 1, 0),
 		},
@@ -84,8 +86,10 @@ func rawCapCases() []rawCapCase {
 // response): the probe stops before its raw capture reaches the cap and the
 // body streams — semantic body intact, raw bytes equal to the wire.
 func TestBodyStream_BufferUpToProbe_RawCapStreams(t *testing.T) {
-	for _, tc := range rawCapCases() {
+	t.Parallel()
+	for _, tc := range rawCapCases(1 << 20) {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			mode := func(*envelope.Envelope, *envelope.HTTPMessage) layer.BodyMode {
 				return layer.BufferUpTo(tc.maxBody)
 			}
@@ -124,10 +128,15 @@ func TestBodyStream_BufferUpToProbe_RawCapStreams(t *testing.T) {
 
 // TestRequestStream_BufferUpToProbe_RawCapStreams (Test Plan 2 and 3,
 // request): the client's heavily framed body is forwarded upstream in
-// full, byte-identical, and is not refused with 413.
+// full, byte-identical, and is not refused with 413. The one-byte-chunk
+// body is scaled down to max_body_size = 64 KiB: the request path flushes
+// every one-byte Read to the upstream, which at the response test's 1 MiB
+// scale costs half a minute under -race for the same code path.
 func TestRequestStream_BufferUpToProbe_RawCapStreams(t *testing.T) {
-	for _, tc := range rawCapCases() {
+	t.Parallel()
+	for _, tc := range rawCapCases(64 << 10) {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			peer, server := testConn(t)
 			mode := func(*envelope.Envelope, *envelope.HTTPMessage) layer.BodyMode {
 				return layer.BufferUpTo(tc.maxBody)
