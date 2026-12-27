@@ -28,7 +28,8 @@
 # gofmt is the one of the `go` on PATH ($(go env GOROOT)/bin/gofmt), so a Go
 # version other than CI's can disagree on a file. If there is no usable go, the
 # check is skipped with a warning; CI's lint job runs the same check. A staged
-# file gofmt cannot parse is reported but does not block, as in `make lint`.
+# file gofmt cannot parse is reported but does not block, as `gofmt -l .` in
+# `make lint` does.
 set -eu
 
 top=$(git rev-parse --show-toplevel)

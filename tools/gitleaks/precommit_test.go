@@ -163,33 +163,32 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-// pathWithoutGo keeps only the PATH entries that hold no `go` executable,
-// and fails if that also loses git or sh.
+// pathWithoutGo returns a PATH made of one fresh directory holding symlinks to
+// the commands the hook (hook-wrapper.sh, pre-commit.sh and the stub
+// install.sh) runs before it reaches the "go not found" branch: git and sh.
+// printf and command are sh builtins, and the fake gitleaks is called by
+// absolute path. Building the PATH this way, rather than dropping every PATH
+// entry that holds go, still works where go shares a directory with git or sh
+// (e.g. a distro package that installs /usr/bin/go).
 func pathWithoutGo(t *testing.T) string {
 	t.Helper()
-	var keep []string
-	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
-		if d == "" {
-			continue
-		}
-		if isExecutable(filepath.Join(d, "go")) {
-			continue
-		}
-		keep = append(keep, d)
+	dir := filepath.Join(t.TempDir(), "nogo-bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	for _, need := range []string{"git", "sh"} {
-		found := false
-		for _, d := range keep {
-			if isExecutable(filepath.Join(d, need)) {
-				found = true
-				break
-			}
+	for _, name := range []string{"git", "sh"} {
+		target, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatalf("%s not found: %v", name, err)
 		}
-		if !found {
-			t.Fatalf("removing go from PATH also removed %s; PATH=%s", need, os.Getenv("PATH"))
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
 		}
 	}
-	return strings.Join(keep, string(os.PathListSeparator))
+	if isExecutable(filepath.Join(dir, "go")) {
+		t.Fatalf("go is reachable on the go-less PATH %s", dir)
+	}
+	return dir
 }
 
 func isExecutable(p string) bool {
