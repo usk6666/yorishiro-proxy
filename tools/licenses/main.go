@@ -37,13 +37,30 @@ import (
 var tableData []byte
 
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], GoList, GoEnv, tableData, os.Stdout, os.Stderr))
+	src := sources{goList: GoList, goEnv: GoEnv, goTable: tableData, npmList: PnpmList, npmTable: npmTableData}
+	os.Exit(run(context.Background(), os.Args[1:], src, os.Stdout, os.Stderr))
+}
+
+// sources are the listers and tables run checks against; tests swap them.
+type sources struct {
+	goList   Lister
+	goEnv    Env
+	goTable  []byte
+	npmList  NpmLister
+	npmTable []byte
+}
+
+// part is one verified half (Go or npm) of the listing.
+type part struct {
+	inv   *Inventory
+	files []File
+	rows  []Row
 }
 
 const usage = "usage: licenses check [-C dir] | licenses write -o FILE [-C dir]"
 
 // run is main without the process exit, for testing.
-func run(ctx context.Context, args []string, list Lister, env Env, table []byte, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, src sources, stdout, stderr io.Writer) int {
 	if len(args) == 0 || (args[0] != "check" && args[0] != "write") {
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -64,41 +81,42 @@ func run(ctx context.Context, args []string, list Lister, env Env, table []byte,
 		return 2
 	}
 
-	inv, files, rows, ok := verify(ctx, list, env, *dir, table, stderr)
-	if !ok {
+	goPart, goOK := verifyGo(ctx, src.goList, src.goEnv, *dir, src.goTable, stderr)
+	_, npmOK := verifyNpm(ctx, src.npmList, *dir, src.npmTable, stderr)
+	if !goOK || !npmOK {
 		return 1
 	}
 	if out == nil {
-		fmt.Fprintf(stdout, "licenses: ok: %d modules, %d license files\n", len(inv.Modules), len(files))
+		fmt.Fprintf(stdout, "licenses: ok: %d modules, %d license files\n", len(goPart.inv.Modules), len(goPart.files))
 		return 0
 	}
-	if err := writeFileAtomic(*out, Write(inv, files, rows)); err != nil {
+	if err := writeFileAtomic(*out, Write(goPart.inv, goPart.files, goPart.rows)); err != nil {
 		fmt.Fprintf(stderr, "licenses: write %s: %v\n", *out, err)
 		return 1
 	}
 	return 0
 }
 
-// verify runs the full check, printing any problem to stderr.
-func verify(ctx context.Context, list Lister, env Env, dir string, table []byte, stderr io.Writer) (*Inventory, []File, []Row, bool) {
+// verifyGo runs the Go half of the check, printing any problem to stderr.
+func verifyGo(ctx context.Context, list Lister, env Env, dir string, table []byte, stderr io.Writer) (part, bool) {
 	rows, err := ParseTable(table)
 	if err != nil {
 		fmt.Fprintf(stderr, "licenses: %v\n", err)
-		return nil, nil, nil, false
+		return part{}, false
 	}
 	inv, err := Collect(ctx, list, env, dir, Targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "licenses: %v\n", err)
-		return nil, nil, nil, false
+		return part{}, false
 	}
 	files, err := Scan(inv)
 	if err != nil {
 		fmt.Fprintf(stderr, "licenses: %v\n", err)
-		return nil, nil, nil, false
+		return part{}, false
 	}
 	problems := Check(inv, files, rows)
 	for _, p := range problems {
 		fmt.Fprintf(stderr, "licenses: %s\n", p)
 	}
-	return inv, files, rows, len(problems) == 0
+	return part{inv, files, rows}, len(problems) == 0
 }

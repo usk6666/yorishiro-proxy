@@ -1,0 +1,1 @@
+# Licenses of the npm packages bundled into the Web UI.

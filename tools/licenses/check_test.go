@@ -67,7 +67,7 @@ func TestCheck_DisallowedLicenseFails(t *testing.T) {
 }
 
 func TestCheck_AllowedLicensesPass(t *testing.T) {
-	for _, id := range []string{"MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0"} {
+	for _, id := range []string{"MIT", "MIT-0", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "ISC", "MPL-2.0", "CC0-1.0", "0BSD"} {
 		t.Run(id, func(t *testing.T) {
 			a := makeTree(t, map[string]string{"LICENSE": mitText})
 			list := listerAll(modPkg("example.com/a", "v1.0.0", a, ""))

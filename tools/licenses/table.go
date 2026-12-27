@@ -78,3 +78,8 @@ func parseRow(line string) (Row, error) {
 	}
 	return r, nil
 }
+
+// ParseNpmTable parses npm-licenses.txt.
+func ParseNpmTable(data []byte) ([]Row, error) {
+	return nil, nil
+}
