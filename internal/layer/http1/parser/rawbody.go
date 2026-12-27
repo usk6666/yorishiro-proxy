@@ -237,6 +237,19 @@ func (s *bodyCaptureSink) buffer() *bodybuf.BodyBuffer {
 	return s.bb
 }
 
+// length returns how many wire bytes the sink holds: the in-memory bytes,
+// or the disk-backed buffer's length once promoted. It stops changing once
+// a tap is installed (USK-1495).
+func (s *bodyCaptureSink) length() int64 {
+	if s == nil {
+		return 0
+	}
+	if s.bb != nil {
+		return s.bb.Len()
+	}
+	return int64(len(s.memBuf))
+}
+
 // isTruncated reports whether the sink hit its byte cap and dropped bytes.
 func (s *bodyCaptureSink) isTruncated() bool {
 	if s == nil {

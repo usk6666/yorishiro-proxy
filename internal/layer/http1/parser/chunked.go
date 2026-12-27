@@ -643,4 +643,9 @@ func parseHexSize(sizeStr string) (int64, error) {
 }
 
 // RawBodyLen implements RawBodyLenProvider (USK-1495).
-func (dr *dechunkedReader) RawBodyLen() int64 { return 0 }
+func (dr *dechunkedReader) RawBodyLen() int64 {
+	if dr == nil {
+		return 0
+	}
+	return dr.rawCapture.length()
+}
