@@ -236,6 +236,20 @@ Layer 4 TCP リスナ
 
 コントリビューションを歓迎します！変更を加える前に、まず Issue を開いて議論してください。
 
+### 開発用の hook
+
+clone ごとに一度 `make install-hooks` を実行してください。共有の git ディレクトリに pre-commit hook が入り、その clone のすべての worktree で動きます。hook は次の 2 つを検査します。
+
+- **gitleaks**: stage された差分を調べ、認証情報らしきものを加える commit を止めます。
+- **gofmt**: stage された `.go` ファイルの、stage された中身（作業ツリーではありません）を調べ、gofmt で整形されていなければ commit を止めます。メッセージにファイル名と直し方のコマンドが出ます。PATH に `go` がなければ、警告を出してこの検査を飛ばします。CI の `lint` ジョブが同じ検査をします。
+
+`git commit --no-verify` は両方の検査を飛ばします。使ってよいのは次の場合だけです。
+
+- gitleaks をダウンロード・インストールできないとき（オフラインなど）。CI の `secrets-scan` ジョブが PR を検査します。
+- 手元の Go の gofmt が、あるファイルについて CI の Go（1.25）と食い違うとき。先に Go 1.25 の gofmt でそのファイルを確かめてください。
+
+gitleaks の誤検知には使わず、その行に `gitleaks:allow` のコメントを付けてください。整形していないコードを commit するためにも使わないでください。
+
 ## ライセンス
 
 Apache License, Version 2.0 の下でライセンスされています。全文は [LICENSE](LICENSE) を参照してください。
