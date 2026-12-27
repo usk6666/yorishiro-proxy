@@ -26,9 +26,23 @@ type Row struct {
 	Line   int
 }
 
+// npmPrefix starts every module of npm-licenses.txt and no module of
+// licenses.txt.
+const npmPrefix = "npm:"
+
 // ParseTable parses licenses.txt. Every syntax error is reported, each with
-// its line number.
+// its line number. An npm: row belongs in npm-licenses.txt and is an error.
 func ParseTable(data []byte) ([]Row, error) {
+	return parseTable(data, goTableName, false)
+}
+
+// ParseNpmTable parses npm-licenses.txt: the same format, holding only npm:
+// rows.
+func ParseNpmTable(data []byte) ([]Row, error) {
+	return parseTable(data, npmTableName, true)
+}
+
+func parseTable(data []byte, name string, npm bool) ([]Row, error) {
 	var rows []Row
 	var errs []error
 	seen := map[string]int{}
@@ -39,13 +53,16 @@ func ParseTable(data []byte) ([]Row, error) {
 			continue
 		}
 		r, err := parseRow(line)
+		if err == nil && strings.HasPrefix(r.Module, npmPrefix) != npm {
+			err = fmt.Errorf("module %s does not belong in %s (npm: rows go in %s, others in %s)", r.Module, name, npmTableName, goTableName)
+		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("licenses.txt line %d: %w", n, err))
+			errs = append(errs, fmt.Errorf("%s line %d: %w", name, n, err))
 			continue
 		}
 		key := r.Module + " " + r.Path
 		if prev, dup := seen[key]; dup {
-			errs = append(errs, fmt.Errorf("licenses.txt line %d: duplicate row for %s %s (first on line %d)", n, r.Module, r.Path, prev))
+			errs = append(errs, fmt.Errorf("%s line %d: duplicate row for %s %s (first on line %d)", name, n, r.Module, r.Path, prev))
 			continue
 		}
 		seen[key] = n
@@ -77,9 +94,4 @@ func parseRow(line string) (Row, error) {
 		r.IDs = append(r.IDs, id)
 	}
 	return r, nil
-}
-
-// ParseNpmTable parses npm-licenses.txt.
-func ParseNpmTable(data []byte) ([]Row, error) {
-	return nil, nil
 }

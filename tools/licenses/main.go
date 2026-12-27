@@ -1,25 +1,38 @@
-// Command licenses checks and lists the licenses of the Go modules linked
-// into the shipped yorishiro-proxy binary.
+// Command licenses checks and lists the licenses of the third-party code
+// shipped with yorishiro-proxy: the Go modules linked into the binary and the
+// npm packages of the Web UI bundled into it.
 //
-// The module set is the union, over the five release targets (see Targets),
-// of the modules `go list -deps ./cmd/yorishiro-proxy` reports, plus the Go
-// standard library as the pseudo-module "std". Test-only dependencies are not
-// included. The license type of each file is never guessed: licenses.txt
-// (embedded) maps every license file to its SPDX ids and sha256, and any drift
-// between that table and what is on disk is a failure.
+// The Go module set is the union, over the five release targets (see
+// Targets), of the modules `go list -deps ./cmd/yorishiro-proxy` reports, plus
+// the Go standard library as the pseudo-module "std". Test-only dependencies
+// are not included.
+//
+// The npm package set is every package of `pnpm list --prod --json --depth
+// Infinity` in web/ (production dependencies and everything below them), plus
+// the build-tool packages whose code reaches dist/ (distDevPackages in
+// npm.go). Each is keyed npm:<name>; one name installed in several versions is
+// one entry. It is read from web/node_modules, which must exist (`pnpm install
+// --frozen-lockfile` in web/); a missing web/node_modules is an error, never a
+// skip. A node_modules that is stale against pnpm-lock.yaml is not detected.
+//
+// The license type of each file is never guessed: licenses.txt (Go) and
+// npm-licenses.txt (npm), both embedded, map every license file to its SPDX
+// ids and sha256, and any drift between a table and what is on disk is a
+// failure.
 //
 // Usage:
 //
 //	go run ./tools/licenses check [-C dir]
 //	go run ./tools/licenses write -o FILE [-C dir]
 //
-// check only verifies: a linked module with no row, a row for a module or
-// file that is no longer there, an unlisted license file, a sha256 mismatch,
-// an id outside Allowed, and a module with no license text are all reported
-// (sorted, one per line on stderr) and exit 1. write runs the same check and,
-// only if it passes, writes the listing (version and verbatim license text of
-// every module, NOTICE files included) to FILE. Exit status: 0 ok, 1 problems
-// or I/O error, 2 usage error.
+// dir is the repository root: go list runs there and pnpm in dir/web. Both
+// commands always cover Go and npm. check only verifies: an entry with no
+// row, a row for an entry or file that is no longer there, an unlisted license
+// file, a sha256 mismatch, an id outside Allowed, and an entry with no license
+// text are all reported (sorted, one per line on stderr) and exit 1. write
+// runs the same check and, only if it passes, writes the listing (version and
+// verbatim license text of every entry, NOTICE files included; Go first, then
+// npm) to FILE. Exit status: 0 ok, 1 problems or I/O error, 2 usage error.
 //
 // Neither command needs the Web UI's dist/ to exist.
 package main
@@ -68,7 +81,7 @@ func run(ctx context.Context, args []string, src sources, stdout, stderr io.Writ
 	cmd := args[0]
 	fs := flag.NewFlagSet("licenses "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dir := fs.String("C", ".", "module directory to run `go list` in")
+	dir := fs.String("C", ".", "repository directory: `go list` runs here, pnpm in its web/")
 	var out *string
 	if cmd == "write" {
 		out = fs.String("o", "", "file to write the listing to (required)")
@@ -82,15 +95,16 @@ func run(ctx context.Context, args []string, src sources, stdout, stderr io.Writ
 	}
 
 	goPart, goOK := verifyGo(ctx, src.goList, src.goEnv, *dir, src.goTable, stderr)
-	_, npmOK := verifyNpm(ctx, src.npmList, *dir, src.npmTable, stderr)
+	npmPart, npmOK := verifyNpm(ctx, src.npmList, *dir, src.npmTable, stderr)
 	if !goOK || !npmOK {
 		return 1
 	}
 	if out == nil {
-		fmt.Fprintf(stdout, "licenses: ok: %d modules, %d license files\n", len(goPart.inv.Modules), len(goPart.files))
+		fmt.Fprintf(stdout, "licenses: ok: %d modules, %d license files; %d npm packages, %d npm license files\n",
+			len(goPart.inv.Modules), len(goPart.files), len(npmPart.inv.Modules), len(npmPart.files))
 		return 0
 	}
-	if err := writeFileAtomic(*out, Write(goPart.inv, goPart.files, goPart.rows)); err != nil {
+	if err := writeFileAtomic(*out, Write(goPart, npmPart)); err != nil {
 		fmt.Fprintf(stderr, "licenses: write %s: %v\n", *out, err)
 		return 1
 	}
