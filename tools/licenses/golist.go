@@ -1,6 +1,16 @@
 package main
 
-import "context"
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+)
 
 // Target is one GOOS/GOARCH pair the release ships.
 type Target struct {
@@ -48,12 +58,63 @@ type Lister func(ctx context.Context, dir, goos, goarch string) ([]Package, erro
 // Env reports the GOROOT and GOVERSION of the toolchain used in dir.
 type Env func(ctx context.Context, dir string) (goroot, goversion string, err error)
 
-// GoList is the production Lister.
+// listFields are the `go list -json` fields the tool reads. The list is
+// explicit on purpose: asking for the embed fields (EmbedPatterns /
+// EmbedFiles), or using -f, makes go list resolve the Web UI's
+// `//go:embed dist/*`, which fails in a clone where the UI has not been built.
+// Without them, listing needs no dist/.
+const listFields = "ImportPath,Dir,Standard,Module,Error"
+
+// GoList is the production Lister. It runs
+// `go list -e -deps -json=<listFields> ./cmd/yorishiro-proxy` in dir with only
+// GOOS / GOARCH overridden, so the rest of the environment (GOFLAGS, GOWORK,
+// GOPROXY, ...) is the caller's. No -test: test-only dependencies are not
+// shipped. With -e, per-package problems arrive in Package.Error, which
+// Collect treats as fatal.
 func GoList(ctx context.Context, dir, goos, goarch string) ([]Package, error) {
-	return nil, nil
+	args := []string{"list", "-e", "-deps", "-json=" + listFields, "--", "./cmd/yorishiro-proxy"}
+	out, err := runGo(ctx, dir, []string{"GOOS=" + goos, "GOARCH=" + goarch}, args)
+	if err != nil {
+		return nil, err
+	}
+	var pkgs []Package
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var p Package
+		err := dec.Decode(&p)
+		if errors.Is(err, io.EOF) {
+			return pkgs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode go list output for %s/%s: %w", goos, goarch, err)
+		}
+		pkgs = append(pkgs, p)
+	}
 }
 
-// GoEnv is the production Env.
+// GoEnv is the production Env: `go env GOROOT GOVERSION` in dir, so a
+// toolchain switch selected by dir's go.mod is honoured.
 func GoEnv(ctx context.Context, dir string) (string, string, error) {
-	return "", "", nil
+	out, err := runGo(ctx, dir, nil, []string{"env", "GOROOT", "GOVERSION"})
+	if err != nil {
+		return "", "", err
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
+		return "", "", fmt.Errorf("go env GOROOT GOVERSION: unexpected output %q", out)
+	}
+	return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), nil
+}
+
+func runGo(ctx context.Context, dir string, env, args []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s go %s: %w: %s", strings.Join(env, " "), strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
 }

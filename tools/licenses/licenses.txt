@@ -1,1 +1,68 @@
-# placeholder
+# Licenses of the Go modules linked into ./cmd/yorishiro-proxy on the five release
+# targets (see Targets in golist.go), plus the standard library as "std".
+#
+#   <module> <relpath> <spdx[,spdx...]|-> <sha256>
+#
+# relpath is relative to the module root. `-` marks a file that is not a licence grant
+# by itself (PATENTS, NOTICE, ...): it is still checked and written out. Every id must
+# be in Allowed (check.go). The ids are read by a person from the file, never guessed:
+# when `go run ./tools/licenses check` reports a new file or a sha256 change, read the
+# file and update its row here.
+
+std LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+std PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+github.com/andybalholm/brotli LICENSE MIT 3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94
+github.com/dustin/go-humanize LICENSE MIT a973b4498c13eb74baa2a8e5c351426a6826f2fcdd909916dbe53ee2e755fd71
+github.com/google/jsonschema-go LICENSE MIT 2d56c53449691d85d9aea245eb8dac12713e9075d70d5557b82ae1e94805b357
+github.com/google/uuid LICENSE BSD-3-Clause 0a8d61ed3cbfd5312326e8126c31ce9c627a283adc99131b56896d29ada04b2d
+# One file, three texts: BSD-3-Clause (Go authors / snappy / snapref), Apache-2.0, and MIT
+# (zstd parts, s2/cmd/internal/filepathx).
+github.com/klauspost/compress LICENSE BSD-3-Clause,Apache-2.0,MIT 0d9e582ee4bff57bf1189c9e514e6da7ce277f9cd3bc2d488b22fbb39a6d87cf
+github.com/klauspost/compress internal/snapref/LICENSE BSD-3-Clause f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf
+github.com/klauspost/compress zstd/internal/xxhash/LICENSE.txt MIT f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c
+github.com/mattn/go-isatty LICENSE MIT 08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1
+# The file opens with the MCP MIT -> Apache-2.0 relicensing notice: code is Apache-2.0,
+# or MIT where the author has not consented. Its CC-BY-4.0 paragraph covers documentation
+# only, which is not compiled into the binary.
+github.com/modelcontextprotocol/go-sdk LICENSE Apache-2.0,MIT af679003d933f045393a6a029f43da113f9ae364eac651d9ae268392985580f5
+github.com/ncruces/go-strftime LICENSE MIT 38ae43959daf953a393a585b2988672cb65a5a541aca0d0be5e72595a0a16883
+github.com/refraction-networking/utls LICENSE BSD-3-Clause 2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067
+github.com/refraction-networking/utls dicttls/LICENSE BSD-3-Clause ac089a3cb515b32ba1c8c2b401646527f55815a9022013693d515f2e2e4fb6ec
+github.com/remyoudompheng/bigfft LICENSE BSD-3-Clause dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d
+# MIT-0 (MIT without the attribution clause): allowed by owner decision; see Allowed in
+# check.go.
+github.com/segmentio/asm LICENSE MIT-0 cca993712df289a5958bdef69031a5dac0f951ac15afeb313f9eeea55ed59443
+github.com/segmentio/encoding LICENSE MIT d6d71a1f7dc6539e371120cc7af6e3257e55ca79634d473211f217b8965b0f16
+github.com/yosida95/uritemplate/v3 LICENSE BSD-3-Clause 0761aadfb1921103752869ee942d4a71bdd54494697684d4b13dc17ad9781191
+go.starlark.net LICENSE BSD-3-Clause 6a39e0d3cee7249e7a0d5a16237969f25944335f4b8b36bf1358f55f57cde7d8
+golang.org/x/crypto LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/crypto PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/exp LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/exp PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/net LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/net PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/oauth2 LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/sync LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/sync PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/sys LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/sys PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/text LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/text PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+golang.org/x/time LICENSE BSD-3-Clause 911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad
+golang.org/x/time PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+google.golang.org/genproto/googleapis/rpc LICENSE Apache-2.0 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+google.golang.org/grpc LICENSE Apache-2.0 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+google.golang.org/grpc NOTICE.txt - 693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f
+google.golang.org/protobuf LICENSE BSD-3-Clause 4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20
+google.golang.org/protobuf PATENTS - 96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc
+modernc.org/libc LICENSE BSD-3-Clause 95ff867eb55a56935fa7492406cfa953fb7c13ca73f4c0a86ae05756b4605600
+# Go (BSD-3-Clause), musl (MIT, with BSD-2-Clause parts), go-netdb and nixpkgs (MIT).
+# musl's public-domain files carry a permissive fallback grant in the same text.
+modernc.org/libc LICENSE-3RD-PARTY.md BSD-3-Clause,MIT,BSD-2-Clause f597097efe3d97021f89170746bd3a0fb9a8b6fb26b82043ed68a4e0283bee6c
+modernc.org/mathutil LICENSE BSD-3-Clause bfa9bf72a72ca009fd62a8f84fca3dca67e51d93af96352723646599898b6cf5
+modernc.org/memory LICENSE BSD-3-Clause 59895e669f48f168b6b858358f6005779cdf40a265f7828813061b56af67b496
+modernc.org/memory LICENSE-GO BSD-3-Clause 2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067
+# Licence of the project logo (a URL only); logo.png is not compiled in, so no grant.
+modernc.org/memory LICENSE-LOGO - 5ae5bee3072a841376451b48d8cfcec7188e10543926d5870828d36c8a750dc5
+modernc.org/memory LICENSE-MMAP-GO BSD-3-Clause c2eba69f20d05414538c3a5df7694dde392e065ff70882e1625e90f5d6659fff
+modernc.org/sqlite LICENSE BSD-3-Clause c6fe05491a60ae13bcd223088d2705e36dede24e5587226231d2459ada5c4822
