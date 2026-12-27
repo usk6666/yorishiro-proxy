@@ -768,6 +768,16 @@ func buildPipeline(deps Deps, encoders *pipeline.WireEncoderRegistry, logger *sl
 	if deps.RecordScope != nil {
 		recordOpts = append(recordOpts, pipeline.WithRecordScope(deps.RecordScope))
 	}
+	// USK-1494: the record copies of a streamed HTTP body spill like the
+	// buffered bodies the Layers hold (body_spill_dir / body_spill_threshold).
+	// BuildConfig is non-nil here (validated by BuildLiveStack); an empty dir
+	// or a zero threshold resolves to the same defaults the Layers use.
+	if deps.BuildConfig != nil {
+		recordOpts = append(recordOpts,
+			pipeline.WithBodySpillDir(deps.BuildConfig.BodySpillDir),
+			pipeline.WithBodySpillThreshold(deps.BuildConfig.BodySpillThreshold),
+		)
+	}
 	// USK-802: per-Stream record caps for streaming protocols. The Options
 	// silently no-op on zero / negative input, so passing the unresolved
 	// Deps fields directly is safe — the production wiring in

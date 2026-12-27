@@ -302,12 +302,13 @@ register_hook("http", "on_response", h, phase="post_pipeline")
 				// USK-1414 / USK-1401: a request body (HTTP/1.x and h2) is
 				// buffered (and spills above the threshold) only when
 				// something needs it whole — here an http on_request hook.
-				// Without one it is streamed to the upstream and never spills.
+				// Without one it is streamed to the upstream. Since USK-1494
+				// RecordStep's record copies of a streamed body spill above
+				// the same threshold too, so a spill file existing no longer
+				// tells a streamed request from a buffered one; request
+				// streaming itself is asserted by the body-streaming tests.
 				requestStreamed := !strings.Contains(r.script, `"on_request"`)
-				switch {
-				case requestStreamed && up.sawSpill.Load():
-					t.Fatalf("a spill file existed while the %d-byte request was forwarded; with no on_request hook a request body is streamed, never spilled", len(pluginSpillBody))
-				case !requestStreamed && !up.sawSpill.Load():
+				if !requestStreamed && !up.sawSpill.Load() {
 					t.Fatalf("no spill file existed while the %d-byte request was forwarded; the body must spill above %d", len(pluginSpillBody), pluginSpillThreshold)
 				}
 
