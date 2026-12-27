@@ -26,7 +26,6 @@ type hookRepo struct {
 	git     string // absolute path, so a PATH without go still finds git
 	argv    string // file the fake gitleaks appends its argv to
 	path    string // PATH for the git process (and so for the hook)
-	extra   []string
 	gitlRC  string
 	scratch string
 }
@@ -84,18 +83,18 @@ func (r *hookRepo) env() []string {
 		}
 		env = append(env, kv)
 	}
-	env = append(env,
+	return append(env,
 		"PATH="+r.path,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"FAKE_GITLEAKS_ARGV="+r.argv,
 		"FAKE_GITLEAKS_RC="+r.gitlRC,
 	)
-	return append(env, r.extra...)
 }
 
-// exec runs git in the repository and returns its exit error and stderr.
-func (r *hookRepo) exec(args ...string) (error, string) {
+// exec runs git in the repository and returns its combined output and exit
+// error.
+func (r *hookRepo) exec(args ...string) (string, error) {
 	r.t.Helper()
 	cmd := exec.Command(r.git, args...)
 	cmd.Dir = r.dir
@@ -103,16 +102,16 @@ func (r *hookRepo) exec(args ...string) (error, string) {
 		cmd.Dir = r.scratch
 	}
 	cmd.Env = r.env()
-	var stderr bytes.Buffer
-	cmd.Stdout = &stderr
-	cmd.Stderr = &stderr
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
 	err := cmd.Run()
-	return err, stderr.String()
+	return output.String(), err
 }
 
 func (r *hookRepo) run(args ...string) string {
 	r.t.Helper()
-	err, out := r.exec(args...)
+	out, err := r.exec(args...)
 	if err != nil {
 		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
@@ -126,7 +125,7 @@ func (r *hookRepo) write(rel, content string) {
 
 func (r *hookRepo) head() string {
 	r.t.Helper()
-	_, out := r.exec("rev-parse", "-q", "--verify", "HEAD")
+	out, _ := r.exec("rev-parse", "-q", "--verify", "HEAD")
 	return strings.TrimSpace(out)
 }
 
@@ -136,7 +135,7 @@ func (r *hookRepo) head() string {
 func (r *hookRepo) commit(args ...string) (bool, string) {
 	r.t.Helper()
 	before := r.head()
-	err, out := r.exec(append([]string{"commit", "-q", "-m", "x"}, args...)...)
+	out, err := r.exec(append([]string{"commit", "-q", "-m", "x"}, args...)...)
 	after := r.head()
 	moved := before != after
 	if moved != (err == nil) {
