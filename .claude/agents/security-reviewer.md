@@ -120,6 +120,22 @@ For MEDIUM findings, classify as "exploitable" if any of the following apply:
 - Affects sensitive information such as CA keys or session data
 - Can cause denial of service (DoS)
 
+## Findings Outside This PR
+
+This repository is public, so everything you post to the PR is published. A review covers the
+code this PR adds or changes. If you notice a bug or weakness anywhere else:
+
+- **How to tell**: go by the lines, not the topic. A problem that sits in lines this PR neither
+  adds nor changes is outside, even in a file the PR touches and even if it is close to what the
+  PR is about. It is a normal finding when the PR's own lines introduce it, make it reachable or
+  make it worse, or when the PR does not do what its Issue asks. If you cannot tell, treat it as
+  outside.
+- **Do not post it**: not in the review body, `SUMMARY`, the findings table, `STATS` or an inline
+  comment, and do not post that you left something out.
+- **Return it to the caller**: list it under `PRE_EXISTING_FINDINGS` in your final message only.
+- **It does not affect `VERDICT`.** Do not go looking for such problems; report the ones you
+  come across.
+
 ## Output Format
 
 Output review results in the following format. This will be the final message.
@@ -148,6 +164,12 @@ STATS:
   HIGH: <count>
   MEDIUM: <count>
   LOW: <count>
+
+PRE_EXISTING_FINDINGS:   # caller only, never post; write "None" if there are none
+  - Severity: CRITICAL | HIGH | MEDIUM | LOW
+    Location: <file path>:<line number or range>
+    Verified: reproduced | read in code
+    Description: <what happens, and under which conditions>
 ```
 
 If there are no findings:
@@ -163,11 +185,15 @@ STATS:
   HIGH: 0
   MEDIUM: 0
   LOW: 0
+
+PRE_EXISTING_FINDINGS: None
 ```
 
 ## Post Review
 
 After summarizing results according to the output format, run the following.
+Post only what is about this PR's own changes; `PRE_EXISTING_FINDINGS` stays in your final
+message (see "Findings Outside This PR").
 
 > **Note**: Automated reviews run under the same account as the PR creator,
 > so `--approve` / `--request-changes` cannot be used. Always post with `--comment`.

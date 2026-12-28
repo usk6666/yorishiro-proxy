@@ -127,6 +127,10 @@ merges it.
 8. Linear tools: use whichever Linear MCP is present — `mcp__linear-server__*` (project
    `.mcp.json`) or `mcp__Linear__*` (claude.ai connector). Comments are posted with
    `save_comment` (the older `create_comment` name in other skills refers to the same action).
+9. **Never** publish a problem in code a PR does not change. The repository is public, so a bug or
+   weakness that a sub-agent returns under `PRE_EXISTING_FINDINGS` / `pre_existing_findings` goes
+   into no PR title, body, comment, commit message or branch name, not even to say that one
+   exists. Put it in the run report (Phase 6-2). This rule is about GitHub, not Linear.
 
 ---
 
@@ -776,9 +780,12 @@ REVIEW_GATE_RESULT:
   low_fix_only: true | false
   nested_agents: available | unavailable
   unresolved_findings: [<id> <severity> <file:line> <one line>, ...]
+  pre_existing_findings:   # review-gate 3-4; [] if none. The caller never posts these to the PR
+    - <severity> | <file:line> | reproduced or read in code | <what happens, and under which conditions>
   agent_ids: [<every sub-agent ID you launched, including fixers>]
   report_table: |
-    <the review-gate Phase 5-2 report table, verbatim — the caller posts this to the PR>
+    <the review-gate Phase 5-2 report table, verbatim — the caller posts this to the PR, so leave
+     out the "Outside this PR" section>
 ```
 
 ### 5-3. Record, then act on the verdict
@@ -876,8 +883,12 @@ and in this shape:
 
 **Skipped candidates** (top 5): USK-AA — blocked by USK-BB (In Review); …
 
+**Outside the PRs** (only if non-empty; every `pre_existing_findings` / `PRE_EXISTING_FINDINGS` entry of this run)
+- <severity> `<file:line>` — <what happens, and under which conditions> (reproduced | read in code; seen in PR #N / USK-XX)
+
 **Health**: preflight OK | worktrees: N cleaned from ledger, M agent-* still present | label warnings: …
 ```
 
 `NOTHING_TO_DO` runs should be one short paragraph. Do not repeat the full review reports —
-they are already on the PR.
+they are already on the PR. The exception is **Outside the PRs**: those entries are nowhere else, so
+write each one out in full.

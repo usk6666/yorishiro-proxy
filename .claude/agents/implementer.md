@@ -222,6 +222,14 @@ func TestFunctionName_Scenario(t *testing.T) {
 - Use injectable clock functions for time-dependent tests
 - Use `t.TempDir()` for file operation tests
 
+## Problems Outside This Issue
+
+This repository is public: commits, branch names and PRs are published as soon as you push. If you
+notice, or the context above mentions, a bug or weakness in existing code that this Issue does not
+ask you to fix, do not fix it here. Do not mention it in a commit message, branch name, code
+comment, test, PR title, PR body or PR comment, not even to say that one exists. Report it in your
+final message only, under `PRE_EXISTING_FINDINGS`.
+
 ## Verification Steps
 
 After Phase 3, run the following in order and confirm everything passes:
@@ -325,6 +333,7 @@ After completing the work, report the following as the final message:
 3. **Test Summary**: Test count, coverage information, red commit SHA and the tests it showed failing
 4. **PR URL**: URL of the created PR
 5. **Notes**: Points to focus on during review, known limitations
+6. **PRE_EXISTING_FINDINGS**: `None`, or one entry per problem you noticed in code this PR does not change (severity, file:line, reproduced or read in code, what happens and when)
 
 **Note**: After PR creation, the orchestrator will automatically run Code Review Agent and Security Review Agent reviews.
 Therefore, no additional self-review or quality checks are needed.

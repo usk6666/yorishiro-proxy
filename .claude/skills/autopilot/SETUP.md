@@ -106,7 +106,7 @@ Desktop の **Code タブ → Routines → New routine → Local**
 | PR に `autopilot:needs-human` | 修正 2 ラウンド超過 / フォローアップ 3 回超過 | 自分で直すか、ラベルを外して再挑戦させる |
 | Linear `autopilot:needs-decision` | 設計上の未決事項（提案付き） | コメントで回答 → **ラベルを外す**（次回、回答を前提に再開） |
 | Linear `autopilot:needs-human` | 保護パス / 依存追加 / 巨大すぎる Issue / 連続失敗 | Issue を分割・手動実装、または対応後にラベルを外す |
-| Desktop の Scheduled セッション | 各回の実行レポート | 「Needs you」欄だけ見れば十分 |
+| Desktop の Scheduled セッション | 各回の実行レポート | 「Needs you」欄と、あれば「Outside the PRs」欄（PR の外で見つかった不具合。公開の PR には載りません）を見れば十分 |
 
 ### 制御用ラベル
 

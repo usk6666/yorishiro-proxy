@@ -450,6 +450,7 @@ REVIEW_GATE_RESULT:
   fix_rounds: 0 | 1 | 2
   low_fix_only: true | false
   unresolved_findings: [...]
+  pre_existing_findings: [...]   # code the PR does not change; never post to GitHub
   agent_ids: [<all sub-agent IDs launched>]
 ```
 
@@ -477,7 +478,8 @@ pr_review_results[PR number] = {
   final_verdict: APPROVED | ESCALATED,
   fix_rounds: 0 | 1 | 2,
   low_fix_only: true | false,
-  unresolved_findings: [...]
+  unresolved_findings: [...],
+  pre_existing_findings: [...]
 }
 ```
 
@@ -535,6 +537,9 @@ After all batches complete, aggregate results by milestone:
 ### Escalated Issues (Review not passed)
 - **USK-ZZ**: ... — N unresolved findings in Security Review
   - Recommended: Manual review and fix
+
+### Outside These PRs (do not post to GitHub)
+- <severity> <file:line> — <what happens and when> (from the `pre_existing_findings` of the review gates and the implementers' `PRE_EXISTING_FINDINGS`)
 
 ### Milestone Completion Status
 This batch run has brought M2 to 100%.
