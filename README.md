@@ -262,6 +262,20 @@ Full documentation is available at **[usk6666.github.io/yorishiro-proxy-docs](ht
 
 Contributions are welcome! Please open an issue first to discuss what you'd like to change.
 
+### Development hooks
+
+Run `make install-hooks` once per clone. It installs a pre-commit hook in the shared git directory, so it covers every worktree of that clone. The hook runs two checks:
+
+- **gitleaks** scans the staged diff and blocks a commit that adds something that looks like a credential.
+- **gofmt** checks the staged content of each staged `.go` file (not the working tree) and blocks the commit if it is not gofmt-formatted. The message names the files and the command that fixes them. If `go` is not on your PATH, this check is skipped with a warning; CI's `lint` job runs the same check.
+
+`git commit --no-verify` skips both checks. Use it only when:
+
+- gitleaks cannot be downloaded or installed (for example, you are offline). CI's `secrets-scan` job still scans the PR.
+- your local Go's gofmt disagrees with CI's (Go 1.25) on a file. Check the file with Go 1.25's gofmt first.
+
+Do not use it for a gitleaks false positive: add a `gitleaks:allow` comment on that line instead. Do not use it to commit unformatted code.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full license text.

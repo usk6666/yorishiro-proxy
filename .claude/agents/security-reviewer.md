@@ -101,7 +101,7 @@ yorishiro-proxy threat model:
 ### 6. Dependencies / Licenses
 
 - If new external dependencies are added, their license is in the allowed list
-  - Allowed: MIT, BSD (2/3-clause), Apache-2.0, ISC, MPL-2.0
+  - Allowed: MIT, MIT-0, BSD (2/3-clause), Apache-2.0, ISC, MPL-2.0, CC0-1.0, 0BSD
   - Prohibited: All GPL variants
 - No dependency versions with known vulnerabilities
 
