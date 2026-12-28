@@ -131,7 +131,8 @@ func walkListing(ctx context.Context, list NpmLister, webDir string, prod bool, 
 
 // scanNpm reads each package root's license files and projects the packages
 // into an Inventory keyed npm:<name>. Versions of one name share a file only
-// if its bytes are equal; otherwise a problem names both versions.
+// if its bytes are equal; otherwise a problem names both versions. Every
+// version must also ship every path any version ships (see missingInVersions).
 func scanNpm(pkgs map[string]*npmPkg) (*Inventory, []File, []string, error) {
 	inv := &Inventory{Modules: map[string]*ModuleInfo{}}
 	var files []File
@@ -157,12 +158,15 @@ func scanNpm(pkgs map[string]*npmPkg) (*Inventory, []File, []string, error) {
 
 		byPath := map[string]File{}
 		firstVersion := map[string]string{}
+		inRoot := map[string]map[string]bool{} // root -> license-file paths found there
 		for _, r := range roots {
 			found, err := scanDir(&ModuleInfo{Path: mod, Root: r}, r)
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			inRoot[r] = map[string]bool{}
 			for _, f := range found {
+				inRoot[r][f.Path] = true
 				prev, ok := byPath[f.Path]
 				if !ok {
 					byPath[f.Path], firstVersion[f.Path] = f, p.roots[r]
@@ -173,6 +177,7 @@ func scanNpm(pkgs map[string]*npmPkg) (*Inventory, []File, []string, error) {
 				}
 			}
 		}
+		problems = append(problems, missingInVersions(mod, roots, p.roots, inRoot)...)
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].Module != files[j].Module {
@@ -181,6 +186,44 @@ func scanNpm(pkgs map[string]*npmPkg) (*Inventory, []File, []string, error) {
 		return files[i].Path < files[j].Path
 	})
 	return inv, files, problems, nil
+}
+
+// missingInVersions reports each license-file path that some roots of mod
+// have and others lack, naming the versions lacking it: one version's text
+// does not cover another version that ships no such file. inRoot maps each
+// root to the paths found there; version maps each root to its version.
+func missingInVersions(mod string, roots []string, version map[string]string, inRoot map[string]map[string]bool) []string {
+	all := map[string]bool{}
+	for _, r := range roots {
+		for rel := range inRoot[r] {
+			all[rel] = true
+		}
+	}
+	paths := make([]string, 0, len(all))
+	for rel := range all {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	var problems []string
+	for _, rel := range paths {
+		missing := map[string]bool{}
+		for _, r := range roots {
+			if !inRoot[r][rel] {
+				missing[version[r]] = true
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		mv := make([]string, 0, len(missing))
+		for v := range missing {
+			mv = append(mv, v)
+		}
+		sort.Strings(mv)
+		problems = append(problems, fmt.Sprintf("%s: %s: missing in version %s (present in another version)",
+			mod, rel, strings.Join(mv, ", ")))
+	}
+	return problems
 }
 
 // verifyNpm runs the npm half of the check (packages of dir/web), printing
