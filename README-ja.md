@@ -63,6 +63,20 @@ cd yorishiro-proxy
 make build    # bin/yorishiro-proxy に出力
 ```
 
+#### リリースのバイナリを検証する
+
+v0.25.0 以降は、GitHub Release の全バイナリと `checksums.txt` に、リリースのワークフローが build provenance attestation（ビルドの出所の証明）を付けます。[GitHub CLI](https://cli.github.com/) で、手元のファイルがこのリポジトリのリリースワークフローで作られたものかを確かめられます:
+
+```bash
+gh attestation verify yorishiro-proxy-v0.25.0-linux-amd64 \
+  --repo usk6666/yorishiro-proxy \
+  --signer-workflow usk6666/yorishiro-proxy/.github/workflows/release.yml
+```
+
+`--source-ref refs/tags/v0.25.0` を足すと、そのタグから作られたことも条件にできます。`checksums.txt` だけで分かるのは、ダウンロードの破損までです。リリースのバイナリを差し替えられる人は、チェックサムも差し替えられます。
+
+npm の OS 別パッケージにも同じバイナリが入っているので、中のバイナリ（`bin/yorishiro-proxy`、Windows では `bin/yorishiro-proxy.exe`）も同じコマンドで検証できます。npm の provenance はこれとは別のもので、バイナリではなく公開されたパッケージを対象にします。プロジェクトに入れたパッケージの分は `npm audit signatures` で検証できます。`yorishiro-proxy upgrade` は `checksums.txt` と照合するだけで、attestation は確かめません。
+
 ### 2. MCP の設定
 
 `install` サブコマンドで MCP 連携を簡単にセットアップできます:

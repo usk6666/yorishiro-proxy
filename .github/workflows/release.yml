@@ -140,7 +140,7 @@ jobs:
               dist/*
           fi
 
-      # Hand the exact release binaries off to the npm-publish job (tag push only).
+      # Hand the exact release binaries off to the attest and npm-publish jobs (tag push only).
       # The npm packages bundle these same binaries — no rebuild, no drift.
       - name: Upload npm release binaries
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -173,6 +173,37 @@ jobs:
           name: release-binaries-${{ steps.version.outputs.version }}
           path: dist/
           retention-days: 7
+
+  # GitHub artifact attestation (SLSA build provenance) for the five release
+  # binaries and checksums.txt, so a download can be tied to this workflow run
+  # with `gh attestation verify` (USK-1143). Tag pushes only, like npm-publish;
+  # dev-<sha> dispatch builds are never attested.
+  #
+  # A separate job, so the signing permissions never reach the job that runs
+  # pnpm and the tests, and this job never holds `contents: write`. Nothing
+  # depends on it: if it fails, the Release and the npm packages still go out,
+  # and "Re-run failed jobs" works while the artifact is kept (7 days).
+  attest:
+    needs: release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write # OIDC token for the Sigstore signing certificate
+      attestations: write # store the attestation on this repository
+    steps:
+      # The exact files the release job uploaded, not a rebuild. The npm packages
+      # bundle these same binaries, so the attestation covers those too.
+      - name: Download release binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: npm-release-binaries
+          path: dist
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
 
   # Publish the same release binaries as npm packages via the
   # optionalDependencies pattern. OIDC Trusted Publishing — no long-lived token.
