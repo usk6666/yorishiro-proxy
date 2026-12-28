@@ -90,6 +90,9 @@ Parse the sub-agent results and report to the user in the following format:
 - CRITICAL: X, HIGH: X, MEDIUM: X, LOW: X, NIT: X
 ```
 
+If the agent returned `PRE_EXISTING_FINDINGS`, list them after the report as "Outside this PR". They are
+for the user only: the repository is public, so do not post them to the PR.
+
 ### Step 7: Worktree Cleanup
 
 After reporting results, delete **only the worktree of the sub-agent launched in Step 5**.

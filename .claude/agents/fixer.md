@@ -109,6 +109,14 @@ Take special care when fixing security findings:
 - Follow the Remediation (fix method) while maintaining consistency with existing project patterns
 - Confirm the fix does not open new attack vectors
 
+## Problems Outside This PR
+
+This repository is public: commits, branch names and PRs are published as soon as you push. If you
+notice a bug or weakness that is not in the findings above and sits in code this PR neither adds
+nor changes, do not fix it here. Do not mention it in a commit message, branch name, code comment,
+test, PR title, PR body or PR comment, not even to say that one exists. Report it in your final
+message only, under `PRE_EXISTING_FINDINGS`.
+
 ## Verification Steps
 
 After applying all fixes, run the following in order and confirm everything passes:
@@ -171,6 +179,8 @@ PUSHED: true | false
 
 UNRESOLVED_ISSUES:
   <If there are unresolved findings, explain the reason and recommended action>
+
+PRE_EXISTING_FINDINGS: None | <one entry per problem: severity, file:line, reproduced or read in code, what happens and when>
 ```
 
 ## Important Constraints

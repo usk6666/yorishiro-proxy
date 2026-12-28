@@ -135,6 +135,9 @@ security_review_verdict = APPROVED | CHANGES_REQUESTED
 Parse the `FINDINGS:` section from each Claude agent's output and record whether LOW or higher findings exist.
 `FINDINGS: None` means no findings.
 
+Read `PRE_EXISTING_FINDINGS:` separately. Those entries are about code the PR does not change, so
+they count toward neither the verdict nor the flags below. See 3-4.
+
 ```
 code_review_has_findings = true | false
 security_review_has_findings = true | false
@@ -178,7 +181,18 @@ REJECTED_MITM:
 Remove `REJECTED_MITM` findings from the lists passed to the Fixer.
 Include the `REJECTED_MITM` list in the Phase 5 report for visibility.
 
-#### 3-4. Aggregate Verdict
+#### 3-4. Findings Outside the PR
+
+This repository is public, so a problem in code the PR does not change must not reach GitHub before
+it is fixed. Collect the `PRE_EXISTING_FINDINGS` of every reviewer and fixer, in every round:
+
+- Apply the 3-3 triage to them, drop the rejected ones, and merge duplicates.
+- Do **not** pass them to the Fixer, and do not post them (or that they exist) to the PR.
+- If a reviewer listed such a problem under `FINDINGS`, move it here and re-derive that reviewer's
+  verdict from the findings that remain. If the reviewer also posted it, tell the caller so.
+- Hand them to the caller in Phase 5, in their own section.
+
+#### 3-5. Aggregate Verdict
 
 | Code Review | Security Review | Aggregate Verdict | Next Action |
 |-------------|----------------|-------------------|-------------|
@@ -199,8 +213,8 @@ Read `.claude/agents/fixer.md` with the Read tool and replace placeholders:
 
 - `{{PR_NUMBER}}` → PR number
 - `{{BRANCH_NAME}}` → PR head branch name
-- `{{CODE_REVIEW_FINDINGS}}` → Code Review findings (pass all findings if present; "None — Code review passed." if none)
-- `{{SECURITY_REVIEW_FINDINGS}}` → Security Review findings (pass all findings if present; "None — Security review passed." if none)
+- `{{CODE_REVIEW_FINDINGS}}` → Code Review findings, without `PRE_EXISTING_FINDINGS` (pass all findings if present; "None — Code review passed." if none)
+- `{{SECURITY_REVIEW_FINDINGS}}` → Security Review findings, without `PRE_EXISTING_FINDINGS` (pass all findings if present; "None — Security review passed." if none)
 - `{{ORIGINAL_ISSUE_ID}}` → Issue ID
 - `{{PRODUCT_CONTEXT}}` → Product context
 
@@ -299,6 +313,17 @@ The following findings could not be resolved in 2 rounds of fixes. Manual interv
 | ID | Severity | File | Description |
 |----|----------|------|-------------|
 | ... | ... | ... | ... |
+```
+
+If 3-4 collected anything, add it **after** the report under its own heading. It is for the user (or
+the calling skill) only: whoever posts the report to the PR leaves this section out.
+
+```markdown
+### Outside this PR (do not post to GitHub)
+
+| Severity | Location | Verified | Description |
+|----------|----------|----------|-------------|
+| MEDIUM | path/to/file.go:42 | reproduced / read in code | <what happens, and under which conditions> |
 ```
 
 #### 5-3. Update Linear Status (if Issue ID exists)
