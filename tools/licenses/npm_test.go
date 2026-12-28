@@ -125,6 +125,41 @@ func TestRun_NpmTwoVersions(t *testing.T) {
 	})
 }
 
+// N7b: every version of one name must ship the same set of license-file
+// paths; a version lacking a path another version has (including a version
+// with no license file at all) is a problem naming the path and that version.
+func TestRun_NpmVersionMissingLicenseFile(t *testing.T) {
+	setup := func(t *testing.T, older, newer map[string]string) (string, NpmLister, string) {
+		dir, _, table := goodNpm(t)
+		writePkg(t, dir, "cookie", "0.7.2", older)
+		writePkg(t, dir, "cookie", "1.1.1", newer)
+		prod := listing(dir, dep("react", "19.0.0", dep("cookie", "1.1.1")), dep("cookie", "0.7.2"))
+		full := devListing(dir, nil, dep("vite", "8.0.0", dep("rolldown", "1.0.0")))
+		return dir, fakeNpm(prod, full), table
+	}
+	t.Run("version with no license file", func(t *testing.T) {
+		dir, npm, table := setup(t, map[string]string{"LICENSE": mitText}, map[string]string{"package.json": "{}"})
+		table += nrow("cookie", "LICENSE", "MIT", mitText)
+		code, _, stderr := runNpm(t, []string{"check"}, dir, npm, table)
+		if code != 1 || !hasProblem(strings.Split(stderr, "\n"), "npm:cookie", "LICENSE", "missing in version 1.1.1") {
+			t.Fatalf("exit = %d, want 1 naming npm:cookie LICENSE missing in version 1.1.1; stderr:\n%s", code, stderr)
+		}
+	})
+	t.Run("version lacking one path", func(t *testing.T) {
+		dir, npm, table := setup(t, map[string]string{"LICENSE": mitText},
+			map[string]string{"LICENSE": mitText, "NOTICE": "notice\n"})
+		table += nrow("cookie", "LICENSE", "MIT", mitText) + nrow("cookie", "NOTICE", "MIT", "notice\n")
+		code, _, stderr := runNpm(t, []string{"check"}, dir, npm, table)
+		lines := strings.Split(stderr, "\n")
+		if code != 1 || !hasProblem(lines, "npm:cookie", "NOTICE", "missing in version 0.7.2") {
+			t.Fatalf("exit = %d, want 1 naming npm:cookie NOTICE missing in version 0.7.2; stderr:\n%s", code, stderr)
+		}
+		if hasProblem(lines, "npm:cookie", "LICENSE", "missing") {
+			t.Errorf("stderr reports LICENSE, present in both versions, as missing:\n%s", stderr)
+		}
+	})
+}
+
 // N8: vite and rolldown come from the full listing (rolldown only through a
 // deduped stub); other dev packages and vite's own dependencies do not.
 func TestRun_NpmDistDevPackages(t *testing.T) {
