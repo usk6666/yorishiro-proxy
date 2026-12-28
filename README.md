@@ -74,6 +74,20 @@ make build    # outputs bin/yorishiro-proxy
 
 > The npm distribution, GitHub Releases, and the `yorishiro-proxy upgrade` self-update path all coexist — use whichever fits your workflow.
 
+#### Verify a release binary
+
+From v0.25.0 on, the release workflow signs a build provenance attestation for every GitHub Release binary and for `checksums.txt`. With the [GitHub CLI](https://cli.github.com/) you can check that a file was built by this repository's release workflow:
+
+```bash
+gh attestation verify yorishiro-proxy-v0.25.0-linux-amd64 \
+  --repo usk6666/yorishiro-proxy \
+  --signer-workflow usk6666/yorishiro-proxy/.github/workflows/release.yml
+```
+
+Add `--source-ref refs/tags/v0.25.0` to also require that tag. `checksums.txt` alone only detects a damaged download: whoever can replace a release binary can replace the checksums too.
+
+The npm platform packages contain the same binaries, so the same command works on the binary inside them (`bin/yorishiro-proxy`, or `bin/yorishiro-proxy.exe` on Windows). npm has a separate provenance attestation, which covers the published package rather than the binary; `npm audit signatures` checks it for the packages installed in a project. `yorishiro-proxy upgrade` compares the download with `checksums.txt` and does not check the attestation.
+
 ### 2. Configure MCP
 
 The easiest way to set up MCP integration is with the `install` subcommand:
