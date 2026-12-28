@@ -316,7 +316,7 @@ func quotedValues(text, q string) []string {
 }
 
 // TestHelpMacroResource_EnumsMatchGoConstants asserts that the value lists
-// help_macro.md gives for the enum-like macro fields — which the generated
+// docs/help/macro.md gives for the enum-like macro fields — which the generated
 // InputSchema cannot express — agree with the macro package constants.
 // (Until USK-1153 this guarded a hand-written yorishiro://schema/macro
 // resource; the help resource is now the only place these lists live.)
@@ -393,7 +393,7 @@ func TestHelpMacroResource_EnumsMatchGoConstants(t *testing.T) {
 // TestHelpMacroResource_DocumentsExpansionSites asserts the help resource
 // stays in sync with the macro engine: every encoder in macro.ListEncoders()
 // is named, and override_method is documented as a template expansion site
-// (help_macro.md previously claimed otherwise).
+// (docs/help/macro.md previously claimed otherwise).
 func TestHelpMacroResource_DocumentsExpansionSites(t *testing.T) {
 	cs := setupResourceTestSession(t)
 	result, err := cs.ReadResource(context.Background(), &gomcp.ReadResourceParams{

@@ -9,7 +9,7 @@ package main
 // override_status / override_response_body — fields the server has never
 // accepted (the go-sdk rejects unknown properties) — long after the
 // examples were fixed. These tests tie the listing lines, and the JSON
-// examples of help_intercept.md, to the live InputSchema.
+// examples of docs/help/intercept.md, to the live InputSchema.
 
 import (
 	"encoding/json"
@@ -141,12 +141,12 @@ func TestClientToolHelpParamKeys_Controls(t *testing.T) {
 var jsonFence = regexp.MustCompile("(?s)```json\n(.*?)\n```")
 
 // TestHelpInterceptJSONExamples_AcceptedByLiveSchema: every ```json block
-// in help_intercept.md is a complete intercept argument object, and each
+// in docs/help/intercept.md is a complete intercept argument object, and each
 // one must pass the server's InputSchema validation.
 func TestHelpInterceptJSONExamples_AcceptedByLiveSchema(t *testing.T) {
 	ctx, session := newValidationSession(t)
 
-	path := filepath.Join("..", "..", "internal", "mcp", "resources", "help_intercept.md")
+	path := filepath.Join("..", "..", "docs", "help", "intercept.md")
 	blocks := jsonFence.FindAllStringSubmatch(readDoc(t, path), -1)
 
 	withHTTP, withWS := 0, 0
@@ -168,12 +168,12 @@ func TestHelpInterceptJSONExamples_AcceptedByLiveSchema(t *testing.T) {
 		}
 	}
 	if len(blocks) < 4 {
-		t.Errorf("help_intercept.md has %d ```json examples, want >= 4", len(blocks))
+		t.Errorf("docs/help/intercept.md has %d ```json examples, want >= 4", len(blocks))
 	}
 	if withHTTP == 0 {
-		t.Error("help_intercept.md has no ```json example using the http payload")
+		t.Error("docs/help/intercept.md has no ```json example using the http payload")
 	}
 	if withWS == 0 {
-		t.Error("help_intercept.md has no ```json example using the ws payload")
+		t.Error("docs/help/intercept.md has no ```json example using the ws payload")
 	}
 }

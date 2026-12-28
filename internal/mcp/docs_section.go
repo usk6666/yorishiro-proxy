@@ -11,16 +11,16 @@ import (
 // the help corpus itself is allowed to reach.
 //
 // extractDocsSection can address any heading from H2 down, but listing every
-// level of a large document (help_configure.md has 43 H2+H3 headings) would
+// level of a large document (docs/help/configure.md has 43 H2+H3 headings) would
 // cost more tokens than reading the document. H2–H4 keeps the worst outline
-// under ~600 est tokens (help_examples.md: 57 entries, 2,269 chars; then
+// under ~600 est tokens (docs/help/examples.md: 57 entries, 2,269 chars; then
 // configure 431, proxy_start 407, query 362).
 //
 // The corpus invariant is the other half of the bound. A heading deeper than
 // this constant would be addressable via section= yet listed in neither the
 // H2 index nor this outline — an undiscoverable section, which is the exact
 // failure class the docs tool exists to remove. No help document uses H5 or
-// H6 today, and help_docs.md states the H2–H4 range to agents as a contract;
+// H6 today, and docs/help/docs.md states the H2–H4 range to agents as a contract;
 // a document that genuinely needs H5 should raise this constant (and that
 // sentence), not drop the invariant.
 const docsOutlineMaxLevel = 4
@@ -200,7 +200,7 @@ func docsH2Sections(doc string) []string {
 // H1 is not addressable: it is the document title, and docs(topic=...)
 // already returns the whole document including it.
 //
-// When several headings share the same text (help_configure.md has "Usage
+// When several headings share the same text (docs/help/configure.md has "Usage
 // Examples" twice), the first is returned with a trailing note. Erroring
 // instead would block an agent that spelled a real section correctly. The
 // note names the escape hatch, because section= cannot address the later
@@ -211,7 +211,7 @@ func extractDocsSection(topic, doc, selector string) (string, error) {
 
 	// Both selector forms are invariant across the scan, so they are computed
 	// here instead of per heading: otherwise a long selector is re-normalised
-	// once for every heading in the document (57 in help_examples.md).
+	// once for every heading in the document (57 in docs/help/examples.md).
 	selLower := strings.ToLower(strings.TrimSpace(selector))
 	selSlug := slugifyDocsHeading(selector)
 

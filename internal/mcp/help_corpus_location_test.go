@@ -55,11 +55,11 @@ func TestHelpCorpus_ServedFromDocsHelp(t *testing.T) {
 }
 
 // TestHelpCorpus_NoCopyLeftInPackage guards against the corpus drifting back
-// into a second copy: internal/mcp/resources/ must not exist, and docs/help
-// holds exactly one *.md per registered topic.
+// into a second copy: this package's old resources/ directory must not
+// exist, and docs/help holds exactly one *.md per registered topic.
 func TestHelpCorpus_NoCopyLeftInPackage(t *testing.T) {
 	if _, err := os.Stat("resources"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("internal/mcp/resources must not exist (the corpus lives in docs/help): stat err = %v", err)
+		t.Errorf("the old resources/ directory under internal/mcp must not exist (the corpus lives in docs/help): stat err = %v", err)
 	}
 
 	matches, err := filepath.Glob(filepath.Join(helpCorpusDir, "*.md"))

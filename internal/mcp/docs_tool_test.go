@@ -134,7 +134,7 @@ func TestDocsTool_IndexListsEveryTopic(t *testing.T) {
 func TestDocsTool_IndexOmitsH3Sections(t *testing.T) {
 	// The index carries H2 names only: an H2+H3 index measured larger than
 	// simply reading the biggest document, which would defeat its purpose.
-	// help_macro.md's "Encoder chain" is an H3 and must not appear.
+	// docs/help/macro.md's "Encoder chain" is an H3 and must not appear.
 	cs := setupResourceTestSession(t)
 	body := callDocsOK(t, cs, map[string]any{})
 	if strings.Contains(body, "Encoder chain") {
@@ -145,9 +145,9 @@ func TestDocsTool_IndexOmitsH3Sections(t *testing.T) {
 func TestDocsTool_FullDocument(t *testing.T) {
 	cs := setupResourceTestSession(t)
 
-	want, err := resourcesFS.ReadFile("resources/help_macro.md")
+	want, err := resourcesFS.ReadFile("macro.md")
 	if err != nil {
-		t.Fatalf("read embedded help_macro.md: %v", err)
+		t.Fatalf("read embedded docs/help/macro.md: %v", err)
 	}
 
 	got := callDocsOK(t, cs, map[string]any{"topic": "macro"})
@@ -186,7 +186,7 @@ func TestDocsTool_AcceptanceCriterion(t *testing.T) {
 		}
 	}
 	// ...and must stop at the next same-level heading. "## Variable
-	// substitution syntax" is the last H2 in help_macro.md, so instead
+	// substitution syntax" is the last H2 in docs/help/macro.md, so instead
 	// assert the section is a strict, contiguous substring of the document.
 	if !strings.Contains(full, strings.TrimRight(section, "\n")) {
 		t.Error("section is not a contiguous substring of the full document")
@@ -250,7 +250,7 @@ func TestDocsSection_Matching(t *testing.T) {
 }
 
 func TestDocsSection_StopsAtSameLevelHeading(t *testing.T) {
-	// help_macro.md "## Actions" is followed by "## Usage Examples"; the
+	// docs/help/macro.md "## Actions" is followed by "## Usage Examples"; the
 	// slice must include the H3 children of Actions but stop before the
 	// next H2.
 	body, err := DocsSection("macro", "Actions")
@@ -266,7 +266,7 @@ func TestDocsSection_StopsAtSameLevelHeading(t *testing.T) {
 }
 
 func TestDocsSection_DuplicateHeadingReturnsFirstWithNote(t *testing.T) {
-	// help_configure.md has "## Usage Examples" twice. Erroring on a
+	// docs/help/configure.md has "## Usage Examples" twice. Erroring on a
 	// correctly-spelled section would block the agent, so the first match is
 	// returned with a note.
 	body, err := DocsSection("configure", "Usage Examples")
@@ -294,7 +294,7 @@ func TestDocsSection_DuplicateHeadingReturnsFirstWithNote(t *testing.T) {
 		}
 	}
 	if n < 2 {
-		t.Fatalf("fixture drift: help_configure.md now has %d 'Usage Examples' headings, want >= 2", n)
+		t.Fatalf("fixture drift: docs/help/configure.md now has %d 'Usage Examples' headings, want >= 2", n)
 	}
 	if !strings.Contains(body, "(note: "+strconv.Itoa(n)+" sections") {
 		t.Errorf("note does not report the real duplicate count %d:\n%s", n, body)

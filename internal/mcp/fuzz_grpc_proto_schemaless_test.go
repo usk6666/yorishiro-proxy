@@ -173,7 +173,7 @@ func TestValidateFuzzGRPCMessagePathConflicts_AllowsBytesAndJSONOnDifferentMessa
 
 // TestEncodeFuzzGRPCJSONFieldValue_PerWireType covers the value-encoder
 // translation table — each supported wire type accepts the payload form
-// documented in help_fuzz_grpc.md.
+// documented in docs/help/fuzz_grpc.md.
 func TestEncodeFuzzGRPCJSONFieldValue_PerWireType(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

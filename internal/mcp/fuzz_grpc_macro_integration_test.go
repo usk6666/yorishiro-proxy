@@ -688,7 +688,7 @@ func TestFuzzGRPCMacro_ScopeJobPost_FiresOnce(t *testing.T) {
 // inspects the post-macro's OverrideURL template expansion to confirm
 // the correct status was injected per variant.
 //
-// Pairs with the help_fuzz_grpc.md note that documents the gRPC status
+// Pairs with the docs/help/fuzz_grpc.md note that documents the gRPC status
 // domain to prevent operators from supplying HTTP status codes to
 // run_interval=on_status (a separate test would assert on_status gating;
 // here we only need the injection contract).
@@ -809,7 +809,7 @@ func TestFuzzGRPCMacro_ResponseStatusInjected_GRPCDomain(t *testing.T) {
 // kvStore receives the concatenated gRPC DATA payload bytes via the
 // __response_body reserved key — i.e. that the HTTP-shape injection
 // inside executePostMacro does NOT clobber the gRPC body to empty.
-// Companion to the help_fuzz_grpc.md contract for __response_body.
+// Companion to the docs/help/fuzz_grpc.md contract for __response_body.
 func TestFuzzGRPCMacro_ResponseBodyInjected(t *testing.T) {
 	cs, store := setupFuzzGRPCMacroSession(t)
 

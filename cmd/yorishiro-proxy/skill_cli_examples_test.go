@@ -334,7 +334,7 @@ func checkClientExample(ctx context.Context, session *gomcp.ClientSession, args 
 
 // guardedDocs returns the documents the guard covers, as (display name,
 // path) pairs: every .claude/skills/*/SKILL.md, both READMEs, and the
-// embedded MCP help resources (internal/mcp/resources/help_*.md, served by
+// embedded MCP help resources (docs/help/*.md, served by
 // the docs tool and the offline `docs` subcommand).
 func guardedDocs(t *testing.T) map[string]string {
 	t.Helper()
@@ -343,12 +343,12 @@ func guardedDocs(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatalf("glob skills: %v", err)
 	}
-	helpDocs, err := filepath.Glob(filepath.Join(root, "internal", "mcp", "resources", "help_*.md"))
+	helpDocs, err := filepath.Glob(filepath.Join(root, "docs", "help", "*.md"))
 	if err != nil {
 		t.Fatalf("glob help resources: %v", err)
 	}
 	if len(helpDocs) == 0 {
-		t.Fatal("no internal/mcp/resources/help_*.md found")
+		t.Fatal("no docs/help/*.md found")
 	}
 	paths := append(skills, helpDocs...)
 	paths = append(paths, filepath.Join(root, "README.md"), filepath.Join(root, "README-ja.md"))

@@ -631,7 +631,7 @@ func (l *fuzzRawVariantLoop) runOne(ctx context.Context, variantIdx int) (string
 	// the on_error gate's `lastStatusCode >= 400` branch in
 	// shouldRunPreMacro will therefore never fire on raw; only the
 	// `lastError` (transport-error) branch applies. This matches the
-	// raw adaptor contract (USK-986 + help_fuzz_raw.md: "raw has no L7
+	// raw adaptor contract (USK-986 + docs/help/fuzz_raw.md: "raw has no L7
 	// status"). The 0 is NOT a bug.
 	//
 	// Note the per-call-site distinction: only this normal-path branch

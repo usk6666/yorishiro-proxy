@@ -32,7 +32,7 @@ const maxSamplesPerLocation = 5
 // not a bare identifier (e.g. `{{ foo.bar }}` with dots, `{{- spaced -}}`) do
 // not trigger the warning.
 //
-// False-positive policy (see help_macro.md): bodies that legitimately ship
+// False-positive policy (see docs/help/macro.md): bodies that legitimately ship
 // literal `{{name}}` / `${name}` / `%name%` (Liquid uploads, Bash heredocs,
 // Postgres pg_format etc.) WILL trigger a warning. This is the documented
 // tradeoff — surfacing a spurious warning is preferred over silently

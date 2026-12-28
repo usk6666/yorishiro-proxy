@@ -44,13 +44,13 @@ func TestQuery_BlockedByVocabulary_InSync(t *testing.T) {
 		t.Errorf("validFilterBlockedBy = %v, missing intercept_cancelled", validFilterBlockedBy)
 	}
 
-	help, err := resourcesFS.ReadFile("resources/help_query.md")
+	help, err := resourcesFS.ReadFile("query.md")
 	if err != nil {
-		t.Fatalf("read help_query.md: %v", err)
+		t.Fatalf("read docs/help/query.md: %v", err)
 	}
 	for _, v := range validFilterBlockedBy {
 		if !strings.Contains(string(help), "`\""+v+"\"`") {
-			t.Errorf("help_query.md does not list blocked_by value %q", v)
+			t.Errorf("docs/help/query.md does not list blocked_by value %q", v)
 		}
 	}
 }

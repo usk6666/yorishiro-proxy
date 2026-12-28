@@ -28,7 +28,7 @@ func TestResources_NoHandWrittenSchemaResources(t *testing.T) {
 		}
 	}
 
-	embedded, err := fs.Glob(resourcesFS, "resources/*.json")
+	embedded, err := fs.Glob(resourcesFS, "*.json")
 	if err != nil {
 		t.Fatalf("glob embedded resources: %v", err)
 	}
