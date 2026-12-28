@@ -133,6 +133,13 @@ func DifferentialHTTP1Corpus() []DifferentialHTTP1Case {
 			"3\r\nxyz\r\n" +
 			"2\r\n!!\r\n" +
 			"00;name=value\r\n\r\n")},
+		// RFC 9112 §7.1: chunk data is followed by CRLF. Data whose own last
+		// bytes are LF, CR or CRLF is still followed by the CRLF (USK-1509).
+		{Name: "chunked-data-line-bytes", Response: []byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"\r\n" +
+			diffCorpusChunkDataLineBytes)},
 
 		{Name: "set-cookie-casing", Response: diffCLResponse("200 OK",
 			"Set-Cookie: a=1; Path=/; HttpOnly\r\n"+
@@ -234,6 +241,9 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 		{Name: "request-chunked-last-00-trailers", Request: diffCorpusPOST("request-chunked-last-00-trailers",
 			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n",
 			"5\r\nhello\r\n7\r\n, world\r\n00\r\nX-Trailer: t\r\n\r\n"), Response: ok},
+		{Name: "request-chunked-data-line-bytes", Request: diffCorpusPOST("request-chunked-data-line-bytes",
+			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n",
+			diffCorpusChunkDataLineBytes), Response: ok},
 		{Name: "request-obs-fold", Request: func(up string) []byte {
 			return []byte("GET http://" + up + "/differential/request-obs-fold HTTP/1.1\r\n" +
 				"Host: " + up + "\r\n" +
@@ -247,6 +257,14 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 			"Transfer-Encoding: chunked\r\nContent-Length: 4\r\n", "5\r\nhello\r\n0\r\n\r\n"), Response: ok},
 	}
 }
+
+// diffCorpusChunkDataLineBytes is a chunked body whose chunk data ends in
+// LF, ends in CR, and is exactly CRLF, each chunk followed by the CRLF that
+// RFC 9112 §7.1 requires (USK-1509).
+const diffCorpusChunkDataLineBytes = "3\r\nab\n\r\n" +
+	"3\r\ncd\r\r\n" +
+	"2\r\n\r\n\r\n" +
+	"0\r\n\r\n"
 
 // diffCorpusPOST returns a Request func for an absolute-form POST to
 // /differential/<name> with Host first, then headers (CRLF-terminated
