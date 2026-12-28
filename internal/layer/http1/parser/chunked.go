@@ -46,75 +46,6 @@ func trimHexString(s string) string {
 	})
 }
 
-// DechunkBody decodes raw chunked Transfer-Encoding bytes into the plain body.
-// It strips chunk size lines, chunk extensions, trailers, and the terminal
-// chunk, returning only the concatenated chunk data.
-//
-// If the input is not valid chunked encoding, it returns the input as-is.
-// This is intentionally lenient to avoid data loss on malformed bodies.
-func DechunkBody(raw []byte) []byte {
-	r := bufio.NewReader(bytes.NewReader(raw))
-	var decoded bytes.Buffer
-
-	for {
-		// Read chunk size line.
-		sizeLine, err := r.ReadSlice('\n')
-		if err != nil && err != io.EOF {
-			// Not valid chunked encoding; return original.
-			if err == bufio.ErrBufferFull {
-				return raw
-			}
-			return raw
-		}
-
-		lineNoEOL := stripLineTerminator(sizeLine)
-		sizeStr := string(lineNoEOL)
-		if idx := bytes.IndexByte(lineNoEOL, ';'); idx >= 0 {
-			sizeStr = string(lineNoEOL[:idx])
-		}
-		sizeStr = trimHexString(sizeStr)
-
-		if sizeStr == "" {
-			// Not valid chunked encoding.
-			return raw
-		}
-
-		// Terminal chunk.
-		if sizeStr == "0" {
-			break
-		}
-
-		// Parse hex size.
-		var size int64
-		for _, c := range sizeStr {
-			d := hexVal(c)
-			if d < 0 {
-				return raw
-			}
-			if size > (1<<63-1)/16 {
-				return raw
-			}
-			size = size*16 + int64(d)
-		}
-
-		// Read chunk data.
-		if size > 0 {
-			n, copyErr := io.CopyN(&decoded, r, size)
-			if copyErr != nil || n != size {
-				return raw
-			}
-		}
-
-		// Read trailing CRLF after chunk data.
-		var crlf [2]byte
-		if _, crlfErr := io.ReadFull(r, crlf[:]); crlfErr != nil {
-			return raw
-		}
-	}
-
-	return decoded.Bytes()
-}
-
 // IsChunked reports whether the headers include a Transfer-Encoding header
 // with a "chunked" token.
 func IsChunked(headers RawHeaders) bool {
@@ -136,7 +67,7 @@ func IsChunked(headers RawHeaders) bool {
 // trailer section. The dechunkedReader satisfies TrailerProvider.
 //
 // USK-769: dechunkedReader also captures the on-wire body bytes (chunk
-// framing, chunk-size hex, extensions, trailing CRLFs, terminal "0" chunk,
+// framing, chunk-size hex, extensions, trailing CRLFs, terminal zero-size chunk,
 // and trailer section) into a bodyCaptureSink so opaque pass-through send
 // paths can re-emit the body byte-for-byte. Capture is bounded by
 // MaxRawCaptureSize in memory-only mode, or by maxSize when USK-772
@@ -149,8 +80,8 @@ func IsChunked(headers RawHeaders) bool {
 // boundary on the SSE-over-h1-chunked streaming detach path. The callback
 // receives the full chunk wire bytes — chunk-size line (including any
 // chunk-extension and terminating CRLF) + chunk-data + trailing CRLF —
-// captured into chunkBuf during decode. The terminal "0\r\n…\r\n"
-// chunk (with any trailer section) is emitted as its own callback. The
+// captured into chunkBuf during decode. The terminal zero-size chunk
+// (with any trailer section) is emitted as its own callback. The
 // callback fires AFTER the chunk has been fully read from the wire so
 // the recorder snapshot reflects the bytes the proxy actually observed.
 type dechunkedReader struct {
@@ -272,7 +203,7 @@ func (dr *dechunkedReader) captureChunkBytes(p []byte) {
 // emitChunkRecord fires the per-chunk record callback (USK-895) with the
 // accumulated chunk wire bytes and resets the buffer for the next chunk.
 // Called at the trailing-CRLF boundary of each chunk (and once after the
-// terminal "0" chunk + trailer section).
+// terminal zero-size chunk + trailer section).
 func (dr *dechunkedReader) emitChunkRecord() {
 	if dr.chunkCallback == nil {
 		return
@@ -436,7 +367,7 @@ func (dr *dechunkedReader) readChunkData(p []byte) (int, error) {
 }
 
 // nextChunk reads the next chunk-size line and sets dr.remaining.
-// Returns io.EOF when the terminal chunk ("0") is reached.
+// Returns io.EOF when the terminal zero-size chunk is reached.
 func (dr *dechunkedReader) nextChunk() error {
 	sizeStr, err := dr.readChunkSizeLine()
 	if err != nil {
@@ -444,14 +375,26 @@ func (dr *dechunkedReader) nextChunk() error {
 		return err
 	}
 
-	// Terminal chunk.
-	if sizeStr == "0" {
+	size, parseErr := parseHexSize(sizeStr)
+	if parseErr != nil {
+		dr.err = parseErr
+		return parseErr
+	}
+
+	// Terminal chunk. RFC 9112 §7.1: last-chunk = 1*("0") [ chunk-ext ]
+	// CRLF, so "00" and "0000" end the body just as "0" does — every
+	// zero-size chunk is the last one (USK-1508). Reading "00" as a
+	// mid-body chunk instead would take the next line (a trailer field to
+	// the peer) for a chunk size, and the bytes after the trailer section
+	// for chunk data rather than the next message. The line is forwarded
+	// and recorded as received.
+	if size == 0 {
 		dr.consumeTrailers()
 		dr.done = true
 		// USK-895: emit the per-chunk record callback for the terminal
-		// "0\r\n…\r\n" chunk (including any trailer section). This is the
-		// boundary an analyst needs to see "the stream closed gracefully"
-		// vs. "the stream was cut off mid-chunk".
+		// chunk (including any trailer section). This is the boundary an
+		// analyst needs to see "the stream closed gracefully" vs. "the
+		// stream was cut off mid-chunk".
 		dr.emitChunkRecord()
 		// Propagate trailer-parse failures (e.g., oversize, malformed section)
 		// to the body reader consumer instead of silently masking them with EOF.
@@ -461,11 +404,6 @@ func (dr *dechunkedReader) nextChunk() error {
 		return io.EOF
 	}
 
-	size, parseErr := parseHexSize(sizeStr)
-	if parseErr != nil {
-		dr.err = parseErr
-		return parseErr
-	}
 	dr.remaining = size
 	return nil
 }
@@ -535,7 +473,7 @@ func (dr *dechunkedReader) readChunkSizeLine() (string, error) {
 // captured into dr.rawCapture so opaque pass-through send paths re-emit them
 // verbatim alongside the chunk framing. USK-895: when a per-chunk record
 // callback is installed, the trailer section also feeds the terminal
-// "0\r\n…\r\n" chunk-record buffer via a tee sink.
+// zero-size chunk's record buffer via a tee sink.
 func (dr *dechunkedReader) consumeTrailers() {
 	sink := dr.trailerCaptureSink()
 	trailers, anomalies, err := parseHeaderLines(dr.r, sink, maxHeaderSize)

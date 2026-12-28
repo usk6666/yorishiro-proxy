@@ -995,86 +995,13 @@ func runSingleChannelSession(ctx context.Context, stack *connector.ConnectionSta
 	return session.RunStackSession(ctx, stack, dial, p, opts)
 }
 
-// runRawRelaySession runs the pre-dialed session for a [bytechunk →
-// bytechunk] raw relay and then releases the client Layer's plugin scopes
-// once more (USK-1083 review S-2). The client Layer releases them on its
-// first Close, but when the ctx-cancel watcher makes that Close, a
-// PluginStep dispatch already in flight re-creates the (ConnID, client
-// StreamID) scope, and the deferred stack.Close no longer reaches the
-// Layers. Once RunPreDialedStackSession has returned no session goroutine
-// can dispatch again, so this release is the last one.
-//
-// The client Layer is captured before the session runs: stack.Close
-// clears the stack's Layer list, so ClientTopmost is nil afterwards.
-//
-// Before relaying anything it refuses a relay the target scope does not
-// admit for raw bytes (refuseRawRelay, USK-1130 review S-1).
+// runRawRelaySession runs a [bytechunk → bytechunk] raw relay through
+// session.RunRawRelaySession, which checks the raw-relay admission gate
+// (session.RefuseRawRelay, USK-1130 review S-1) before relaying anything.
+// The body lives in session so the HTTP/1 CONNECT tunnel swap (USK-1504)
+// runs the same gate.
 func runRawRelaySession(ctx context.Context, stack *connector.ConnectionStack, p *pipeline.Pipeline, opts session.SessionOptions) error {
-	clientRaw, _ := stack.ClientTopmost().(*bytechunk.Layer)
-	if clientRaw != nil && refuseRawRelay(ctx, clientRaw.EnvelopeContext(), p, opts) {
-		clientRaw.ReleaseState()
-		return nil
-	}
-	// USK-1302: a raw relay has no lazy dial, so the upstream socket's
-	// peer is recorded when the session ends — a Stream whose upstream
-	// sent nothing gets it there; when upstream did send, the Receive
-	// projection already wrote the same value and this is write-free.
-	// Captured now: stack.Close clears the stack's Layer list.
-	if upstreamRaw, ok := stack.UpstreamTopmost().(*bytechunk.Layer); ok {
-		onComplete := opts.OnComplete
-		opts.OnComplete = func(cbCtx context.Context, streamID string, err error) {
-			p.RecordUpstreamPeer(cbCtx, streamID, upstreamRaw.EnvelopeContext())
-			if onComplete != nil {
-				onComplete(cbCtx, streamID, err)
-			}
-		}
-	}
-	err := session.RunPreDialedStackSession(ctx, stack, p, opts)
-	if clientRaw != nil {
-		clientRaw.ReleaseState()
-	}
-	return err
-}
-
-// refuseRawRelay reports whether a raw relay must be refused before its
-// first byte is relayed (USK-1130 review S-1). The connection gates admit
-// a host that only a path-scoped allow names provisionally on routes that
-// may still carry HTTP (tcp_forwards auto, CONNECT / SOCKS5 inner peek,
-// TLS MITM); a route that resolved to raw bytes never yields a request
-// path, so U1(a)'s strict rule applies once the route is known:
-//
-//   - the admitting gate's check re-run strictly, with the gate's own
-//     scheme (connector.LiveConnHandle.ResolveOpaque). It also marks the
-//     live connection resolved, before the check and so before the relay
-//     starts, so every later policy-change re-evaluation (Reconcile /
-//     Settle) is strict too and narrowing the scope to a path-scoped
-//     allow cuts the relay (USK-1283);
-//   - HostScopeStep's verdict on the first client chunk, evaluated now
-//     rather than when the client first writes (Pipeline.AdmitsRawRelay),
-//     since a server-first upstream would otherwise reach a silent client.
-//
-// A refusal is recorded as a payload-free audit Stream (blocked_by
-// target_scope) through the session's OnPipelineDrop hook; the caller
-// returns without relaying and its deferred stack.Close drops both legs.
-func refuseRawRelay(ctx context.Context, envCtx envelope.EnvelopeContext, p *pipeline.Pipeline, opts session.SessionOptions) bool {
-	allowed, reason := connector.LiveConnFromContext(ctx).ResolveOpaque()
-	if allowed && p.AdmitsRawRelay(ctx, envCtx) {
-		return false
-	}
-	if reason == "" {
-		reason = "target scope does not admit a raw relay"
-	}
-	connector.LoggerFromContext(ctx, slog.Default()).Info("raw relay target blocked by scope",
-		"target", envCtx.TargetHost, "reason", reason)
-	if opts.OnPipelineDrop != nil {
-		opts.OnPipelineDrop(ctx, &envelope.Envelope{
-			Direction: envelope.Send,
-			Protocol:  envelope.ProtocolRaw,
-			Context:   envCtx,
-			Message:   &envelope.RawMessage{},
-		}, pipeline.BlockedByTargetScope)
-	}
-	return true
+	return session.RunRawRelaySession(ctx, stack, p, opts)
 }
 
 // runHTTP1ExchangeLoop iterates the HTTP/1.x client Layer's Channels()

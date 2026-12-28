@@ -25,6 +25,9 @@ var diffCorpusRequiredNames = []string{
 	"obs-fold", "duplicate-content-length", "te-and-cl",
 	"request-head", "request-chunked", "request-obs-fold",
 	"request-duplicate-content-length", "request-te-and-cl",
+	// Last chunk with leading zeros (USK-1508).
+	"chunked-last-00", "chunked-last-0000-trailers", "chunked-last-00-extension",
+	"request-chunked-last-00-trailers",
 }
 
 func TestDifferentialHTTP1Corpus_HasRequiredCases(t *testing.T) {
@@ -105,6 +108,9 @@ func TestDifferentialHTTP1Corpus_CasesHaveTheirProperty(t *testing.T) {
 			case c.Name == "deflate":
 				zr, err := zlib.NewReader(bytes.NewReader(m.Body))
 				diffWantDecompressed(t, m, "deflate", zr, err)
+			case strings.HasPrefix(c.Name, "chunked-last-"):
+				diffWantChunked(t, c.Name, m)
+				diffWantLeadingZeroLastChunk(t, m.Body)
 			case strings.HasPrefix(c.Name, "chunked"):
 				diffWantChunked(t, c.Name, m)
 			case c.Name == "set-cookie-casing":
@@ -223,6 +229,32 @@ func diffDecodeChunks(t *testing.T, body []byte) (sizes []int, exts int, trailer
 			return sizes, exts, trailers
 		}
 		sizes = append(sizes, int(n))
+		rest = after[n+2:]
+	}
+}
+
+// diffWantLeadingZeroLastChunk checks that body's last chunk is written
+// with more than one "0" (RFC 9112 §7.1 last-chunk = 1*("0"); USK-1508).
+func diffWantLeadingZeroLastChunk(t *testing.T, body []byte) {
+	t.Helper()
+	rest := string(body)
+	for {
+		line, after, ok := strings.Cut(rest, "\r\n")
+		if !ok {
+			t.Fatalf("unterminated chunk size line in %q", rest)
+		}
+		sizeStr, _, _ := strings.Cut(line, ";")
+		sizeStr = strings.TrimSpace(sizeStr)
+		n, err := strconv.ParseUint(sizeStr, 16, 31)
+		if err != nil {
+			t.Fatalf("chunk size %q: %v", line, err)
+		}
+		if n == 0 {
+			if len(sizeStr) < 2 || strings.Trim(sizeStr, "0") != "" {
+				t.Errorf("last chunk size %q, want two or more zeros", sizeStr)
+			}
+			return
+		}
 		rest = after[n+2:]
 	}
 }

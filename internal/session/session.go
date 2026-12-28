@@ -1025,6 +1025,8 @@ func RunStackSessionExchange(
 		return runUpgradeSSE(ctx, stack, dial, p, userOpt, upstreamCh, notice.SSEFirstResponse())
 	case UpgradeSSEOverH2:
 		return runUpgradeSSEOverH2(ctx, stack, p, userOpt, clientCh, upstreamCh, notice.SSEFirstResponse())
+	case UpgradeConnectTunnel:
+		return runUpgradeConnect(ctx, stack, p, userOpt, upstreamCh, notice.ConnectRequest(), notice.connectResponseContext())
 	default:
 		// ErrUpgradePending without a kind set is a logic bug; surface it
 		// rather than silently looping.

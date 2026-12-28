@@ -265,7 +265,7 @@ type RawRequest struct {
 	RawBytes   []byte // complete raw bytes of the header section (request-line + headers + CRLF CRLF)
 	// RawBody is the on-wire body bytes captured during parsing. For chunked
 	// Transfer-Encoding it preserves the chunk framing (chunk-size hex,
-	// extensions, trailing CRLF after each chunk, the terminal "0" chunk, and
+	// extensions, trailing CRLF after each chunk, the terminal zero-size chunk, and
 	// any trailer headers + final CRLF). For Content-Length / EOF-delimited
 	// bodies it is identical to the dechunked semantic body. Empty for
 	// bodyless messages (HEAD / 204 / 304 / no body).
@@ -351,8 +351,7 @@ type RawBodyLenProvider interface {
 // body reader adds to the raw capture: a Read(p) adds at most
 // len(p)+MaxChunkFramingPerRead raw bytes (one chunk-size line of at most
 // maxChunkSizeLineLen bytes including its CRLF, plus the chunk's trailing
-// CRLF). Exceptions: (a) the terminal "0" chunk, whose trailer section may
-// add up to maxHeaderSize bytes — the body ends there; (b) a non-terminal
-// zero-size chunk such as "00", after which the same Read reads the next
-// chunk-size line, so a run of them is unbounded within one Read.
+// CRLF). The one exception is the terminal zero-size chunk ("0", or "00"
+// and the like — RFC 9112 §7.1), whose trailer section may add up to
+// maxHeaderSize bytes; the body ends there.
 const MaxChunkFramingPerRead = maxChunkSizeLineLen + 2

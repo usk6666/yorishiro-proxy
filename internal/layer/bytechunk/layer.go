@@ -16,6 +16,7 @@ type Option func(*options)
 type options struct {
 	ctxTmpl       envelope.EnvelopeContext
 	stateReleaser pluginv2.StateReleaser
+	initialSeq    int
 }
 
 // WithEnvelopeContext sets the EnvelopeContext template stamped on every
@@ -45,6 +46,19 @@ func WithEnvelopeContext(ctx envelope.EnvelopeContext) Option {
 // release at EOF would let those recreate the scope and leak it.
 func WithStateReleaser(r pluginv2.StateReleaser) Option {
 	return func(o *options) { o.stateReleaser = r }
+}
+
+// WithInitialSequence seeds the Channel's per-envelope Sequence counter
+// at n instead of 0 (n < 0 is ignored). The CONNECT tunnel swap
+// (USK-1504) records the tunnel on the CONNECT handshake's StreamID,
+// whose Sequence 0 (the CONNECT request) and 1 (the 2xx response) are
+// already taken, and passes 2.
+func WithInitialSequence(n int) Option {
+	return func(o *options) {
+		if n >= 0 {
+			o.initialSeq = n
+		}
+	}
 }
 
 // Layer wraps a net.Conn in a single-channel Layer that yields RawMessage
@@ -82,6 +96,7 @@ func New(conn net.Conn, streamID string, direction envelope.Direction, opts ...O
 		streamID:  streamID,
 		direction: direction,
 		ctxTmpl:   o.ctxTmpl,
+		seq:       o.initialSeq,
 		buf:       make([]byte, 32*1024), // 32 KB read buffer
 		termDone:  make(chan struct{}),
 	}
