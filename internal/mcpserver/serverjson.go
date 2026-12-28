@@ -115,10 +115,7 @@ func writeServerJSON(data *ServerJSON) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("write temp server.json: %w", err)
 	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("close temp server.json: %w", err)
-	}
+	defer tmpFile.Close()
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("rename server.json: %w", err)
