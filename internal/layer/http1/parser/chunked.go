@@ -356,6 +356,18 @@ func (dr *dechunkedReader) readChunkData(p []byte) (int, error) {
 		}
 		dr.rawCapture.write(crlf[:])
 		dr.captureChunkBytes(crlf[:])
+		// RFC 9112 §7.1: chunk data is followed by CRLF. Anything else
+		// ends the body with an error (USK-1509): an LF-tolerant peer
+		// reads a bare LF here as the line end and the next byte as the
+		// start of the next chunk size, so reading past the two bytes
+		// would frame the rest of the body differently from that peer.
+		// The two bytes stay in the raw capture as received. The error is
+		// neither io.EOF nor io.ErrUnexpectedEOF, so no consumer reads it
+		// as a clean or cut end.
+		if crlf != [2]byte{'\r', '\n'} {
+			dr.err = fmt.Errorf("chunk data not followed by CRLF: got %q", crlf[:])
+			return n, dr.err
+		}
 		// USK-895: emit the per-chunk record callback at the trailing
 		// CRLF boundary, AFTER the chunk has been fully observed on the
 		// wire. The callback fires synchronously on the consumer's read

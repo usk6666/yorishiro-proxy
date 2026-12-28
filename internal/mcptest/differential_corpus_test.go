@@ -28,6 +28,8 @@ var diffCorpusRequiredNames = []string{
 	// Last chunk with leading zeros (USK-1508).
 	"chunked-last-00", "chunked-last-0000-trailers", "chunked-last-00-extension",
 	"request-chunked-last-00-trailers",
+	// Chunk data ending in line bytes, still followed by CRLF (USK-1509).
+	"chunked-data-line-bytes", "request-chunked-data-line-bytes",
 }
 
 func TestDifferentialHTTP1Corpus_HasRequiredCases(t *testing.T) {
@@ -108,6 +110,9 @@ func TestDifferentialHTTP1Corpus_CasesHaveTheirProperty(t *testing.T) {
 			case c.Name == "deflate":
 				zr, err := zlib.NewReader(bytes.NewReader(m.Body))
 				diffWantDecompressed(t, m, "deflate", zr, err)
+			case c.Name == "chunked-data-line-bytes":
+				diffWantChunked(t, c.Name, m)
+				diffWantChunkDataLineBytes(t, m.Body)
 			case strings.HasPrefix(c.Name, "chunked-last-"):
 				diffWantChunked(t, c.Name, m)
 				diffWantLeadingZeroLastChunk(t, m.Body)
@@ -256,6 +261,44 @@ func diffWantLeadingZeroLastChunk(t *testing.T, body []byte) {
 			return
 		}
 		rest = after[n+2:]
+	}
+}
+
+// diffWantChunkDataLineBytes checks that body has a chunk whose data ends
+// in a bare LF, one whose data ends in a bare CR and one whose data is
+// exactly CRLF (USK-1509).
+func diffWantChunkDataLineBytes(t *testing.T, body []byte) {
+	t.Helper()
+	var lf, cr, crlf bool
+	rest := string(body)
+	for {
+		line, after, ok := strings.Cut(rest, "\r\n")
+		if !ok {
+			t.Fatalf("unterminated chunk size line in %q", rest)
+		}
+		n, err := strconv.ParseUint(strings.TrimSpace(line), 16, 31)
+		if err != nil {
+			t.Fatalf("chunk size %q: %v", line, err)
+		}
+		if n == 0 {
+			break
+		}
+		if after[n:n+2] != "\r\n" {
+			t.Fatalf("chunk data %q is not followed by CRLF", after[:n])
+		}
+		data := after[:n]
+		switch {
+		case data == "\r\n":
+			crlf = true
+		case strings.HasSuffix(data, "\n") && !strings.HasSuffix(data, "\r\n"):
+			lf = true
+		case strings.HasSuffix(data, "\r"):
+			cr = true
+		}
+		rest = after[n+2:]
+	}
+	if !lf || !cr || !crlf {
+		t.Errorf("chunk data ending in LF %v, in CR %v, exactly CRLF %v; want all three", lf, cr, crlf)
 	}
 }
 
