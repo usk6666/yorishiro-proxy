@@ -9,10 +9,24 @@ How the configuration should be applied.
 - `"merge"` (default): Apply incremental add/remove changes to existing config.
 - `"replace"`: Replace entire configuration sections with new values.
 
-### upstream_proxy (string, optional)
+### upstream_proxy (string or object, optional)
 Upstream proxy URL. Set to a proxy URL to route traffic, set to `""` (empty string) to disable (direct connection). If omitted, the current setting is not changed.
 - Supported schemes: `http://host:port`, `socks5://host:port`
 - Authentication: `http://user:pass@host:port`, `socks5://user:pass@host:port`
+- Applies to the listener named by the top-level `name` field (default `"default"`), which must be running. `name` scopes only `upstream_proxy`; every other section is process-wide.
+
+The same two forms as `proxy_start` are accepted (call `docs(topic="proxy_start", section="upstream_proxy (string or object, optional)")` for the details):
+- **String**: a fixed URL, or `""` for direct. `""` also removes a rotation.
+- **Object**: `{"url": "<URL>"}` for a fixed URL, or `{"url_template": "<template>", "rotation": {"policy": "<policy>"}}` to rotate. `url` and `url_template` are mutually exclusive; `rotation` is required with `url_template` and rejected with `url`. `§__nonce§` in the template becomes a fresh UUID each time a URL is minted. The policy is one of `per_request` (every outbound TCP connection), `per_connection` (once per client connection), `per_target_host` (once per upstream `host:port`, kept for 1 hour) or `sticky` (once for the listener).
+
+Setting a fixed URL removes a rotation, and setting a rotation removes the fixed URL. Each call replaces the rotation and forgets every URL minted so far, so the next dial mints a new one; open connections keep the URL they have.
+
+When `upstream_proxy` is given, the result reports the listener's state afterwards:
+- `upstream_proxy`: the fixed URL, password shown as `xxxxx`. `""` when the listener dials direct or uses a rotation.
+- `upstream_proxy_template`: the rotation template, password shown as `xxxxx`. Present only while a rotation is set.
+- `upstream_proxy_rotation_policy`: the rotation policy. Present only while a rotation is set.
+
+`query` `status` → `listeners[]` reports the same three fields for every listener.
 
 ### tls_passthrough (object, optional)
 Controls which domains bypass TLS interception.
@@ -381,6 +395,8 @@ Configures the intercept queue behavior.
 - **timeout_behavior** (string): Action when timeout is reached: `"auto_release"` (forward as-is, default) or `"auto_drop"` (discard).
 - **protocol_overrides** (object, optional): Per-protocol hold-timeout / timeout-behavior overrides (USK-855). Valid keys are canonical envelope.Protocol strings: `http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls-handshake`. The literal `"http2"` is NOT valid — HTTP/1 and HTTP/2 both envelope as `"http"`. Each value is `{timeout_ms?, timeout_behavior?}`; pointer-optional sub-fields inherit the global per-field. On `"merge"`, each entry overwrites the keyed override; a JSON `null` value removes the key. On `"replace"`, the entire map atomically replaces the existing per-protocol override set; missing keys clear any prior override. Built-in defaults seed `ws=60000ms`, `sse=60000ms`, `grpc=60000ms` to provide a human-review window for AI-agent intercept loops (query intercept_queue → reason → intercept modify_and_forward typically takes 4–10s). The earlier 8s edge-idle safety margin is no longer required because USK-854's hold-window keepalive injection keeps the upstream alive during a hold, so the ~10s upstream edge-idle window (e.g. Fly.io edge) no longer races human-review latency (USK-863).
 
+When `intercept_queue` is given, the result's `intercept_queue` object reports the settings now in effect: `timeout_ms`, `timeout_behavior`, `queued_items` (the number of items waiting in the queue right now) and `protocol_overrides` (each override's resolved `timeout_ms` / `timeout_behavior`; omitted when there is none). `query` `config` returns the same object.
+
 ### max_connections (integer, optional)
 Dynamically changes the maximum number of concurrent proxy connections. Range: 1-100000.
 Connections refused at the cap are reported in `query` `status` → `connection_rejections` and as flows with `blocked_by: "capacity"`.
@@ -518,6 +534,17 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 ```json
 {
   "upstream_proxy": ""
+}
+```
+
+### Rotate the upstream proxy per target host
+One session ID, and so one exit IP, per upstream `host:port` on the listener `default`:
+```json
+{
+  "upstream_proxy": {
+    "url_template": "socks5://user-§__nonce§:secret@residential.example:1080",
+    "rotation": {"policy": "per_target_host"}
+  }
 }
 ```
 

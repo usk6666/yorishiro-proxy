@@ -22,12 +22,29 @@ TCP address the proxy listener (HTTP, HTTPS via CONNECT, and SOCKS5 on the same 
 - `tcp_forwards` listeners inherit this listener's bound host (a `0.0.0.0` listener exposes its forwards on `0.0.0.0` too; a `[::1]` listener puts them on `::1`)
 - A bind that overlaps another running listener or forward (same non-zero port, and the same host or either host `0.0.0.0` / `::`) is rejected before binding
 
-### upstream_proxy (string, optional)
+### upstream_proxy (string or object, optional)
 Upstream proxy URL to route all outgoing traffic through.
 - Supported schemes: `http://host:port` (HTTP CONNECT proxy), `socks5://host:port` (SOCKS5 proxy)
 - Authentication: `http://user:pass@host:port`, `socks5://user:pass@host:port`
 - If omitted, traffic is sent directly to the target
 - Takes precedence over HTTP_PROXY/HTTPS_PROXY environment variables
+- Applies to the listener being started (`name`, default `"default"`); other listeners keep their own setting
+
+Two forms are accepted:
+- **String**: one fixed proxy URL, e.g. `"http://upstream:3128"`. `""` means direct.
+- **Object**: `{"url": "<URL>"}` is the same fixed URL. `{"url_template": "<template>", "rotation": {"policy": "<policy>"}}` makes the proxy URL rotate, typically to get a new exit IP from a residential proxy that reads a session ID from the user name. `url` and `url_template` are mutually exclusive and one of them is required; `rotation` is required with `url_template` and rejected with `url`.
+
+In `url_template`, `§__nonce§` is replaced by a fresh random UUID each time a URL is minted; it is the only variable filled in when the proxy dials. The template is expanded once with a test nonce when the call is made, so a template that does not expand into a valid `http://` / `socks5://` URL (or that expands to CR / LF) fails `proxy_start` instead of the first connection. If an expansion fails later, the connection fails; the proxy never falls back to a direct dial.
+
+`rotation.policy` decides when a new URL is minted:
+- `per_request`: for every outbound TCP connection the proxy dials. An HTTP/2 upstream connection carries many streams, so its streams share one URL.
+- `per_connection`: once per client connection to the proxy; every upstream dial made for that client connection reuses it. Forgotten when the client disconnects.
+- `per_target_host`: once per upstream `host:port` for this listener (`example.com:443` and `example.com:8443` are different targets); every dial to that target reuses it, including keep-alive and HTTP/2 redials and plaintext `CONNECT` / SOCKS5 tunnels. An entry is kept for 1 hour, for at most 10,000 targets.
+- `sticky`: once for the listener, then reused for every dial.
+
+Setting `upstream_proxy` again (here or with `configure`) replaces the rotation and drops every remembered URL, so the next dial mints a new one; connections already open keep the URL they have. Restarting a listener with `proxy_start` without `upstream_proxy` resets it to the config file's `upstream_proxy` (direct when the file sets none), rotation included.
+
+The `proxy_start` result does not echo the upstream proxy. Read it back with `query` `status` → `listeners[]` (`upstream_proxy` for a fixed URL; `upstream_proxy_template` and `upstream_proxy_rotation_policy` for a rotation; the password in a URL or template is shown as `xxxxx`), or from the `configure` result when you set it there.
 
 ### tls_passthrough (array of strings, optional)
 Domain patterns that bypass TLS interception (no MITM). Useful for certificate-pinned services.
@@ -477,6 +494,18 @@ socks5 127.0.0.1 1080
 {
   "listen_addr": "127.0.0.1:8080",
   "upstream_proxy": "http://upstream:3128"
+}
+```
+
+### Start with a rotating upstream proxy
+A new session ID, and so a new exit IP, for every upstream connection:
+```json
+{
+  "listen_addr": "127.0.0.1:8080",
+  "upstream_proxy": {
+    "url_template": "http://session-§__nonce§:secret@residential.example:8000",
+    "rotation": {"policy": "per_request"}
+  }
 }
 ```
 
