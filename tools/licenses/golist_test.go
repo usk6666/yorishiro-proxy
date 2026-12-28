@@ -73,10 +73,14 @@ func TestGoList_ParsesRealOutput(t *testing.T) {
 // today. This makes `make test` a license gate: a dependency change that adds
 // or drops a module, or changes a license file's bytes, must update
 // licenses.txt in the same change.
+//
+// Only the Go half is checked here (verifyGo), so this stays a gate where
+// web/node_modules does not exist, as in CI's test job; the npm half has its
+// own repository test (TestRun_RepositoryNpmTableMatches).
 func TestRun_RepositoryTableMatches(t *testing.T) {
-	code, stdout, stderr := runTool(t, []string{"check", "-C", "../.."}, GoList, GoEnv, string(tableData))
-	if code != 0 {
-		t.Fatalf("check on the repository exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	var stderr strings.Builder
+	if _, ok := verifyGo(context.Background(), GoList, GoEnv, "../..", tableData, &stderr); !ok {
+		t.Fatalf("Go half of check on the repository failed\nstderr:\n%s", stderr.String())
 	}
 	inv, err := Collect(context.Background(), GoList, GoEnv, "../..", Targets)
 	if err != nil {

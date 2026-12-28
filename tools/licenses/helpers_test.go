@@ -80,11 +80,23 @@ func trow(module, rel, ids, content string) string {
 	return fmt.Sprintf("%s %s %s %s\n", module, rel, ids, sum(content))
 }
 
-// runTool runs the tool and returns exit code, stdout and stderr.
+// runTool runs the tool over the given Go half and a passing npm half
+// (goodNpm), and returns exit code, stdout and stderr. Unless args already
+// set -C, the npm fixture's dir is passed as -C after the subcommand; the
+// fake Go listers ignore it.
 func runTool(t *testing.T, args []string, list Lister, env Env, table string) (int, string, string) {
 	t.Helper()
+	dir, npm, npmTable := goodNpm(t)
+	hasC := false
+	for _, a := range args {
+		hasC = hasC || a == "-C"
+	}
+	if len(args) > 0 && !hasC {
+		args = append([]string{args[0], "-C", dir}, args[1:]...)
+	}
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), args, list, env, []byte(table), &stdout, &stderr)
+	code := run(context.Background(), args, sources{goList: list, goEnv: env, goTable: []byte(table),
+		npmList: npm, npmTable: []byte(npmTable)}, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
