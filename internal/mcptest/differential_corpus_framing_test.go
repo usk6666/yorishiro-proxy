@@ -100,6 +100,11 @@ func diffWantFramingProperty(t *testing.T, c DifferentialHTTP1Case) bool {
 			t.Errorf("want 2+ chunks and a trailer; got sizes %v, trailers %q", sizes, trailers)
 		}
 		diffWantLeadingZeroLastChunk(t, rq.Body)
+	case "request-chunked-data-line-bytes":
+		if !singleChunked(rq.header("Transfer-Encoding")) || len(rq.header("Content-Length")) != 0 {
+			t.Errorf("want Transfer-Encoding: chunked without Content-Length; got %q", req)
+		}
+		diffWantChunkDataLineBytes(t, rq.Body)
 	default:
 		return false
 	}
