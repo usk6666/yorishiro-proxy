@@ -115,7 +115,7 @@ npm:zod-to-json-schema LICENSE ISC 80d3168ad2f70f6f5bb2ab22b23414707abf6f0a39203
 # Build tools whose code is in dist/ (see distDevPackages). vite/LICENSE.md is Vite's MIT
 # text followed by the licenses of the code bundled into the vite package, as listed in
 # the file itself: Apache-2.0, BSD-2-Clause, CC0-1.0, ISC, MIT.
-npm:vite LICENSE.md MIT,Apache-2.0,BSD-2-Clause,CC0-1.0,ISC 08e33b877348f46a921426e3defcc97d010e720a20e21ebf008ce5d655d1e7aa
+npm:vite LICENSE.md MIT,Apache-2.0,BSD-2-Clause,CC0-1.0,ISC 6f406a29f2fb7082b2a912cd0a4da7f90f4e1fa8f2ab02db252b1c651b600435
 # npm:rolldown also stands for the CJS interop runtime compiled into the host-specific
 # @rolldown/binding-<os>-<arch> package (no license file of its own). THIRD-PARTY-LICENSE
 # holds MIT (rollup, esbuild, emnapi, ...), 0BSD (tslib), BSD-3-Clause (ieee754, qs) and
