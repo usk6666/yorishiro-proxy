@@ -93,7 +93,9 @@ Because gRPC-Web shares Message types with native gRPC, the same `resend_grpc` t
 // resend_grpc
 {
   "flow_id": "flow-abc-123",
-  "envelope_index": 0
+  "messages": [
+    {"payload": "CgZhZG1pbjE=", "body_encoding": "base64"}
+  ]
 }
 ```
 

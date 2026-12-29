@@ -102,7 +102,7 @@ Configure passthrough via the `configure` tool:
 ```json
 // configure
 {
-  "tls_passthrough": ["pinned.example.com", "*.internal.corp"]
+  "tls_passthrough": {"add": ["pinned.example.com", "*.internal.corp"]}
 }
 ```
 

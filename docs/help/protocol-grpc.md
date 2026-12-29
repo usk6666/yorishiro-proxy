@@ -170,16 +170,6 @@ The canonical Envelope.Protocol value for gRPC is `grpc`:
 }
 ```
 
-You can also filter by flow type to find streaming RPCs:
-
-```json
-// query
-{
-  "resource": "flows",
-  "filter": {"protocol": "grpc", "flow_type": "bidirectional"}
-}
-```
-
 ## Compression
 
 The Layer's compression policy is strict. v1 supports only `identity` (no-op) and `gzip` (compress/gzip). Any other `grpc-encoding` value on a `Compressed=true` LPM returns `*layer.StreamError{Code: ErrorProtocol}` from `Next` or `Send`.

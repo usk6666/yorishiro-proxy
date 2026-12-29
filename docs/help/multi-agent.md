@@ -195,7 +195,7 @@ Check current budget usage:
 
 ```json
 // security
-{"action": "get_budget"}
+{"action": "get_budget", "params": {}}
 ```
 
 ## Related pages

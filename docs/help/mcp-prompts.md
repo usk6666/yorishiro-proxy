@@ -38,10 +38,9 @@ Optional arguments (e.g. `verify-sqli.technique`, `audit-auth.low_priv_token`, `
 
 In an MCP host that surfaces prompts (e.g. Claude Code), the playbooks appear in the host's prompt picker. Pick one, fill in the required fields, and the host expands the prompt body into a single user message that drives the agent through the workflow.
 
-Programmatically, the call looks like this:
+Programmatically, this is the MCP `prompts/get` request, not a tool call. Its params name the prompt and pass its arguments:
 
 ```json
-// prompts/get
 {
   "name": "verify-idor",
   "arguments": {
@@ -84,12 +83,7 @@ The tool calls inside the playbooks use the same typed surface documented in [MC
 
 ## Discovering prompts from a custom MCP client
 
-If you are building a custom MCP client, the standard `prompts/list` call returns the full catalogue (name, title, description, and argument schema). Use this to populate your UI's prompt picker or to enumerate which arguments need to be collected before issuing `prompts/get`.
-
-```json
-// prompts/list
-{}
-```
+If you are building a custom MCP client, the standard `prompts/list` call returns the full catalogue (name, title, description, and argument schema). Use this to populate your UI's prompt picker or to enumerate which arguments need to be collected before issuing `prompts/get`. Like `prompts/get`, it is an MCP request, not a tool call, and it takes no params.
 
 The MCP server advertises the `prompts: {listChanged: true}` capability on connect.
 

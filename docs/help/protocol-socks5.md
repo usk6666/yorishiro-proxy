@@ -129,8 +129,7 @@ Per-listener authentication is also supported -- you can configure different cre
 ```json
 // proxy_start
 {
-  "listen_addr": "127.0.0.1:1080",
-  "protocol": "socks5"
+  "listen_addr": "127.0.0.1:1080"
 }
 ```
 

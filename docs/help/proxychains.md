@@ -23,8 +23,7 @@ Start a dedicated SOCKS5 listener on port 1080:
 ```json
 // proxy_start
 {
-  "listen_addr": "127.0.0.1:1080",
-  "protocols": ["SOCKS5"]
+  "listen_addr": "127.0.0.1:1080"
 }
 ```
 
@@ -40,8 +39,7 @@ You can run the SOCKS5 listener alongside an HTTP proxy listener. yorishiro-prox
 ```json
 // proxy_start
 {
-  "listen_addr": "127.0.0.1:1080",
-  "protocols": ["SOCKS5"]
+  "listen_addr": "127.0.0.1:1080"
 }
 ```
 
@@ -55,7 +53,6 @@ Limit which traffic is recorded:
 // proxy_start
 {
   "listen_addr": "127.0.0.1:1080",
-  "protocols": ["SOCKS5"],
   "capture_scope": {
     "includes": [{"hostname": "target.example.com"}]
   }
@@ -160,7 +157,6 @@ You can also set authentication when starting the listener:
 // proxy_start
 {
   "listen_addr": "127.0.0.1:1080",
-  "protocols": ["SOCKS5"],
   "socks5_auth": "password",
   "socks5_username": "proxyuser",
   "socks5_password": "proxypass"
@@ -198,8 +194,7 @@ To confirm that traffic is being intercepted and recorded correctly, run a simpl
 ```json
 // proxy_start
 {
-  "listen_addr": "127.0.0.1:1080",
-  "protocols": ["SOCKS5"]
+  "listen_addr": "127.0.0.1:1080"
 }
 ```
 
@@ -279,7 +274,6 @@ You can chain proxychains through yorishiro-proxy and then to a corporate proxy:
 // proxy_start
 {
   "listen_addr": "127.0.0.1:1080",
-  "protocols": ["SOCKS5"],
   "upstream_proxy": "http://corporate-proxy:3128"
 }
 ```
