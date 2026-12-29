@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -399,4 +400,62 @@ func TestDocsSection_DocsTopicDocumentsSearch(t *testing.T) {
 	if !strings.Contains(renderDocsIndex(), "search=") {
 		t.Error("the MCP index header does not mention search")
 	}
+}
+
+// TestDocsSearch_InvalidUTF8TermIsAnError: the offline CLI passes os.Args
+// straight through, so a term that is not valid UTF-8 must come back as an
+// error rather than a panic from regexp compilation.
+func TestDocsSearch_InvalidUTF8TermIsAnError(t *testing.T) {
+	for _, term := range []string{"\xff", "ab\xc3", "\xed\xa0\x80"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("DocsSearch(%q) panicked: %v", term, r)
+				}
+			}()
+			if _, err := DocsSearch("", term); err == nil {
+				t.Errorf("DocsSearch(%q) returned no error", term)
+			}
+		}()
+	}
+}
+
+// TestDocsSearch_DuplicateHeadingHitIsMarked: section= resolves a heading
+// shared by several sections to the first one, so a hit under a later
+// duplicate must say so instead of pointing at a section that does not
+// contain it. A hit under the first occurrence is not marked.
+func TestDocsSearch_DuplicateHeadingHitIsMarked(t *testing.T) {
+	const doc = "# T\n\n## Usage Examples\n\nalpha one\n\n## Other\n\n## usage examples\n\nalpha two\n"
+	var hits []DocsSearchHit
+	searchDocsDocument("synthetic", doc, regexpForDocsSearchTest(t, "alpha"), &hits)
+	if len(hits) != 2 {
+		t.Fatalf("hits = %+v, want 2", hits)
+	}
+	rendered := RenderDocsSearchHits(DocsSearchResult{Query: "alpha", Hits: hits, Total: len(hits)})
+	var first, second string
+	for _, line := range strings.Split(rendered, "\n") {
+		if !strings.HasPrefix(line, "- **") {
+			continue
+		}
+		if first == "" {
+			first = line
+		} else {
+			second = line
+		}
+	}
+	if strings.Contains(first, "shared by") {
+		t.Errorf("hit under the first occurrence is marked: %q", first)
+	}
+	if !strings.Contains(second, "shared by 2 sections") {
+		t.Errorf("hit under the later duplicate is not marked as shared by 2 sections: %q", second)
+	}
+	// The mark must name the escape hatch: the whole topic contains the hit.
+	if !strings.Contains(second, `docs(topic="synthetic")`) {
+		t.Errorf("duplicate-heading mark does not point at the whole topic: %q", second)
+	}
+}
+
+func regexpForDocsSearchTest(t *testing.T, term string) *regexp.Regexp {
+	t.Helper()
+	return regexp.MustCompile("(?i)" + regexp.QuoteMeta(term))
 }
