@@ -319,8 +319,8 @@ Each plugin also carries `fail_open_count` (always present) and, once non-zero, 
 ```json
 // query
 {"resource": "config"}
-// → response.capture_scope = {"includes":[…], "excludes":[…]}
 ```
+The active scope is in `capture_scope` of the response: `{"includes": [...], "excludes": [...]}`.
 
 ## SOCKS5 / proxychains Workflow
 
@@ -443,7 +443,7 @@ Matching traffic is still sent. Each match is recorded as a stream tag `safety_l
 ### Verify active rules at runtime
 ```json
 // security
-{"action": "get_safety_filter"}
+{"action": "get_safety_filter", "params": {}}
 ```
 Returns the list of compiled rules, their targets, actions, and whether SafetyFilter is enabled. Rules are immutable at runtime.
 
