@@ -128,7 +128,7 @@ type resendGRPCResult struct {
 	// USK-923 follows with a "proto-json round-trip drops N unknown field
 	// bytes" warning when the source flow's bytes (looked up via
 	// input.FlowID) contained fields not in the registered schema; the
-	// lossy edge is documented in help_grpc_schema.md.
+	// lossy edge is documented in docs/help/grpc_schema.md.
 	Warnings []string `json:"warnings,omitempty"`
 }
 

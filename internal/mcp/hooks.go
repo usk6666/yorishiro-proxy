@@ -69,7 +69,7 @@ const (
 	// reused for cross-protocol macro portability; the value-DOMAIN is
 	// protocol-specific and operators specifying run_interval=on_status
 	// must supply codes appropriate to the fuzz tool they invoke. See
-	// help_fuzz_grpc.md for the canonical gRPC status mapping.
+	// docs/help/fuzz_grpc.md for the canonical gRPC status mapping.
 
 	// macroResponseStatusMessageKey is the kvStore key receiving the
 	// gRPC end trailer's status_message field as a verbatim string. Empty

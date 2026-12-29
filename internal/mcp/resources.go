@@ -2,14 +2,17 @@ package mcp
 
 import (
 	"context"
-	"embed"
 	"fmt"
 
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/usk6666/yorishiro-proxy/docs/help"
 )
 
-//go:embed resources/*.md
-var resourcesFS embed.FS
+// resourcesFS is the help corpus, docs/help/*.md, embedded by the docs/help
+// package (go:embed cannot reach outside this package's directory). Files sit
+// at the FS root, named <topic>.md.
+var resourcesFS = help.FS
 
 // resourceDef defines a single MCP resource to register.
 type resourceDef struct {
@@ -17,7 +20,7 @@ type resourceDef struct {
 	name        string
 	description string
 	mimeType    string
-	filename    string // path within the embedded FS (e.g. "resources/help_query.md")
+	filename    string // path within the embedded FS (e.g. "query.md")
 
 	// topic is the docs-tool topic name for this resource — the value an
 	// agent passes as docs(topic=...).
@@ -38,7 +41,7 @@ var helpResources = []resourceDef{
 		topic:       "getting-started",
 		description: "End-to-end first session: MCP setup, proxy_start, CA certificate install, first capture, inspect, replay.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_getting-started.md",
+		filename:    "getting-started.md",
 	},
 	{
 		uri:         "yorishiro://help/proxy_start",
@@ -46,7 +49,7 @@ var helpResources = []resourceDef{
 		topic:       "proxy_start",
 		description: "Full parameter documentation and usage examples for the proxy_start tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_proxy_start.md",
+		filename:    "proxy_start.md",
 	},
 	{
 		uri:         "yorishiro://help/proxy_stop",
@@ -54,7 +57,7 @@ var helpResources = []resourceDef{
 		topic:       "proxy_stop",
 		description: "Documentation for the proxy_stop tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_proxy_stop.md",
+		filename:    "proxy_stop.md",
 	},
 	{
 		uri:         "yorishiro://help/query",
@@ -62,7 +65,7 @@ var helpResources = []resourceDef{
 		topic:       "query",
 		description: "Resource list, filter syntax, and usage examples for the query tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_query.md",
+		filename:    "query.md",
 	},
 	{
 		uri:         "yorishiro://help/manage",
@@ -70,7 +73,7 @@ var helpResources = []resourceDef{
 		topic:       "manage",
 		description: "Action list, parameter syntax, and usage examples for the manage tool (delete_flows, export_flows, import_flows, regenerate_ca_cert).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_manage.md",
+		filename:    "manage.md",
 	},
 	{
 		uri:         "yorishiro://help/macro",
@@ -78,7 +81,7 @@ var helpResources = []resourceDef{
 		topic:       "macro",
 		description: "Action list, parameter syntax, and usage examples for the macro tool (define_macro, run_macro, delete_macro).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_macro.md",
+		filename:    "macro.md",
 	},
 	{
 		uri:         "yorishiro://help/intercept",
@@ -86,7 +89,7 @@ var helpResources = []resourceDef{
 		topic:       "intercept",
 		description: "Action list, parameter syntax, and usage examples for the intercept tool (release, modify_and_forward, drop).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_intercept.md",
+		filename:    "intercept.md",
 	},
 	{
 		uri:         "yorishiro://help/configure",
@@ -94,7 +97,7 @@ var helpResources = []resourceDef{
 		topic:       "configure",
 		description: "Operation types, merge/replace syntax, and usage examples for the configure tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_configure.md",
+		filename:    "configure.md",
 	},
 	{
 		uri:         "yorishiro://help/examples",
@@ -102,7 +105,7 @@ var helpResources = []resourceDef{
 		topic:       "examples",
 		description: "Common vulnerability assessment workflow examples using yorishiro-proxy.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_examples.md",
+		filename:    "examples.md",
 	},
 	{
 		uri:         "yorishiro://help/security",
@@ -110,7 +113,7 @@ var helpResources = []resourceDef{
 		topic:       "security",
 		description: "Two-layer target scope architecture, action syntax, and usage examples for the security tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_security.md",
+		filename:    "security.md",
 	},
 	{
 		uri:         "yorishiro://help/resend_http",
@@ -118,7 +121,7 @@ var helpResources = []resourceDef{
 		topic:       "resend_http",
 		description: "Parameter documentation and examples for the resend_http tool (HTTPMessage-typed HTTP resend).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_resend_http.md",
+		filename:    "resend_http.md",
 	},
 	{
 		uri:         "yorishiro://help/resend_ws",
@@ -126,7 +129,7 @@ var helpResources = []resourceDef{
 		topic:       "resend_ws",
 		description: "Parameter documentation and examples for the resend_ws tool (WSMessage-typed WebSocket frame resend).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_resend_ws.md",
+		filename:    "resend_ws.md",
 	},
 	{
 		uri:         "yorishiro://help/resend_grpc",
@@ -134,7 +137,7 @@ var helpResources = []resourceDef{
 		topic:       "resend_grpc",
 		description: "Parameter documentation and examples for the resend_grpc tool (GRPCStart/Data/End-typed gRPC RPC resend).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_resend_grpc.md",
+		filename:    "resend_grpc.md",
 	},
 	{
 		uri:         "yorishiro://help/resend_raw",
@@ -142,7 +145,7 @@ var helpResources = []resourceDef{
 		topic:       "resend_raw",
 		description: "Parameter documentation and examples for the resend_raw tool (RawMessage-typed byte payload resend).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_resend_raw.md",
+		filename:    "resend_raw.md",
 	},
 	{
 		uri:         "yorishiro://help/fuzz_http",
@@ -150,7 +153,7 @@ var helpResources = []resourceDef{
 		topic:       "fuzz_http",
 		description: "Parameter documentation, position path syntax, and examples for the fuzz_http tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_fuzz_http.md",
+		filename:    "fuzz_http.md",
 	},
 	{
 		uri:         "yorishiro://help/fuzz_ws",
@@ -158,7 +161,7 @@ var helpResources = []resourceDef{
 		topic:       "fuzz_ws",
 		description: "Parameter documentation, position path syntax, and examples for the fuzz_ws tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_fuzz_ws.md",
+		filename:    "fuzz_ws.md",
 	},
 	{
 		uri:         "yorishiro://help/fuzz_grpc",
@@ -166,7 +169,7 @@ var helpResources = []resourceDef{
 		topic:       "fuzz_grpc",
 		description: "Parameter documentation, position path syntax, and examples for the fuzz_grpc tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_fuzz_grpc.md",
+		filename:    "fuzz_grpc.md",
 	},
 	{
 		uri:         "yorishiro://help/fuzz_raw",
@@ -174,7 +177,7 @@ var helpResources = []resourceDef{
 		topic:       "fuzz_raw",
 		description: "Parameter documentation, position path syntax, and examples for the fuzz_raw tool (HTTP request smuggling fuzzer).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_fuzz_raw.md",
+		filename:    "fuzz_raw.md",
 	},
 	{
 		uri:         "yorishiro://help/plugin_introspect",
@@ -182,7 +185,7 @@ var helpResources = []resourceDef{
 		topic:       "plugin_introspect",
 		description: "Documentation and example output for the plugin_introspect tool.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_plugin_introspect.md",
+		filename:    "plugin_introspect.md",
 	},
 	{
 		uri:         "yorishiro://help/grpc_schema",
@@ -190,7 +193,7 @@ var helpResources = []resourceDef{
 		topic:       "grpc_schema",
 		description: "Action list, parameter syntax, descriptor-set requirements, and usage examples for the grpc_schema tool (register, list, unregister, clear).",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_grpc_schema.md",
+		filename:    "grpc_schema.md",
 	},
 	{
 		uri:         "yorishiro://help/template-syntax",
@@ -198,7 +201,7 @@ var helpResources = []resourceDef{
 		topic:       "template-syntax",
 		description: "Where the §var§ KV Store template syntax is expanded, and which tool parameters accept it.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_template-syntax.md",
+		filename:    "template-syntax.md",
 	},
 	{
 		uri:         "yorishiro://help/docs",
@@ -206,7 +209,7 @@ var helpResources = []resourceDef{
 		topic:       "docs",
 		description: "How the docs tool itself works: the topic index, section slicing, and the error paths.",
 		mimeType:    "text/markdown",
-		filename:    "resources/help_docs.md",
+		filename:    "docs.md",
 	},
 }
 

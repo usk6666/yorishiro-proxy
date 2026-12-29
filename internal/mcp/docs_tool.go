@@ -3,7 +3,7 @@
 //
 // # Why a tool and not just a resource
 //
-// The help documents in internal/mcp/resources/ have always been registered
+// The help documents in docs/help/ have always been registered
 // as MCP resources (yorishiro://help/<topic>). In practice that is a dead
 // end: Claude Code and most other MCP hosts never fetch a resource unless a
 // human explicitly selects it, so an agent that needs the reference has no
@@ -13,7 +13,7 @@
 //
 // tools/list, by contrast, is always in the model's context. The docs tool is
 // therefore an additional entrance to the same single source of truth — the
-// embedded resources/*.md files reached via helpResources — not a second copy
+// embedded docs/help/*.md files reached via helpResources — not a second copy
 // and not a replacement. registerResources() still registers every document
 // as a resource for backward compatibility.
 package mcp
@@ -253,7 +253,7 @@ func (s *Server) registerDocs() {
 // principle #7 scopes the Output Filter to recorded wire data on its way to
 // the AI agent; these are static in-repo authored documents with no
 // wire-controlled content. Applying it would actively corrupt them:
-// help_security.md documents the PII presets using sample card numbers and
+// docs/help/security.md documents the PII presets using sample card numbers and
 // e-mail addresses, which the credit-card and email presets would mask —
 // redacting the very documentation that explains the masking.
 func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input docsInput) (*gomcp.CallToolResult, any, error) {

@@ -126,7 +126,7 @@ func validateResendRawInput(input *resendRawInput) error {
 // the bare `:port` form was an implicit localhost dial that NO
 // `hostname`-bearing rule could ever match, because validateTargetRules
 // requires a non-empty hostname. Both raw tools document "Explicit port
-// required" (`resend_raw.go`, `fuzz_raw.go`, `help_resend_raw.md`) and
+// required" (`resend_raw.go`, `fuzz_raw.go`, `docs/help/resend_raw.md`) and
 // neither ever documented the bare form, so rejecting it enforces the stated
 // contract rather than changing it.
 func validateRawTargetAddr(addr string) error {

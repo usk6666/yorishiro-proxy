@@ -112,7 +112,7 @@ type fuzzGRPCInput struct {
 	// gRPC-specific status domain: __response_status carries the gRPC
 	// status code (0 = OK, 1..16 = canonical gRPC error codes per
 	// google.golang.org/grpc/codes), NOT an HTTP status. RunInterval
-	// on_status matches against this domain — see help_fuzz_grpc.md for
+	// on_status matches against this domain — see docs/help/fuzz_grpc.md for
 	// the canonical code-to-name mapping.
 	PreMacro  *MacroConfig `json:"pre_macro,omitempty" jsonschema:"pre macro hook executed before a variant's dial. scope=iteration (default; fires once per variant) | job (fires once before the variant loop; extracts shared with every variant). on_error: skip|abort|continue (default skip). For scope=job, skip returns a successful job result with completed_variants=0 and stopped_reason set"`
 	PostMacro *MacroConfig `json:"post_macro,omitempty" jsonschema:"post macro hook executed after a variant's end-trailer is received. scope=iteration (default; fires once per variant against gRPC-specific __response_* reserved keys: __response_status (gRPC 0-16 domain), __response_status_message, __response_body (capped 64KiB), __response_message_count, __response_total_bytes) | job (fires once after the variant loop completes; no __response_* keys, since there is no single response). on_error: skip|abort|continue (default skip)"`

@@ -36,7 +36,7 @@ import (
 )
 
 // TestE2E_USK879_AgentScope_BlocksCONNECTRelayedTraffic exercises the
-// HTTPS-via-CONNECT path. Spec wire shape (help_security.md): the proxy
+// HTTPS-via-CONNECT path. Spec wire shape (docs/help/security.md): the proxy
 // refuses the tunnel with "HTTP/1.1 403 Forbidden" and body
 // "yorishiro-proxy: target blocked by scope", then closes the connection;
 // no upstream dial occurs (USK-1246).
@@ -107,7 +107,7 @@ func TestE2E_USK879_AgentScope_BlocksCONNECTRelayedTraffic(t *testing.T) {
 	}
 	reply := string(got)
 	if !strings.HasPrefix(reply, "HTTP/1.1 403 Forbidden\r\n") {
-		t.Errorf("CONNECT reply = %q, want 403 Forbidden per help_security.md spec", reply)
+		t.Errorf("CONNECT reply = %q, want 403 Forbidden per docs/help/security.md spec", reply)
 	}
 	if !strings.Contains(reply, "yorishiro-proxy: target blocked by scope") {
 		t.Errorf("CONNECT reply = %q, want body naming the scope gate", reply)
@@ -123,7 +123,7 @@ func TestE2E_USK879_AgentScope_BlocksCONNECTRelayedTraffic(t *testing.T) {
 // TestE2E_USK879_AgentScope_BlocksPlainHTTPForwardRelayedTraffic exercises
 // the plain-HTTP forward proxy path. Spec wire shape: the proxy returns
 // "HTTP/1.1 403 Forbidden" with body "yorishiro-proxy: target blocked by
-// scope" (help_security.md deny manifestation).
+// scope" (docs/help/security.md deny manifestation).
 func TestE2E_USK879_AgentScope_BlocksPlainHTTPForwardRelayedTraffic(t *testing.T) {
 	sinkAddr, sinkHits := startSinkholeUpstream(t)
 
@@ -154,7 +154,7 @@ func TestE2E_USK879_AgentScope_BlocksPlainHTTPForwardRelayedTraffic(t *testing.T
 	defer resp.Body.Close()
 
 	if resp.StatusCode != gohttp.StatusForbidden {
-		t.Errorf("plain HTTP forward status = %d, want %d per help_security.md spec",
+		t.Errorf("plain HTTP forward status = %d, want %d per docs/help/security.md spec",
 			resp.StatusCode, gohttp.StatusForbidden)
 	}
 

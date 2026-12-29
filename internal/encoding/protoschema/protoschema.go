@@ -12,7 +12,7 @@
 //     boundary; the wire bytes (Envelope.Raw, Flow.Body) are never mutated.
 //   - protojson.Marshal drops unknown fields, so a decode→edit→encode
 //     round-trip via Encode is LOSSY for any field not in the registered
-//     schema. Callers must surface this caveat (help_grpc_schema.md +
+//     schema. Callers must surface this caveat (docs/help/grpc_schema.md +
 //     a non-fatal warning on resend when the source flow had unknowns).
 //   - Attacker-controlled descriptor bytes are bounded by
 //     MaxDescriptorSetBytes (16 MiB) before any protoreflect call, and
