@@ -2,7 +2,7 @@
 
 yorishiro-proxy records gRPC-Web traffic with a dedicated Layer (`internal/layer/grpcweb/`). gRPC-Web is the browser-facing variant of gRPC: instead of relying on HTTP/2 trailers (which most browsers cannot reach from JavaScript), it embeds the trailer block as a final length-prefixed frame inside the HTTP body and rides on either HTTP/1.1 or HTTP/2.
 
-L7 structured view: yes. L4 raw bytes: yes (via HTTP/1.x or HTTP/2). The Layer parses the framing and yields the same `GRPCStartMessage` / `GRPCDataMessage` / `GRPCEndMessage` envelope types as the [native gRPC Layer](grpc.md), so intercept rules and tooling that type-switch on `env.Message` are shared between the two transports.
+L7 structured view: yes. L4 raw bytes: yes (via HTTP/1.x or HTTP/2). The Layer parses the framing and yields the same `GRPCStartMessage` / `GRPCDataMessage` / `GRPCEndMessage` envelope types as the [native gRPC Layer](protocol-grpc.md), so intercept rules and tooling that type-switch on `env.Message` are shared between the two transports.
 
 ## Why gRPC-Web needs a separate Layer
 
@@ -107,8 +107,8 @@ The Layer reuses the original `Envelope.Protocol` to pick the correct wire forma
 
 ## Related pages
 
-- [gRPC](grpc.md) — native gRPC over HTTP/2 sharing the same Message types
-- [HTTP/1.x](http.md) — one of the underlying transports
-- [HTTP/2](http2.md) — the other underlying transport (folded by `httpaggregator/`)
-- [resend_grpc](../tools/resend-grpc.md) — replay an envelope (gRPC-Web reuses the gRPC tools)
-- [fuzz_grpc](../tools/fuzz-grpc.md) — mutate and replay envelopes (gRPC-Web reuses the gRPC tools)
+- [protocol-grpc](protocol-grpc.md) — native gRPC over HTTP/2 sharing the same Message types
+- [protocol-http](protocol-http.md) — one of the underlying transports
+- [protocol-http2](protocol-http2.md) — the other underlying transport (folded by `httpaggregator/`)
+- [resend_grpc](resend_grpc.md) — replay an envelope (gRPC-Web reuses the gRPC tools)
+- [fuzz_grpc](fuzz_grpc.md) — mutate and replay envelopes (gRPC-Web reuses the gRPC tools)

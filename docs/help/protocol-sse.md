@@ -8,7 +8,7 @@ L7 structured view: yes. L4 raw bytes: yes. Per-event envelopes flow through a s
 
 SSE detection happens at the HTTP response level. When the upstream server returns a response with `Content-Type: text/event-stream`, the connector swaps the response Channel into the SSE Layer. The MIME type check ignores parameters like `charset`, so `text/event-stream; charset=utf-8` is also detected. The SSE Layer itself contains no detection logic — it is a Channel adapter.
 
-SSE is not a separate transport — it rides on top of HTTP/1.x (or HTTPS via MITM). The request phase flows through the [HTTP/1.x](http.md) Layer normally, and the response side switches to event-level streaming.
+SSE is not a separate transport — it rides on top of HTTP/1.x (or HTTPS via MITM). The request phase flows through the [HTTP/1.x](protocol-http.md) Layer normally, and the response side switches to event-level streaming.
 
 ```
 Client ──HTTP Request──> yorishiro-proxy ──HTTP Request──> Upstream Server
@@ -101,7 +101,7 @@ Unmodified events are recorded as a single message without variant metadata.
 
 ## Plugin hooks
 
-The SSE Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(sse, on_event, pre)` to observe each event envelope before intercept. See the [Plugin hook reference](../plugins/hook-reference.md) for the full surface.
+The SSE Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(sse, on_event, pre)` to observe each event envelope before intercept. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
 
 ## Safety filter
 
@@ -182,11 +182,11 @@ The Output Filter does not touch the wire; it masks data only when an MCP tool r
 
 ## TCP-forward dispatch
 
-SSE is also a valid operator-declared `protocol` value on a `tcp_forwards` entry (USK-913). Setting `protocol: "sse"` on a forward declares that the upstream returns a streaming `text/event-stream` response, mirroring `"websocket"` as the declared expectation that the request initiates an RFC 6455 Upgrade. The dispatcher then routes the connection through the SSE Layer the same way a CONNECT-MITM stream would be. See [proxy_start TCP forwards](../tools/proxy-start.md#tcp_forwards).
+SSE is also a valid operator-declared `protocol` value on a `tcp_forwards` entry (USK-913). Setting `protocol: "sse"` on a forward declares that the upstream returns a streaming `text/event-stream` response, mirroring `"websocket"` as the declared expectation that the request initiates an RFC 6455 Upgrade. The dispatcher then routes the connection through the SSE Layer the same way a CONNECT-MITM stream would be. See [proxy_start TCP forwards](proxy_start.md#tcp_forwards-object-optional).
 
 ## Intercept hold-timeout
 
-SSE inherits the per-protocol intercept hold-timeout override system (USK-855). The built-in default for `sse` is **60 s** (raised from the 8 s global default in USK-855 / #860), giving operators a realistic review window before the upstream's idle timer fires. Configure overrides via [`configure.intercept_queue.protocol_overrides`](../tools/configure.md#intercept_queue).
+SSE inherits the per-protocol intercept hold-timeout override system (USK-855). The built-in default for `sse` is **60 s** (raised from the 8 s global default in USK-855 / #860), giving operators a realistic review window before the upstream's idle timer fires. Configure overrides via [`configure.intercept_queue.protocol_overrides`](configure.md#intercept_queue-object-optional).
 
 ## Limitations
 
@@ -196,8 +196,8 @@ SSE inherits the per-protocol intercept hold-timeout override system (USK-855). 
 
 ## Related pages
 
-- [HTTP/1.x](http.md) -- the HTTP transport that SSE rides on
-- [HTTPS MITM](https-mitm.md) -- SSE over HTTPS connections
-- [Intercept](../features/intercept.md) -- intercept rules and the review queue
-- [SafetyFilter](../features/safety-filter.md) -- output filter rules for PII masking
-- [Plugin hook reference](../plugins/hook-reference.md) -- detailed hook documentation
+- [protocol-http](protocol-http.md) -- the HTTP transport that SSE rides on
+- [protocol-https-mitm](protocol-https-mitm.md) -- SSE over HTTPS connections
+- [intercept](intercept.md) -- intercept rules and the review queue
+- [security](security.md) -- output filter rules for PII masking
+- [plugin-hooks](plugin-hooks.md) -- detailed hook documentation

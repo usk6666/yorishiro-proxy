@@ -2,7 +2,7 @@
 
 The Resender page lets you edit and resend captured requests over HTTP, WebSocket, gRPC, and raw TCP. Each send goes through the matching typed MCP tool (`resend_http`, `resend_ws`, `resend_grpc`, or `resend_raw`).
 
-![Resender](../images/webui_resender.png)
+![Resender](images/webui_resender.png)
 
 ## Loading a flow
 
@@ -64,7 +64,7 @@ Switching modes clears the row's fields. A row with an empty `json_path` (or emp
 
 #### Hooks
 
-When macros are defined, a **Hooks** section appears. It is currently **suspended**: the typed `resend_http` tool doesn't accept hooks yet, so the editor is shown greyed out and its values are not sent. To run a macro around a resend, call the [`macro`](../tools/macro.md) tool directly or use `fuzz_http` hooks.
+When macros are defined, a **Hooks** section appears. It is currently **suspended**: the typed `resend_http` tool doesn't accept hooks yet, so the editor is shown greyed out and its values are not sent. To run a macro around a resend, call the [`macro`](../help/macro.md) tool directly or use `fuzz_http` hooks.
 
 #### Actions
 
@@ -173,5 +173,4 @@ Click an entry to open the corresponding flow on the [Flow detail](flows.md) pag
 
 ## Related pages
 
-- [Resender feature](../features/resender.md) -- Detailed resender documentation
-- [resend_http](../tools/resend-http.md), [resend_ws](../tools/resend-ws.md), [resend_grpc](../tools/resend-grpc.md), [resend_raw](../tools/resend-raw.md) -- typed per-protocol resend MCP tools
+- [resend_http](../help/resend_http.md), [resend_ws](../help/resend_ws.md), [resend_grpc](../help/resend_grpc.md), [resend_raw](../help/resend_raw.md) -- typed per-protocol resend MCP tools

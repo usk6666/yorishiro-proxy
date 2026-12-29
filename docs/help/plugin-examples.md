@@ -2,7 +2,7 @@
 
 Ready-to-use Starlark plugins for common scenarios. Each example is a complete script body — drop it into a `.star` file, point a `plugins[]` config entry at it, and restart the proxy.
 
-For the syntax of `register_hook`, the `msg` mutation API, and the sandbox modules, see [Writing plugins](writing-plugins.md).
+For the syntax of `register_hook`, the `msg` mutation API, and the sandbox modules, see [Writing plugins](plugin-writing.md).
 
 ## Add an Authorization header on outbound HTTP
 
@@ -145,6 +145,6 @@ The Layer releases the transaction scope at terminal-state transitions; after re
 
 ## See also
 
-- [Writing plugins](writing-plugins.md) — `register_hook`, mutation API, sandbox modules.
-- [Hook reference](hook-reference.md) — The 17-entry surface table.
-- [Data map reference](data-map-reference.md) — Per-protocol `msg` dict shape.
+- [plugin-writing](plugin-writing.md) — `register_hook`, mutation API, sandbox modules.
+- [plugin-hooks](plugin-hooks.md) — The 17-entry surface table.
+- [plugin-data](plugin-data.md) — Per-protocol `msg` dict shape.

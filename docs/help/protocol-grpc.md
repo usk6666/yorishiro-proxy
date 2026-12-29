@@ -17,7 +17,7 @@ gRPC uses HTTP/2 as its transport. Detection lives in the connector's `dispatchH
 - `application/grpc+json`
 - Any value matching `application/grpc+*`
 
-When a matching content type is found, the connector wraps the stream Channel with the gRPC Layer instead of the [HTTPAggregator](http2.md). The gRPC Layer itself contains no detection logic — it is a strict upper-layer boundary.
+When a matching content type is found, the connector wraps the stream Channel with the gRPC Layer instead of the [HTTPAggregator](protocol-http2.md). The gRPC Layer itself contains no detection logic — it is a strict upper-layer boundary.
 
 ## Service and method extraction
 
@@ -154,7 +154,7 @@ The proxy extracts the gRPC status from trailers (or response headers for traile
 
 ## Plugin hooks
 
-The gRPC Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(grpc, on_data, pre)` to observe each `GRPCDataMessage` envelope before intercept. See the [Plugin hook reference](../plugins/hook-reference.md) for the full surface.
+The gRPC Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(grpc, on_data, pre)` to observe each `GRPCDataMessage` envelope before intercept. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
 
 A per-session transaction context (`ctx.transaction_state`) is shared across all hook dispatches within the same gRPC session, allowing plugins to correlate Start / Data / End envelopes.
 
@@ -186,12 +186,12 @@ The Layer's compression policy is strict. v1 supports only `identity` (no-op) an
 
 ## Schema-aware decode and encode
 
-Out of the box the gRPC Layer treats payloads as opaque bytes. When you register a `.proto` schema for a `(service, method)` pair via the [`grpc_schema`](../tools/grpc-schema.md) MCP tool, two paths gain real protobuf awareness:
+Out of the box the gRPC Layer treats payloads as opaque bytes. When you register a `.proto` schema for a `(service, method)` pair via the [`grpc_schema`](grpc_schema.md) MCP tool, two paths gain real protobuf awareness:
 
 - **Decode (`query`)** -- matching `GRPCDataMessage` bodies are decoded via `protoreflect.DynamicMessage` + `protojson` with real field names, and `body_decoded_encoding="proto-json"` is set on the response. Parse failure falls back to the schemaless path and surfaces a `proto_schema_mismatch` anomaly (USK-923).
 - **Encode (`resend_grpc`)** -- `body_encoding="proto-json"` parses the payload JSON against the registered input descriptor, encodes it to proto wire bytes, and LPM-frames it.
 
-Without a registered schema, gRPC payloads fall back to **schemaless decode**: a synthetic-key JSON via `internal/encoding/protobuf` (`body_decoded_encoding="proto-schemaless-json"`, USK-922). The schemaless path is lossless for unknown fields and extensions; the schema-aware path is more readable but drops fields not in the descriptor. See [grpc_schema -- Lossy round-trip](../tools/grpc-schema.md#lossy-round-trip-warning) for the round-trip semantics.
+Without a registered schema, gRPC payloads fall back to **schemaless decode**: a synthetic-key JSON via `internal/encoding/protobuf` (`body_decoded_encoding="proto-schemaless-json"`, USK-922). The schemaless path is lossless for unknown fields and extensions; the schema-aware path is more readable but drops fields not in the descriptor. See [grpc_schema -- Lossy round-trip](grpc_schema.md#lossy-round-trip) for the round-trip semantics.
 
 Schemas can be registered three ways:
 
@@ -205,16 +205,16 @@ The reflection chatter from `discover` is **not** recorded as a Flow (control-pl
 
 ## Limitations
 
-- **HTTP/2 only** -- this Layer handles gRPC over HTTP/2. For browser-style gRPC over HTTP/1.x or HTTP/2 see [gRPC-Web](grpc-web.md)
+- **HTTP/2 only** -- this Layer handles gRPC over HTTP/2. For browser-style gRPC over HTTP/1.x or HTTP/2 see [gRPC-Web](protocol-grpc-web.md)
 - **Compression algorithms** -- only `identity` and `gzip` are supported; other `grpc-encoding` values surface as a stream error
 - **Reassembly cap** -- LPMs exceeding `MaxGRPCMessageSize` (254 MiB) on the wire or after gunzip are rejected with a `*layer.StreamError`
 
 ## Related pages
 
-- [HTTP/2](http2.md) -- the transport layer for gRPC
-- [gRPC-Web](grpc-web.md) -- browser-style gRPC sharing the same `GRPCStart`/`Data`/`End` Message types
-- [HTTPS MITM](https-mitm.md) -- TLS interception for gRPC over TLS
-- [resend_grpc](../tools/resend-grpc.md) -- replay a gRPC envelope
-- [fuzz_grpc](../tools/fuzz-grpc.md) -- mutate and replay gRPC envelopes
-- [grpc_schema](../tools/grpc-schema.md) -- register `.proto` schemas for protojson decode/encode
-- [Plugin hook reference](../plugins/hook-reference.md) -- full hook documentation
+- [protocol-http2](protocol-http2.md) -- the transport layer for gRPC
+- [protocol-grpc-web](protocol-grpc-web.md) -- browser-style gRPC sharing the same `GRPCStart`/`Data`/`End` Message types
+- [protocol-https-mitm](protocol-https-mitm.md) -- TLS interception for gRPC over TLS
+- [resend_grpc](resend_grpc.md) -- replay a gRPC envelope
+- [fuzz_grpc](fuzz_grpc.md) -- mutate and replay gRPC envelopes
+- [grpc_schema](grpc_schema.md) -- register `.proto` schemas for protojson decode/encode
+- [plugin-hooks](plugin-hooks.md) -- full hook documentation

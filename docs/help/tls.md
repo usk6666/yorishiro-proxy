@@ -64,18 +64,20 @@ Anti-bot frontends also fingerprint a client's HTTP/2 behavior. With `firefox` s
 
 This corresponds to the Akamai H2 fingerprint `1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s`. There is no separate setting — the H2 shape follows `tls_fingerprint`.
 
-!!! note "Limitations"
-    - Only `firefox` has a dedicated H2 profile. `chrome`, `edge`, `safari`, `random`, and `none` use the default (Chrome-shaped) H2 behavior.
-    - Firefox's PRIORITY frame tree is not reproduced.
-    - Both the TLS ClientHello and the H2 shape are pinned to **Firefox 120**, the newest Firefox profile uTLS ships. An anti-detect browser advertising a newer Firefox user agent shows a small version skew, but the fingerprint is still a genuine Firefox fingerprint.
-    - HTTP/3 / QUIC is out of scope: the proxy advertises only `h2` and `http/1.1` via ALPN.
+> [!NOTE]
+> **Limitations**
+>
+> - Only `firefox` has a dedicated H2 profile. `chrome`, `edge`, `safari`, `random`, and `none` use the default (Chrome-shaped) H2 behavior.
+> - Firefox's PRIORITY frame tree is not reproduced.
+> - Both the TLS ClientHello and the H2 shape are pinned to **Firefox 120**, the newest Firefox profile uTLS ships. An anti-detect browser advertising a newer Firefox user agent shows a small version skew, but the fingerprint is still a genuine Firefox fingerprint.
+> - HTTP/3 / QUIC is out of scope: the proxy advertises only `h2` and `http/1.1` via ALPN.
 
 ### Client fingerprint capture (JA3 / JA4)
 
 On the MITM path, yorishiro-proxy also computes the JA3 and JA4 fingerprints of the **client's** ClientHello (your browser or tool). They are recorded with the stream and surface as:
 
-- `tls_client_ja3` / `tls_client_ja4` in the `conn_info` of a [`query`](../tools/query.md) flow result
-- `ja3` / `ja4` keys on `ctx.tls` and in the `tls.on_handshake` hook data for [plugins](../plugins/data-map-reference.md)
+- `tls_client_ja3` / `tls_client_ja4` in the `conn_info` of a [`query`](query.md) flow result
+- `ja3` / `ja4` keys on `ctx.tls` and in the `tls.on_handshake` hook data for [plugins](plugin-data.md)
 
 This is capture only: the client's fingerprint is not mirrored to the upstream dial (the upstream uses `tls_fingerprint`). ClientHellos larger than 4 KiB are not fingerprinted. Passthrough connections are fingerprinted too, and the values appear on the TLS handshake audit flow.
 
@@ -227,8 +229,8 @@ Or via environment variable:
 YP_INSECURE=true yorishiro-proxy
 ```
 
-!!! warning
-    Disabling TLS verification removes security checks on upstream connections. Only use this when necessary, such as during vulnerability assessments against development environments.
+> [!WARNING]
+> Disabling TLS verification removes security checks on upstream connections. Only use this when necessary, such as during vulnerability assessments against development environments.
 
 ### Per-host verification
 
@@ -312,7 +314,7 @@ A comprehensive `host_tls` configuration combining mTLS, verification control, a
 
 ## Related pages
 
-- [CLI flags](cli-flags.md) -- All available CLI flags including TLS options
-- [Config file](config-file.md) -- Full config file reference
-- [HTTPS MITM](../protocols/https-mitm.md) -- How HTTPS interception works
-- [CA certificate](../getting-started/ca-certificate.md) -- CA certificate setup
+- [cli](cli.md) -- All available CLI flags including TLS options
+- [config-file](config-file.md) -- Full config file reference
+- [protocol-https-mitm](protocol-https-mitm.md) -- How HTTPS interception works
+- [ca-certificate](ca-certificate.md) -- CA certificate setup

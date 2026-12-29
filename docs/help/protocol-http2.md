@@ -58,13 +58,13 @@ The proxy is conservative about what it advertises so that it does not silently 
 - **`SETTINGS_ENABLE_PUSH`** -- omitted from `ServerRole` (RFC 9113 §7.2.2 makes the field meaningless from a server) and set to `0` on `ClientRole`. End-to-end server push is no longer recorded.
 - **`SETTINGS_ENABLE_CONNECT_PROTOCOL`** -- when an upstream advertises this in its SETTINGS, the proxy mirrors the value to clients so RFC 8441 extended `CONNECT` (the WebSocket-over-HTTP/2 bootstrap) keeps working end-to-end.
 - **`SETTINGS_MAX_HEADER_LIST_SIZE`** -- omitted when the value equals the default (the wire saves a `(k,v)` pair and stays bit-for-bit equivalent to a peer that never sent it).
-- **`SETTINGS_MAX_CONCURRENT_STREAMS`** -- defaults to **500** (raised from 100 in USK-862). Override per listener via [`proxy_start.max_concurrent_streams`](../tools/proxy-start.md) or globally via the [config file](../configuration/config-file.md). Range `1..65535`.
+- **`SETTINGS_MAX_CONCURRENT_STREAMS`** -- defaults to **500** (raised from 100 in USK-862). Override per listener via [`proxy_start.max_concurrent_streams`](proxy_start.md) or globally via the [config file](config-file.md). Range `1..65535`.
 
 The proxy sends its own SETTINGS before it starts reading the peer's frames.
 
 ### Upstream fingerprint
 
-On the upstream (client-role) side, the connection preface follows the configured [`tls_fingerprint`](../configuration/tls.md#http2-fingerprint). With the default `firefox`, the proxy sends Firefox's SETTINGS values and order, its connection-level WINDOW_UPDATE increment, and the `:method :path :authority :scheme` pseudo-header order. Other profiles use the default (Chrome-shaped) behavior. The client-facing (server-role) side is unaffected, and recorded raw bytes are never modified.
+On the upstream (client-role) side, the connection preface follows the configured [`tls_fingerprint`](tls.md#http2-fingerprint). With the default `firefox`, the proxy sends Firefox's SETTINGS values and order, its connection-level WINDOW_UPDATE increment, and the `:method :path :authority :scheme` pseudo-header order. Other profiles use the default (Chrome-shaped) behavior. The client-facing (server-role) side is unaffected, and recorded raw bytes are never modified.
 
 ### Connection-specific headers stripped on send
 
@@ -91,7 +91,7 @@ The HTTP/2 Layer exposes the wire as discrete events through its Channel:
 
 A Channel does **not** assume request/response pairing. Sequence is event-order, numbered from 0.
 
-Pipeline Steps that want to operate on full request/response pairs (e.g. intercept rules, transforms) are placed downstream of the **HTTPAggregator** (`internal/layer/httpaggregator/`), which folds the event stream into one `HTTPMessage` envelope per completed message. The connector's `dispatchH2Stream` helper picks between the aggregator and the [gRPC Layer](grpc.md) by peeking the first `H2HeadersEvent` for content-type.
+Pipeline Steps that want to operate on full request/response pairs (e.g. intercept rules, transforms) are placed downstream of the **HTTPAggregator** (`internal/layer/httpaggregator/`), which folds the event stream into one `HTTPMessage` envelope per completed message. The connector's `dispatchH2Stream` helper picks between the aggregator and the [gRPC Layer](protocol-grpc.md) by peeking the first `H2HeadersEvent` for content-type.
 
 ## Per-stream BodyBuffer
 
@@ -107,7 +107,7 @@ On the send side, DATA that is blocked by the peer's flow-control window is park
 
 HTTP/2 trailers are fully supported. Trailers are sent as a HEADERS frame with the `END_STREAM` flag set, arriving after all DATA frames for a stream. The proxy records trailers in the flow's response message headers.
 
-This is particularly important for gRPC, which relies on trailers to carry `grpc-status` and `grpc-message`. See the [gRPC page](grpc.md) for details on trailer handling in gRPC flows.
+This is particularly important for gRPC, which relies on trailers to carry `grpc-status` and `grpc-message`. See the [gRPC page](protocol-grpc.md) for details on trailer handling in gRPC flows.
 
 ## h2c (cleartext HTTP/2)
 
@@ -130,11 +130,11 @@ curl --http2-prior-knowledge http://127.0.0.1:8080/api/endpoint
 
 ## h2 (HTTP/2 over TLS)
 
-HTTP/2 over TLS is handled through the HTTPS MITM tunnel. The TLS Layer (`internal/layer/tlslayer/`) terminates TLS on both the client and upstream sides; ALPN routing then chooses the HTTP/2 Layer when both peers agree on `h2`. See [HTTPS MITM](https-mitm.md) for the CONNECT + ALPN details.
+HTTP/2 over TLS is handled through the HTTPS MITM tunnel. The TLS Layer (`internal/layer/tlslayer/`) terminates TLS on both the client and upstream sides; ALPN routing then chooses the HTTP/2 Layer when both peers agree on `h2`. See [HTTPS MITM](protocol-https-mitm.md) for the CONNECT + ALPN details.
 
 ## Extended CONNECT (WebSocket over HTTP/2)
 
-RFC 8441 extended `CONNECT` is supported in both directions. When a peer advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`, the proxy mirrors the setting to its counterparty so clients can negotiate `CONNECT` with `:protocol = "websocket"` end-to-end. Once the upgrade succeeds, the H2 Layer hands the post-swap stream to the [WebSocket Layer](websocket.md) and DATA frames flow as WebSocket frames thereafter -- the proxy orchestrates the per-stream sub-stack overlay so that hold/intercept and plugin hooks still receive `WSMessage` envelopes.
+RFC 8441 extended `CONNECT` is supported in both directions. When a peer advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`, the proxy mirrors the setting to its counterparty so clients can negotiate `CONNECT` with `:protocol = "websocket"` end-to-end. Once the upgrade succeeds, the H2 Layer hands the post-swap stream to the [WebSocket Layer](protocol-websocket.md) and DATA frames flow as WebSocket frames thereafter -- the proxy orchestrates the per-stream sub-stack overlay so that hold/intercept and plugin hooks still receive `WSMessage` envelopes.
 
 ## GOAWAY handling
 
@@ -156,7 +156,7 @@ Unlike HTTP/1.x where each connection processes requests sequentially, HTTP/2 mu
 
 - Stream-level events flow as `H2HeadersEvent` / `H2DataEvent` / `H2TrailersEvent` envelopes through the per-stream Channel
 - Plain HTTP/2 traffic is folded into one `HTTPMessage` envelope per request/response by `internal/layer/httpaggregator/`
-- gRPC streams are handed to the [gRPC Layer](grpc.md) instead
+- gRPC streams are handed to the [gRPC Layer](protocol-grpc.md) instead
 
 A single reader goroutine reads frames sequentially and dispatches them to per-stream assembler state stored in a connection-scoped map. A single writer goroutine drains write requests from a queue and serializes them to the wire. This single-writer design satisfies the HPACK encoder's sequential-encoding requirement (RFC 7541 §4.1) and avoids mid-frame interleaving.
 
@@ -188,7 +188,7 @@ The envelope is then re-encoded and sent to the upstream (requests) or client (r
 
 ## gRPC detection
 
-When the connector's `dispatchH2Stream` helper detects a `Content-Type: application/grpc` (or `application/grpc+proto`, `application/grpc+json`, etc.) on a stream by peeking the first `H2HeadersEvent`, it routes the Channel to the [gRPC Layer](grpc.md) instead of the aggregator. The stream is still carried by the HTTP/2 Layer, but envelopes surface as `GRPCStartMessage` / `GRPCDataMessage` / `GRPCEndMessage`.
+When the connector's `dispatchH2Stream` helper detects a `Content-Type: application/grpc` (or `application/grpc+proto`, `application/grpc+json`, etc.) on a stream by peeking the first `H2HeadersEvent`, it routes the Channel to the [gRPC Layer](protocol-grpc.md) instead of the aggregator. The stream is still carried by the HTTP/2 Layer, but envelopes surface as `GRPCStartMessage` / `GRPCDataMessage` / `GRPCEndMessage`.
 
 ## Upstream connection
 
@@ -208,8 +208,8 @@ The upstream Layer is pooled — its lifetime is independent of the client-facin
 
 ## Related pages
 
-- [HTTP/1.x](http.md) -- plaintext HTTP handling
-- [HTTPS MITM](https-mitm.md) -- TLS interception and ALPN negotiation
-- [gRPC](grpc.md) -- gRPC protocol handling over HTTP/2
-- [gRPC-Web](grpc-web.md) -- gRPC-Web rides on HTTP/1.x or HTTP/2
-- [Intercept](../features/intercept.md) -- pausing and modifying HTTP/2 streams
+- [protocol-http](protocol-http.md) -- plaintext HTTP handling
+- [protocol-https-mitm](protocol-https-mitm.md) -- TLS interception and ALPN negotiation
+- [protocol-grpc](protocol-grpc.md) -- gRPC protocol handling over HTTP/2
+- [protocol-grpc-web](protocol-grpc-web.md) -- gRPC-Web rides on HTTP/1.x or HTTP/2
+- [intercept](intercept.md) -- pausing and modifying HTTP/2 streams

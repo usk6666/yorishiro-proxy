@@ -200,6 +200,4 @@ Check current budget usage:
 
 ## Related pages
 
-- [Architecture](../concepts/architecture.md) -- system architecture overview
-- [MCP-first design](../concepts/mcp-first-design.md) -- design philosophy
-- [MCP configuration](../getting-started/mcp-configuration.md) -- MCP setup guide
+- [getting-started](getting-started.md) -- MCP setup guide

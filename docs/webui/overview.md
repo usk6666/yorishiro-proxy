@@ -58,6 +58,5 @@ The Web UI consists of the following pages:
 
 ## Related pages
 
-- [Quick setup](../getting-started/quick-setup.md) -- Getting started with the proxy
-- [MCP configuration](../getting-started/mcp-configuration.md) -- Configuring MCP transports
-- [Architecture](../concepts/architecture.md) -- System architecture overview
+- [Getting started](../help/getting-started.md) -- Getting started with the proxy and configuring MCP transports
+- [Architecture](../rfc/envelope.md) -- System architecture overview

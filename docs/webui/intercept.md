@@ -2,7 +2,7 @@
 
 The Intercept page lets you review, modify, and control intercepted requests, responses, and WebSocket frames that match your intercept rules. It operates as a queue where you can inspect each intercepted item and decide what to do with it.
 
-![Intercept](../images/webui_intercept.png)
+![Intercept](images/webui_intercept.png)
 
 ## Tabs
 
@@ -142,11 +142,10 @@ Discards the intercepted item entirely. For requests, a 502 response is returned
 
 The Rules tab provides information about intercept rule management. Intercept rules are configured through the MCP `configure` tool rather than directly in the Web UI. The tab explains how to use the configure tool to add, remove, enable, or disable intercept rules.
 
-!!! tip
-    You can manage intercept rules from the [Settings](settings.md) page under the **Intercept Rules** tab, which provides a visual interface for rule management.
+> [!TIP]
+> You can manage intercept rules from the [Settings](settings.md) page under the **Intercept Rules** tab, which provides a visual interface for rule management.
 
 ## Related pages
 
-- [Intercept feature](../features/intercept.md) -- Detailed intercept documentation
-- [intercept tool](../tools/intercept.md) -- MCP tool reference
+- [intercept tool](../help/intercept.md) -- intercept rules and the MCP tool reference
 - [Settings: Intercept rules](settings.md) -- Configure intercept rules via the Settings page

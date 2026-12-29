@@ -1,6 +1,6 @@
 # Built-in codecs
 
-yorishiro-proxy includes 14 built-in codecs for encoding, decoding, and hashing payloads, plus a specialized protobuf codec for gRPC message inspection. You can use the encoding chain codecs in [Fuzzer](../features/fuzzer.md), [Resender](../features/resender.md), and [Macro](../features/macros.md) to transform payloads before sending.
+yorishiro-proxy includes 14 built-in codecs for encoding, decoding, and hashing payloads, plus a specialized protobuf codec for gRPC message inspection. You can use the encoding chain codecs in [Fuzzer](fuzz_http.md), [Resender](resend_http.md), and [Macro](macro.md) to transform payloads before sending.
 
 ## Codec catalog
 
@@ -183,8 +183,10 @@ Decodes Protocol Buffers wire format without requiring `.proto` schema files. Us
 }
 ```
 
-!!! note "Not available in encoding chains"
-    The protobuf codec is used internally for gRPC intercept and inspection. It is not available as a named codec in fuzzer/resender/macro encoding chains.
+> [!NOTE]
+> **Not available in encoding chains**
+>
+> The protobuf codec is used internally for gRPC intercept and inspection. It is not available as a named codec in fuzzer/resender/macro encoding chains.
 
 ## Encoding chains
 
@@ -258,6 +260,6 @@ Generate SHA-256 hashes of wordlist entries (e.g., for testing hash-based authen
 
 ## Related pages
 
-- [Fuzzer](../features/fuzzer.md) — Use encoding chains with payload sets
-- [Resender](../features/resender.md) — Apply codecs to body patches
-- [Macros](../features/macros.md) — Use codecs in macro steps
+- [fuzz_http](fuzz_http.md) — Use encoding chains with payload sets
+- [resend_http](resend_http.md) — Apply codecs to body patches
+- [macro](macro.md) — Use codecs in macro steps

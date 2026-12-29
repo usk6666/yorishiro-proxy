@@ -77,7 +77,7 @@ The same object is accepted by the `proxy_start` and `configure` tools. `query` 
 
 ### Per-iteration rotation in resend and fuzz
 
-[`resend_http`](../tools/resend-http.md) and [`fuzz_http`](../tools/fuzz-http.md) accept their own `upstream_proxy.url_template` override, independent of the listener setting. In addition to `§__nonce§`, these templates can use `§__iteration§` (the zero-based variant index). `fuzz_http` re-expands the template for every variant, so each variant can exit from a distinct IP.
+[`resend_http`](resend_http.md) and [`fuzz_http`](fuzz_http.md) accept their own `upstream_proxy.url_template` override, independent of the listener setting. In addition to `§__nonce§`, these templates can use `§__iteration§` (the zero-based variant index). `fuzz_http` re-expands the template for every variant, so each variant can exit from a distinct IP.
 
 ```json
 // fuzz_http
@@ -202,7 +202,7 @@ Combine proxy chaining with TLS passthrough to skip MITM for specific domains:
 
 ## Related pages
 
-- [CLI flags](cli-flags.md) -- All available CLI flags
-- [Config file](config-file.md) -- Full config file reference
-- [configure](../tools/configure.md) -- Runtime configuration tool reference
-- [proxychains](../guides/proxychains.md) -- Using proxychains with yorishiro-proxy
+- [cli](cli.md) -- All available CLI flags
+- [config-file](config-file.md) -- Full config file reference
+- [configure](configure.md) -- Runtime configuration tool reference
+- [proxychains](proxychains.md) -- Using proxychains with yorishiro-proxy

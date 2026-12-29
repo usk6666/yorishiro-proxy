@@ -2,7 +2,7 @@
 
 The Flows page is the primary interface for browsing captured network traffic. It displays all HTTP/1.x, HTTPS, WebSocket, HTTP/2, gRPC, and TCP flows in a paginated, filterable table.
 
-![Flows](../images/webui_flows.png)
+![Flows](images/webui_flows.png)
 
 ## Flow list
 
@@ -85,8 +85,10 @@ When raw bytes are available for a flow, a **Raw** tab appears alongside the Hea
 - Toggle between **Hex** and **Text** display modes
 - Hex mode shows a standard hex dump with offset, hex values, and ASCII representation
 
-!!! warning "Size safeguards"
-    The raw bytes editor shows a warning when the payload exceeds **64 KB**. The hex editor is disabled entirely when the payload exceeds **1 MB** -- use Text mode for large payloads.
+> [!WARNING]
+> **Size safeguards**
+>
+> The raw bytes editor shows a warning when the payload exceeds **64 KB**. The hex editor is disabled entirely when the payload exceeds **1 MB** -- use Text mode for large payloads.
 
 ### WebSocket message list
 
@@ -155,6 +157,6 @@ Below the table, pagination controls let you:
 
 ## Related pages
 
-- [Concepts: Flows](../concepts/flows.md) -- Understanding the flow data model
-- [Flow export & import](../features/flow-export-import.md) -- Detailed export/import documentation
-- [query tool](../tools/query.md) -- MCP tool used by this page
+- [Concepts: Flows](../help/flows.md) -- Understanding the flow data model
+- [Flow export & import](../help/manage.md) -- Detailed export/import documentation
+- [query tool](../help/query.md) -- MCP tool used by this page

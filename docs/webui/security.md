@@ -2,7 +2,7 @@
 
 The Security page manages target scope rules, rate limits, diagnostic budgets, and SafetyFilter settings. It provides both read-only views of policy-level configuration and editable agent-level controls.
 
-![Security](../images/webui_security.png)
+![Security](images/webui_security.png)
 
 ## Enforcement mode
 
@@ -146,8 +146,4 @@ Click **Save** to apply or **Cancel** to discard changes.
 
 ## Related pages
 
-- [Target scope](../features/target-scope.md) -- Detailed target scope documentation
-- [SafetyFilter](../features/safety-filter.md) -- SafetyFilter feature documentation
-- [Rate limits & budgets](../features/rate-limits.md) -- Rate limiting documentation
-- [security tool](../tools/security.md) -- MCP tool reference
-- [Security model](../concepts/security-model.md) -- Security architecture concepts
+- [security tool](../help/security.md) -- target scope, SafetyFilter, rate limits and budgets, and the MCP tool reference

@@ -33,7 +33,7 @@ Subscribe `fn` to fire on `(protocol, event)` at the given phase.
 | Argument   | Type     | Description                                                              |
 |------------|----------|--------------------------------------------------------------------------|
 | `protocol` | string   | One of `http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls`, `connection`, `socks5`. |
-| `event`    | string   | Protocol-specific event name (see [Hook reference](hook-reference.md)).  |
+| `event`    | string   | Protocol-specific event name (see [Hook reference](plugin-hooks.md)).  |
 | `fn`       | callable | Starlark function with signature `fn(msg, ctx)`.                          |
 | `phase`    | string   | `"pre_pipeline"` (default) or `"post_pipeline"`. Omit for lifecycle events. |
 
@@ -58,7 +58,7 @@ def my_hook(msg, ctx):
 
 | Argument | Type   | Description                                                          |
 |----------|--------|----------------------------------------------------------------------|
-| `msg`    | dict-like | The protocol-specific message. Snake-case keys, plus a writable `raw` key. See [Data map reference](data-map-reference.md). |
+| `msg`    | dict-like | The protocol-specific message. Snake-case keys, plus a writable `raw` key. See [Data map reference](plugin-data.md). |
 | `ctx`    | object | Per-call metadata (`client_addr`, `tls`, `transaction_state`, `stream_state`). |
 
 ### Return values
@@ -76,7 +76,7 @@ The dispatcher interprets the return value as follows:
 
 In-place mutations to `msg` are committed regardless of the return value (per RFC §9.3 D2 — "no silent drop"). Even if a hook raises, mutations applied before the error are kept and the hook is treated as CONTINUE.
 
-A return of `action.DROP` or `action.RESPOND(...)` from an event whose surface forbids it is logged and demoted to CONTINUE. See [Hook reference](hook-reference.md) for the per-event action permissions.
+A return of `action.DROP` or `action.RESPOND(...)` from an event whose surface forbids it is logged and demoted to CONTINUE. See [Hook reference](plugin-hooks.md) for the per-event action permissions.
 
 ## Mutating `msg`
 
@@ -205,7 +205,7 @@ return action.RESPOND_GRPC(7, "denied", [("x-deny-reason", "policy")])
 
 ### `config`
 
-Frozen dict containing the plugin's `vars` (see [Configuration](overview.md#configuration)). Read-only.
+Frozen dict containing the plugin's `vars` (see [Configuration](plugins.md#configuration)). Read-only.
 
 ```python
 api_key = config["api_key"]
@@ -285,10 +285,10 @@ def trace(msg, ctx):
 
 ### `plugin_introspect`
 
-The `plugin_introspect` MCP tool surfaces every loaded plugin and its `(protocol, event, phase)` registrations. Use it to confirm that your `register_hook()` calls landed as expected. See [plugin_introspect](../tools/plugin-introspect.md).
+The `plugin_introspect` MCP tool surfaces every loaded plugin and its `(protocol, event, phase)` registrations. Use it to confirm that your `register_hook()` calls landed as expected. See [plugin_introspect](plugin_introspect.md).
 
 ## Related pages
 
-- [Hook reference](hook-reference.md) — The 17-entry surface table.
-- [Data map reference](data-map-reference.md) — Per-protocol `msg` dict shape.
-- [Examples](examples.md) — Ready-to-use plugin samples.
+- [plugin-hooks](plugin-hooks.md) — The 17-entry surface table.
+- [plugin-data](plugin-data.md) — Per-protocol `msg` dict shape.
+- [plugin-examples](plugin-examples.md) — Ready-to-use plugin samples.

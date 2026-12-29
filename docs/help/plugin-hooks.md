@@ -26,7 +26,7 @@ Every `register_hook(protocol, event, fn, phase=...)` call must target one of th
 | `connection` | `on_disconnect`  | `none` (lifecycle)              | `CONTINUE`                     | Connection dict          |
 | `socks5`     | `on_connect`     | `none` (lifecycle)              | `CONTINUE`, `DROP`             | SOCKS5 connect dict      |
 
-The `Message` column links the `msg` argument shape — see [Data map reference](data-map-reference.md) for the per-type field list.
+The `Message` column links the `msg` argument shape — see [Data map reference](plugin-data.md) for the per-type field list.
 
 ### Reading the action column
 
@@ -41,7 +41,7 @@ A return of `DROP` or `RESPOND` from an event whose surface forbids it is logged
 
 ## Phases
 
-Pipeline events accept `pre_pipeline` (default) or `post_pipeline`. See [Writing plugins](writing-plugins.md) for the semantics.
+Pipeline events accept `pre_pipeline` (default) or `post_pipeline`. See [Writing plugins](plugin-writing.md) for the semantics.
 
 Lifecycle events have phase `none`. Passing any `phase=` argument to `register_hook` for a lifecycle event is a load-time error:
 
@@ -103,6 +103,6 @@ When multiple plugins register hooks for the same `(protocol, event, phase)`, th
 
 ## Related pages
 
-- [Writing plugins](writing-plugins.md) — `register_hook` signature, phase semantics, mutation API.
-- [Data map reference](data-map-reference.md) — Per-protocol `msg` dict shape.
-- [Examples](examples.md) — Ready-to-use plugin samples.
+- [plugin-writing](plugin-writing.md) — `register_hook` signature, phase semantics, mutation API.
+- [plugin-data](plugin-data.md) — Per-protocol `msg` dict shape.
+- [plugin-examples](plugin-examples.md) — Ready-to-use plugin samples.

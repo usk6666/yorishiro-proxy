@@ -44,7 +44,7 @@ The wire protocol the hook observes:
 
 ### Event
 
-The protocol-specific wire event the hook fires on. Examples: `on_request`, `on_response`, `on_message`, `on_chunk`, `on_event`, `on_start`, `on_data`, `on_end`, `on_upgrade`, `on_close`, `on_handshake`, `on_connect`, `on_disconnect`. The same event name may appear under multiple protocols with distinct semantics — see [Hook reference](hook-reference.md) for the full enumeration.
+The protocol-specific wire event the hook fires on. Examples: `on_request`, `on_response`, `on_message`, `on_chunk`, `on_event`, `on_start`, `on_data`, `on_end`, `on_upgrade`, `on_close`, `on_handshake`, `on_connect`, `on_disconnect`. The same event name may appear under multiple protocols with distinct semantics — see [Hook reference](plugin-hooks.md) for the full enumeration.
 
 ### Phase
 
@@ -96,7 +96,7 @@ There is no codec plugin section. The `codec_plugins` config key was removed at 
 
 Plugins load once at proxy boot from `config.plugins`. To change the loaded set — add a plugin, remove one, edit a script — edit the config and restart the proxy. The proxy provides no runtime `reload`/`enable`/`disable` for plugins by design (RFC-001 §9.3 D2): plugin behavior is fixed at boot so resend, fuzz, and Macro fan-out are reproducible against a stable hook surface.
 
-The `plugin_introspect` MCP tool (read-only) lists the currently loaded plugins and their registered `(protocol, event, phase)` tuples. See [plugin_introspect](../tools/plugin-introspect.md).
+The `plugin_introspect` MCP tool (read-only) lists the currently loaded plugins and their registered `(protocol, event, phase)` tuples. See [plugin_introspect](plugin_introspect.md).
 
 ## Per-plugin scopes
 
@@ -110,12 +110,12 @@ Two scoped dicts attach to each hook invocation:
 - `ctx.transaction_state` — per request/response transaction. For HTTP, scoped to one envelope (FlowID); for streaming protocols, scoped to the channel's lifetime (StreamID).
 - `ctx.stream_state` — per stream. Shared across all events on the same `(ConnID, StreamID)`.
 
-See [Writing plugins](writing-plugins.md) for the full module surface.
+See [Writing plugins](plugin-writing.md) for the full module surface.
 
 ## Related pages
 
-- [Writing plugins](writing-plugins.md) — Hook function signature, mutation API, sandbox modules.
-- [Hook reference](hook-reference.md) — The 17-entry `(protocol, event)` surface and lifecycle events.
-- [Data map reference](data-map-reference.md) — Per-protocol `msg` dict shape.
-- [Examples](examples.md) — Ready-to-use plugin samples.
-- [plugin_introspect tool](../tools/plugin-introspect.md) — List loaded plugins and registered hooks.
+- [plugin-writing](plugin-writing.md) — Hook function signature, mutation API, sandbox modules.
+- [plugin-hooks](plugin-hooks.md) — The 17-entry `(protocol, event)` surface and lifecycle events.
+- [plugin-data](plugin-data.md) — Per-protocol `msg` dict shape.
+- [plugin-examples](plugin-examples.md) — Ready-to-use plugin samples.
+- [plugin_introspect](plugin_introspect.md) — List loaded plugins and registered hooks.

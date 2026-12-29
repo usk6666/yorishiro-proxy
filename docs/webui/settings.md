@@ -2,7 +2,7 @@
 
 The Settings page provides a tabbed interface for configuring all aspects of the proxy. It uses the MCP `configure`, `proxy_start`, and `proxy_stop` tools to apply changes.
 
-![Settings](../images/webui_settings.png)
+![Settings](images/webui_settings.png)
 
 ## Tabs
 
@@ -38,8 +38,10 @@ To start a new listener:
 
 To stop a listener, click the **Stop** button next to it (with confirmation).
 
-!!! note "Protocol selection removed (USK-870)"
-    The previous "Protocols" checkbox group on this panel was removed alongside the deletion of `proxy_start.protocols`. The half-implemented protocol allow-list had no use case that wasn't already covered by `target_scope` (host), `intercept_rules` (request pattern), `tls_passthrough` (MITM target), and `capture_scope` (recording target). Use those knobs to scope what the proxy handles.
+> [!NOTE]
+> **Protocol selection removed (USK-870)**
+>
+> The previous "Protocols" checkbox group on this panel was removed alongside the deletion of `proxy_start.protocols`. The half-implemented protocol allow-list had no use case that wasn't already covered by `target_scope` (host), `intercept_rules` (request pattern), `tls_passthrough` (MITM target), and `capture_scope` (recording target). Use those knobs to scope what the proxy handles.
 
 ### Upstream proxy editor
 
@@ -52,7 +54,7 @@ Both the **Start New Listener** form and the [Connection](#connection) tab use t
 
 The editor shows warnings as toasts when you save a URL or template that doesn't start with `http://`, `https://`, or `socks5://`, or a rotation template that contains no `§var§` macro (every resolution would then return the same URL). Credentials in the URL are redacted (`xxxxx`) in the confirmation toast.
 
-See [Upstream proxy](../configuration/upstream-proxy.md) for rotation semantics.
+See [Upstream proxy](../help/upstream-proxy.md) for rotation semantics.
 
 ## Capture scope
 
@@ -110,7 +112,7 @@ Register `.proto` schemas that drive schema-aware decode in `query` (`body_decod
 - **Discover** -- Probe a target's gRPC server reflection service (target address, scheme, optional metadata rows and timeout)
 - **Clear all** -- Remove every registered schema
 
-Schemaless fallback applies when no schema matches a flow. See the [grpc_schema tool](../tools/grpc-schema.md).
+Schemaless fallback applies when no schema matches a flow. See the [grpc_schema tool](../help/grpc_schema.md).
 
 ## Intercept rules
 
@@ -143,7 +145,7 @@ Configure SOCKS5 proxy authentication credentials. When the proxy operates as a 
 
 View and configure TLS fingerprinting settings. TLS fingerprinting uses uTLS to make the proxy's upstream TLS ClientHello mimic a browser, helping avoid JA3/JA4-based detection by WAFs or bot protection systems.
 
-The available profiles are **None (Default Go TLS)**, **Chrome**, **Firefox**, **Safari**, **Edge**, and **Random**. The proxy defaults to `firefox`; choose **None** to use the standard Go TLS stack. See [TLS configuration](../configuration/tls.md) for details.
+The available profiles are **None (Default Go TLS)**, **Chrome**, **Firefox**, **Safari**, **Edge**, and **Random**. The proxy defaults to `firefox`; choose **None** to use the standard Go TLS stack. See [TLS configuration](../help/tls.md) for details.
 
 ## Client certificate
 
@@ -169,8 +171,8 @@ The Connection tab has two cards.
 
 Click **Save** to apply the value to the selected listener through `configure`.
 
-!!! note
-    The intercept queue timeout settings moved to the [Intercept rules](#intercept-queue) tab.
+> [!NOTE]
+> The intercept queue timeout settings moved to the [Intercept rules](#intercept-queue) tab.
 
 ## CA certificate
 
@@ -181,8 +183,8 @@ Manage the proxy's Certificate Authority used for TLS interception:
 - **Installation instructions** -- Platform-specific guides for macOS, Windows, Linux, Firefox, and Android
 - **Regenerate CA** -- Generate a new CA certificate (requires reinstallation in trust stores)
 
-!!! warning
-    Regenerating the CA certificate invalidates all previously installed certificates. You will need to reinstall the new CA certificate on all devices.
+> [!WARNING]
+> Regenerating the CA certificate invalidates all previously installed certificates. You will need to reinstall the new CA certificate on all devices.
 
 ## Plugins
 
@@ -190,10 +192,10 @@ Plugin management is no longer in Settings. The read-only Plugins view is at the
 
 ## Related pages
 
-- [CLI flags](../configuration/cli-flags.md) -- Command-line configuration reference
-- [Config file](../configuration/config-file.md) -- Configuration file reference
-- [TLS configuration](../configuration/tls.md) -- TLS setup guide
-- [CA certificate](../getting-started/ca-certificate.md) -- CA certificate installation guide
-- [proxy_start tool](../tools/proxy-start.md) -- MCP tool for starting listeners
-- [configure tool](../tools/configure.md) -- MCP tool for configuration changes
-- [plugin_introspect tool](../tools/plugin-introspect.md) -- read-only MCP tool for plugin introspection
+- [CLI flags](../help/cli.md) -- Command-line configuration reference
+- [Config file](../help/config-file.md) -- Configuration file reference
+- [TLS configuration](../help/tls.md) -- TLS setup guide
+- [CA certificate](../help/ca-certificate.md) -- CA certificate installation guide
+- [proxy_start tool](../help/proxy_start.md) -- MCP tool for starting listeners
+- [configure tool](../help/configure.md) -- MCP tool for configuration changes
+- [plugin_introspect tool](../help/plugin_introspect.md) -- read-only MCP tool for plugin introspection

@@ -13,8 +13,8 @@ On first startup, the CA certificate is automatically generated and saved to:
 
 No manual action is required to generate the CA -- it is created the first time yorishiro-proxy runs.
 
-!!! tip
-    Running `yorishiro-proxy install ca --trust` generates the CA certificate and registers it in your OS trust store automatically. On Linux it additionally registers the CA into the per-user NSSDB so Chromium and Firefox trust intercepted traffic out of the box (USK-857). You can skip the manual steps below.
+> [!TIP]
+> Running `yorishiro-proxy install ca --trust` generates the CA certificate and registers it in your OS trust store automatically. On Linux it additionally registers the CA into the per-user NSSDB so Chromium and Firefox trust intercepted traffic out of the box (USK-857). You can skip the manual steps below.
 
 ## Check the CA certificate path
 
@@ -29,40 +29,40 @@ The response includes `cert_path` (file path) and `fingerprint` (SHA-256 hash) f
 
 ## OS-specific installation
 
-=== "macOS"
+### macOS
 
-    ```bash
-    sudo security add-trusted-cert -d -r trustRoot \
-      -k /Library/Keychains/System.keychain \
-      ~/.yorishiro-proxy/ca/ca.crt
-    ```
+```bash
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain \
+  ~/.yorishiro-proxy/ca/ca.crt
+```
 
-=== "Linux"
+### Linux
 
-    ```bash
-    sudo cp ~/.yorishiro-proxy/ca/ca.crt \
-      /usr/local/share/ca-certificates/yorishiro-proxy.crt
-    sudo update-ca-certificates
-    ```
+```bash
+sudo cp ~/.yorishiro-proxy/ca/ca.crt \
+  /usr/local/share/ca-certificates/yorishiro-proxy.crt
+sudo update-ca-certificates
+```
 
-    Chromium and Firefox on Linux read their own per-user NSSDB rather than the OS trust store. `yorishiro-proxy install ca --trust` registers the CA there automatically (USK-857). If you installed the CA manually instead, register it explicitly with `certutil`:
+Chromium and Firefox on Linux read their own per-user NSSDB rather than the OS trust store. `yorishiro-proxy install ca --trust` registers the CA there automatically (USK-857). If you installed the CA manually instead, register it explicitly with `certutil`:
 
-    ```bash
-    mkdir -p "$HOME/.pki/nssdb"
-    certutil -d sql:"$HOME/.pki/nssdb" \
-      -A -t "C,," -n "yorishiro-proxy" \
-      -i ~/.yorishiro-proxy/ca/ca.crt
-    ```
+```bash
+mkdir -p "$HOME/.pki/nssdb"
+certutil -d sql:"$HOME/.pki/nssdb" \
+  -A -t "C,," -n "yorishiro-proxy" \
+  -i ~/.yorishiro-proxy/ca/ca.crt
+```
 
-    `certutil` is provided by `libnss3-tools` on Debian/Ubuntu and `nss-tools` on Fedora/RHEL.
+`certutil` is provided by `libnss3-tools` on Debian/Ubuntu and `nss-tools` on Fedora/RHEL.
 
-=== "Windows"
+### Windows
 
-    Run the following command in an Administrator command prompt:
+Run the following command in an Administrator command prompt:
 
-    ```cmd
-    certutil -addstore "Root" %USERPROFILE%\.yorishiro-proxy\ca\ca.crt
-    ```
+```cmd
+certutil -addstore "Root" %USERPROFILE%\.yorishiro-proxy\ca\ca.crt
+```
 
 ## Alternative: skip CA installation with playwright-cli
 
@@ -108,6 +108,6 @@ An ephemeral CA is generated in memory on each launch. This is useful for testin
 
 ## Next steps
 
-- [First capture](first-capture.md) -- capture your first traffic
-- [HTTPS MITM](../protocols/https-mitm.md) -- how HTTPS interception works
-- [TLS configuration](../configuration/tls.md) -- advanced TLS settings
+- [getting-started](getting-started.md) -- capture your first traffic
+- [protocol-https-mitm](protocol-https-mitm.md) -- how HTTPS interception works
+- [tls](tls.md) -- advanced TLS settings

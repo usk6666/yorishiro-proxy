@@ -13,8 +13,8 @@ WebSocket connections begin as regular HTTP requests with the upgrade mechanism 
 
 When detected, the HTTP/1.x Layer detaches the underlying stream (`http1.Layer.DetachStream`) and the WebSocket Layer takes over. The detached `(reader, writer, closer)` triple — typically with a `*bufio.Reader` so any post-CRLFCRLF bytes are visible — together with a `streamID` and a `Role` (Client / Server) constructs the WSLayer.
 
-!!! note
-    WebSocket upgrade requests bypass the safety filter intentionally. Upgrade requests do not carry a meaningful body, so input filtering would not add value.
+> [!NOTE]
+> WebSocket upgrade requests bypass the safety filter intentionally. Upgrade requests do not carry a meaningful body, so input filtering would not add value.
 
 ## Connection flow
 
@@ -109,7 +109,7 @@ Plugin capabilities (per the canonical Pipeline):
 - **Modify payloads** via Transform / Macro Steps
 - **Observe** without modification via Post phase
 
-Control frames (Close, Ping, Pong) are emitted as their own envelopes and are observable by plugins. See the [Plugin hook reference](../plugins/hook-reference.md) for the full surface.
+Control frames (Close, Ping, Pong) are emitted as their own envelopes and are observable by plugins. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
 
 ## Payload size limits
 
@@ -146,11 +146,11 @@ You can modify the frame payload using `override_body` with the `modify_and_forw
 
 ### Hold-window keepalive (USK-854)
 
-WebSocket connections often sit idle for many seconds between application frames, and most upstream load balancers will tear the socket down before a human reviewer finishes inspecting a held frame. While a frame is held in intercept review, the Layer injects synthetic `Ping` frames toward the upstream at a configurable interval so the upstream sees liveness and does not close the connection. Combined with the per-protocol hold-timeout default (`60 s` for `ws`, see [`configure.intercept_queue`](../tools/configure.md#intercept_queue)), this lets long human review windows complete without the upstream timing out.
+WebSocket connections often sit idle for many seconds between application frames, and most upstream load balancers will tear the socket down before a human reviewer finishes inspecting a held frame. While a frame is held in intercept review, the Layer injects synthetic `Ping` frames toward the upstream at a configurable interval so the upstream sees liveness and does not close the connection. Combined with the per-protocol hold-timeout default (`60 s` for `ws`, see [`configure.intercept_queue`](configure.md#intercept_queue-object-optional)), this lets long human review windows complete without the upstream timing out.
 
 ### WebSocket over HTTP/2 (RFC 8441 extended CONNECT)
 
-WebSocket can also be negotiated over an HTTP/2 stream using the extended `CONNECT` method (`:protocol = "websocket"`). The proxy mirrors `SETTINGS_ENABLE_CONNECT_PROTOCOL` end-to-end so clients can drive the upgrade, and the H2 Layer orchestrates a per-stream sub-stack overlay: once the upgrade succeeds, subsequent DATA frames on that stream are routed into the WebSocket Layer and surface as `WSMessage` envelopes. Plugin hooks, intercept rules, and recording behave identically to native WebSocket flows. See [HTTP/2 -- Extended CONNECT](http2.md#extended-connect-websocket-over-http2).
+WebSocket can also be negotiated over an HTTP/2 stream using the extended `CONNECT` method (`:protocol = "websocket"`). The proxy mirrors `SETTINGS_ENABLE_CONNECT_PROTOCOL` end-to-end so clients can drive the upgrade, and the H2 Layer orchestrates a per-stream sub-stack overlay: once the upgrade succeeds, subsequent DATA frames on that stream are routed into the WebSocket Layer and surface as `WSMessage` envelopes. Plugin hooks, intercept rules, and recording behave identically to native WebSocket flows. See [HTTP/2 -- Extended CONNECT](protocol-http2.md#extended-connect-websocket-over-http2).
 
 ## permessage-deflate (RFC 7692)
 
@@ -171,10 +171,9 @@ The Layer respects `server_no_context_takeover` and `client_no_context_takeover`
 
 ## Related pages
 
-- [HTTP/1.x](http.md) -- the HTTP upgrade mechanism that initiates WebSocket connections
-- [HTTPS MITM](https-mitm.md) -- WSS connections through TLS tunnels
-- [Intercept feature](../features/intercept.md) -- intercept rules and the WebSocket frame phase
-- [WebUI: Intercept](../webui/intercept.md) -- managing intercepted WebSocket frames in the UI
-- [resend_ws](../tools/resend-ws.md) -- replay a WebSocket message frame
-- [fuzz_ws](../tools/fuzz-ws.md) -- mutate and replay WebSocket message frames
-- [Plugin hook reference](../plugins/hook-reference.md) -- detailed hook documentation
+- [protocol-http](protocol-http.md) -- the HTTP upgrade mechanism that initiates WebSocket connections
+- [protocol-https-mitm](protocol-https-mitm.md) -- WSS connections through TLS tunnels
+- [intercept](intercept.md) -- intercept rules, the WebSocket frame phase and releasing held frames
+- [resend_ws](resend_ws.md) -- replay a WebSocket message frame
+- [fuzz_ws](fuzz_ws.md) -- mutate and replay WebSocket message frames
+- [plugin-hooks](plugin-hooks.md) -- detailed hook documentation

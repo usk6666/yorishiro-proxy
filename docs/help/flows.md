@@ -73,7 +73,7 @@ Each flow contains one or more **messages**. A message represents a single direc
 
 ### Raw bytes
 
-The `raw_bytes` field preserves the exact bytes as they appeared on the wire. This is critical for security testing scenarios like HTTP request smuggling analysis, where header ordering, whitespace, and line endings matter. The [`resend_raw`](../tools/resend-raw.md) tool uses these bytes to replay requests byte-for-byte.
+The `raw_bytes` field preserves the exact bytes as they appeared on the wire. This is critical for security testing scenarios like HTTP request smuggling analysis, where header ordering, whitespace, and line endings matter. The [`resend_raw`](resend_raw.md) tool uses these bytes to replay requests byte-for-byte.
 
 ### Variant messages
 
@@ -313,6 +313,4 @@ For streaming flows, the `flow` resource returns a `message_preview` with the fi
 
 ## Related pages
 
-- [Architecture](architecture.md) -- How flows fit into the processing pipeline
-- [MCP-first design](mcp-first-design.md) -- Querying and manipulating flows through MCP tools
-- [Flow export & import](../features/flow-export-import.md) -- Exporting flows as JSONL, HAR, or cURL
+- [manage](manage.md) -- Exporting flows as JSONL, HAR, or cURL

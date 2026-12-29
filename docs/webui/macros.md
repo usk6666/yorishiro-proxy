@@ -2,7 +2,7 @@
 
 The Macros page lets you define, edit, execute, and manage multi-step request sequences. Macros are useful for automating workflows like authentication flows, multi-step API interactions, and session management.
 
-![Macros](../images/webui_macros.png)
+![Macros](images/webui_macros.png)
 
 ## Macro list
 
@@ -95,5 +95,4 @@ From the **Run & Results** tab, click **Run** to execute the macro. Results are 
 
 ## Related pages
 
-- [Macros feature](../features/macros.md) -- Detailed macros documentation
-- [macro tool](../tools/macro.md) -- MCP tool reference
+- [macro tool](../help/macro.md) -- macros and the MCP tool reference

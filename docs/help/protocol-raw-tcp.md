@@ -75,7 +75,7 @@ In addition to the legacy string format, you can use a ForwardConfig object to c
 }
 ```
 
-See [proxy_start](../tools/proxy-start.md#tcp_forwards) for the full ForwardConfig reference.
+See [proxy_start](proxy_start.md#tcp_forwards-object-optional) for the full ForwardConfig reference.
 
 ## Protocol detection on TCP forwards
 
@@ -122,8 +122,8 @@ This enables inspection of TLS-wrapped services such as gRPC-over-TLS or HTTPS b
 }
 ```
 
-!!! note
-    Setting `tls: true` with `protocol: "raw"` is valid -- TLS is terminated but the decrypted payload is relayed as raw bytes without L7 parsing.
+> [!NOTE]
+> Setting `tls: true` with `protocol: "raw"` is valid -- TLS is terminated but the decrypted payload is relayed as raw bytes without L7 parsing.
 
 ## Data recording
 
@@ -153,7 +153,7 @@ Because the upstream is connected before the relay starts, both directions are r
 
 ## Plugin hooks
 
-The bytechunk Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(raw, on_chunk, pre)` to observe each `RawMessage` envelope before intercept. See the [Plugin hook reference](../plugins/hook-reference.md) for the full surface.
+The bytechunk Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(raw, on_chunk, pre)` to observe each `RawMessage` envelope before intercept. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
 
 Plugin errors are logged but do not interrupt the relay (fail-open behavior).
 
@@ -167,6 +167,6 @@ Plugin errors are logged but do not interrupt the relay (fail-open behavior).
 
 ## Related pages
 
-- [SOCKS5](socks5.md) -- SOCKS5 tunnels that may fall through to raw TCP relay
-- [Plugin hook reference](../plugins/hook-reference.md) -- detailed hook documentation
-- [proxy_start](../tools/proxy-start.md) -- configuring TCP forwards
+- [protocol-socks5](protocol-socks5.md) -- SOCKS5 tunnels that may fall through to raw TCP relay
+- [plugin-hooks](plugin-hooks.md) -- detailed hook documentation
+- [proxy_start](proxy_start.md) -- configuring TCP forwards

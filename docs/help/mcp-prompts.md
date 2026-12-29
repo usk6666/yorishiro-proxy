@@ -4,8 +4,10 @@ yorishiro-proxy ships nine vulnerability-verification playbooks as **MCP Prompts
 
 Prompts are part of the proxy binary. They are delivered to the host over the standard MCP `prompts/list` and `prompts/get` calls — there is no filesystem install step and nothing to keep in sync with the binary version.
 
-!!! info "Migrated from `install skills`"
-    Earlier releases copied a `.claude/skills/yorishiro/` skill tree into your project as part of `yorishiro-proxy install`. The `install skills` subcommand and the `--skills-dir` flag were removed when the playbooks moved to MCP Prompts. There is nothing to delete in existing checkouts -- leftover `.claude/skills/yorishiro/` directories are inert and can be removed at your convenience.
+> [!NOTE]
+> **Migrated from `install skills`**
+>
+> Earlier releases copied a `.claude/skills/yorishiro/` skill tree into your project as part of `yorishiro-proxy install`. The `install skills` subcommand and the `--skills-dir` flag were removed when the playbooks moved to MCP Prompts. There is nothing to delete in existing checkouts -- leftover `.claude/skills/yorishiro/` directories are inert and can be removed at your convenience.
 
 ## Why MCP Prompts
 
@@ -52,8 +54,10 @@ Programmatically, the call looks like this:
 
 The server returns a single `PromptMessage` whose `content` is a `TextContent` block containing the full playbook with `{{argument_name}}` placeholders already substituted. The model then executes the playbook step by step, issuing the typed MCP tool calls described inside it.
 
-!!! note "Placeholder syntax"
-    Prompt bodies use `{{arg_name}}` double-brace placeholders that match each `PromptArgument` name. The handler substitutes them with `strings.ReplaceAll` at `prompts/get` time. Required arguments missing or empty cause the handler to error out before substitution; optional arguments missing or empty are substituted with the empty string.
+> [!NOTE]
+> **Placeholder syntax**
+>
+> Prompt bodies use `{{arg_name}}` double-brace placeholders that match each `PromptArgument` name. The handler substitutes them with `strings.ReplaceAll` at `prompts/get` time. Required arguments missing or empty cause the handler to error out before substitution; optional arguments missing or empty are substituted with the empty string.
 
 ## Talking to the agent
 
@@ -76,7 +80,7 @@ Every playbook is short (50--180 lines) and follows the same shape:
 4. **Evaluation** -- how to interpret tool results.
 5. **Reporting** -- what to summarise back to the user once the playbook is complete.
 
-The tool calls inside the playbooks use the same typed surface documented in [MCP tools](../tools/overview.md): `query`, `resend_http` / `resend_ws` / `resend_grpc` / `resend_raw`, `fuzz_http` / `fuzz_ws` / `fuzz_grpc` / `fuzz_raw`, and `macro`.
+The tool calls inside the playbooks use the same typed surface documented in [MCP tools](docs.md): `query`, `resend_http` / `resend_ws` / `resend_grpc` / `resend_raw`, `fuzz_http` / `fuzz_ws` / `fuzz_grpc` / `fuzz_raw`, and `macro`.
 
 ## Discovering prompts from a custom MCP client
 
@@ -91,7 +95,6 @@ The MCP server advertises the `prompts: {listChanged: true}` capability on conne
 
 ## Related pages
 
-- [MCP tools overview](../tools/overview.md) -- typed tools that the playbooks invoke
-- [Quick setup](../getting-started/quick-setup.md) -- initial installation and CA setup
-- [MCP configuration](../getting-started/mcp-configuration.md) -- transport modes and host configuration
-- [Vulnerability assessment](vulnerability-assessment.md) -- end-to-end vulnerability assessment workflow
+- [docs](docs.md) -- typed tools that the playbooks invoke
+- [getting-started](getting-started.md) -- initial installation, CA setup and MCP host configuration
+- [examples](examples.md) -- end-to-end vulnerability assessment workflow

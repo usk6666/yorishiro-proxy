@@ -2,7 +2,7 @@
 
 The Fuzzer page lets you create, manage, and monitor fuzz testing campaigns. You can define payload positions, configure payload sets, control execution parameters, and analyze results -- all from the Web UI.
 
-![Fuzzer](../images/webui_fuzzer.png)
+![Fuzzer](images/webui_fuzzer.png)
 
 ## Tabs
 
@@ -156,5 +156,4 @@ Click a result row to open the detail panel showing:
 
 ## Related pages
 
-- [Fuzzer feature](../features/fuzzer.md) -- Detailed fuzzer documentation
-- [fuzz_http](../tools/fuzz-http.md), [fuzz_ws](../tools/fuzz-ws.md), [fuzz_grpc](../tools/fuzz-grpc.md), [fuzz_raw](../tools/fuzz-raw.md) -- typed per-protocol fuzz MCP tools
+- [fuzz_http](../help/fuzz_http.md), [fuzz_ws](../help/fuzz_ws.md), [fuzz_grpc](../help/fuzz_grpc.md), [fuzz_raw](../help/fuzz_raw.md) -- typed per-protocol fuzz MCP tools

@@ -21,7 +21,7 @@ Acronym runs collapse to a single lowercase block (`URL` → `url`, `JA3` → `j
 
 ### `headers` / `trailers` / `metadata`
 
-Header-typed fields are exposed as a `headers` value: an order-preserved, case-preserved sequence of `(name, value)` 2-tuples. Iteration and indexing yield 2-tuples; mutation goes through `.append(name, value)`, `.replace_at(i, name, value)`, `.delete_first(name)`, and the read-only `.get_first(name)`. See [Writing plugins → Headers and trailers](writing-plugins.md#headers-and-trailers).
+Header-typed fields are exposed as a `headers` value: an order-preserved, case-preserved sequence of `(name, value)` 2-tuples. Iteration and indexing yield 2-tuples; mutation goes through `.append(name, value)`, `.replace_at(i, name, value)`, `.delete_first(name)`, and the read-only `.get_first(name)`. See [Writing plugins → Headers and trailers](plugin-writing.md#headers-and-trailers).
 
 To bulk-replace, assign a new sequence of 2-tuples:
 
@@ -31,7 +31,7 @@ msg["headers"] = [("Host", "example.com"), ("X-Auth", "abc")]
 
 ### `raw`
 
-Every `msg` exposes a writable `"raw"` key bound to the wire-observed bytes of the envelope. Reads return `bytes`. Assigning `bytes` injects the new value verbatim onto the wire — see [Writing plugins → `msg["raw"]`](writing-plugins.md#msgraw-byte-injection). Per RFC §9.3 D4, when both `raw` and structured fields are mutated, raw wins.
+Every `msg` exposes a writable `"raw"` key bound to the wire-observed bytes of the envelope. Reads return `bytes`. Assigning `bytes` injects the new value verbatim onto the wire — see [Writing plugins → `msg["raw"]`](plugin-writing.md#msgraw-byte-injection). Per RFC §9.3 D4, when both `raw` and structured fields are mutated, raw wins.
 
 ### `anomalies`
 
@@ -136,14 +136,14 @@ For lifecycle dispatch (`on_end` is `none`-phase) the dict is frozen.
 
 ## Lifecycle dicts
 
-Lifecycle events (phase `none`) deliver a frozen dict instead of a `MessageDict`. There is no `raw` key and mutations are ignored — see [Hook reference → Lifecycle events in detail](hook-reference.md#lifecycle-events-in-detail) for the per-event keys.
+Lifecycle events (phase `none`) deliver a frozen dict instead of a `MessageDict`. There is no `raw` key and mutations are ignored — see [Hook reference → Lifecycle events in detail](plugin-hooks.md#lifecycle-events-in-detail) for the per-event keys.
 
 ## Envelope-level identifiers
 
-Envelope-level fields — `StreamID`, `FlowID`, `Sequence`, `Direction`, `Protocol` — are not exposed as `msg` keys. Group events that belong to the same wire stream by stashing values into `ctx.stream_state` (per `(ConnID, StreamID)`) or `ctx.transaction_state`. See [Writing plugins → The `ctx` argument](writing-plugins.md#the-ctx-argument).
+Envelope-level fields — `StreamID`, `FlowID`, `Sequence`, `Direction`, `Protocol` — are not exposed as `msg` keys. Group events that belong to the same wire stream by stashing values into `ctx.stream_state` (per `(ConnID, StreamID)`) or `ctx.transaction_state`. See [Writing plugins → The `ctx` argument](plugin-writing.md#the-ctx-argument).
 
 ## Related pages
 
-- [Hook reference](hook-reference.md) — Which event delivers which message shape.
-- [Writing plugins](writing-plugins.md) — Mutation API and sandbox modules.
-- [Examples](examples.md) — Ready-to-use plugin samples.
+- [plugin-hooks](plugin-hooks.md) — Which event delivers which message shape.
+- [plugin-writing](plugin-writing.md) — Mutation API and sandbox modules.
+- [plugin-examples](plugin-examples.md) — Ready-to-use plugin samples.

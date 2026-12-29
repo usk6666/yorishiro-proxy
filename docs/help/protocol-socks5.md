@@ -91,7 +91,7 @@ flowchart TD
 
 1. **TLS ClientHello** (bytes `0x16 0x03`): if the target is in the passthrough list, the connector wires `bytechunk/` for opaque relay. Otherwise, the connector closes the pre-established upstream connection and runs the standard CONNECT-style flow: `tlslayer/` for client + upstream, ALPN routing for the inner Layer.
 
-2. **HTTP method prefix**: the connector wires the [HTTP/1.x](http.md) Layer. The SOCKS5 target is stored in the context so the Layer can reconstruct absolute URLs.
+2. **HTTP method prefix**: the connector wires the [HTTP/1.x](protocol-http.md) Layer. The SOCKS5 target is stored in the context so the Layer can reconstruct absolute URLs.
 
 3. **Other traffic**: the connector falls through to the `bytechunk/` Layer.
 
@@ -173,7 +173,7 @@ Filter by the inner Layer's protocol (e.g. `http` for HTTPS-via-SOCKS5) and use 
 
 ## Plugin hooks
 
-The SOCKS5 handler dispatches the `(socks5, on_connect)` lifecycle hook after a successful SOCKS5 CONNECT and **before** the connector builds the inner ConnectionStack. A `DROP` action returned from this hook closes the tunnel before any inner Layer is wired up. See the [Plugin hook reference](../plugins/hook-reference.md) for the full surface.
+The SOCKS5 handler dispatches the `(socks5, on_connect)` lifecycle hook after a successful SOCKS5 CONNECT and **before** the connector builds the inner ConnectionStack. A `DROP` action returned from this hook closes the tunnel before any inner Layer is wired up. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
 
 ## Target scope and rate limiting
 
@@ -189,8 +189,8 @@ Because the check runs before any tunneled byte is observed, a SOCKS5 target has
 
 ## Related pages
 
-- [HTTPS MITM](https-mitm.md) -- TLS interception through SOCKS5 tunnels
-- [HTTP/1.x](http.md) -- plaintext HTTP through SOCKS5
-- [Raw TCP](raw-tcp.md) -- fallback relay for unrecognized protocols
-- [proxychains guide](../guides/proxychains.md) -- detailed proxychains setup guide
-- [Plugin hook reference](../plugins/hook-reference.md) -- `on_socks5_connect` hook details
+- [protocol-https-mitm](protocol-https-mitm.md) -- TLS interception through SOCKS5 tunnels
+- [protocol-http](protocol-http.md) -- plaintext HTTP through SOCKS5
+- [protocol-raw-tcp](protocol-raw-tcp.md) -- fallback relay for unrecognized protocols
+- [proxychains](proxychains.md) -- detailed proxychains setup guide
+- [plugin-hooks](plugin-hooks.md) -- `on_socks5_connect` hook details

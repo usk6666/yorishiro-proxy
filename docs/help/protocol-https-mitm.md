@@ -67,7 +67,7 @@ This is useful for quick testing but requires re-installing the CA certificate e
 
 If no CA flags are specified, the proxy generates a persistent CA and stores it in `~/.yorishiro-proxy/`. The CA certificate can be exported and installed on the client system.
 
-For detailed CA installation instructions, see [CA certificate](../getting-started/ca-certificate.md).
+For detailed CA installation instructions, see [CA certificate](ca-certificate.md).
 
 ## ALPN negotiation
 
@@ -82,7 +82,7 @@ This keeps the end-to-end protocol faithful even when an upstream violates RFC 7
 ALPN routing then picks the inner Layer:
 
 - `http/1.1` (or empty ALPN) — the inner Layer is `internal/layer/http1/`
-- `h2` — the inner Layer is `internal/layer/http2/` (see [HTTP/2](http2.md))
+- `h2` — the inner Layer is `internal/layer/http2/` (see [HTTP/2](protocol-http2.md))
 - Anything else — the inner Layer falls back to `internal/layer/bytechunk/` for raw passthrough with TLS visibility
 
 A single CONNECT tunnel can therefore serve HTTP/1.1, HTTP/2, or any opaque protocol depending on the negotiated ALPN.
@@ -112,13 +112,13 @@ By default, the proxy uses a configurable TLS fingerprint profile (default: `fir
 
 Available profiles: `firefox`, `chrome`, `safari`, `edge`, `random`, `none`.
 
-The fingerprint applies to all outgoing TLS connections, including those established through CONNECT tunnels and WebSocket upgrades. See [TLS fingerprinting](../configuration/tls.md#tls-fingerprinting) for details.
+The fingerprint applies to all outgoing TLS connections, including those established through CONNECT tunnels and WebSocket upgrades. See [TLS fingerprinting](tls.md#tls-fingerprinting) for details.
 
 Independently, the proxy records the JA3 / JA4 fingerprint of the **client's** ClientHello as `tls_client_ja3` / `tls_client_ja4` on the flow's connection info.
 
 ## HTTPS request processing
 
-Once the MITM tunnel is established, traffic flows through the chosen inner Layer's Channel and the standard Pipeline. For `http1`-routed CONNECT tunnels the request loop matches the plaintext [HTTP/1.x](http.md) flow exactly; for `h2`-routed tunnels see the [HTTP/2 page](http2.md) for stream-level details.
+Once the MITM tunnel is established, traffic flows through the chosen inner Layer's Channel and the standard Pipeline. For `http1`-routed CONNECT tunnels the request loop matches the plaintext [HTTP/1.x](protocol-http.md) flow exactly; for `h2`-routed tunnels see the [HTTP/2 page](protocol-http2.md) for stream-level details.
 
 The canonical Pipeline chain runs on every Envelope:
 
@@ -163,8 +163,8 @@ This hook is observe-only (fail-open) and cannot block the connection.
 
 ## Related pages
 
-- [HTTP/1.x](http.md) -- plaintext HTTP handling
-- [HTTP/2](http2.md) -- HTTP/2 over TLS via ALPN
-- [SOCKS5](socks5.md) -- SOCKS5 tunnel with HTTPS MITM
-- [CA certificate](../getting-started/ca-certificate.md) -- installing the CA certificate
-- [TLS configuration](../configuration/tls.md) -- TLS-related settings
+- [protocol-http](protocol-http.md) -- plaintext HTTP handling
+- [protocol-http2](protocol-http2.md) -- HTTP/2 over TLS via ALPN
+- [protocol-socks5](protocol-socks5.md) -- SOCKS5 tunnel with HTTPS MITM
+- [ca-certificate](ca-certificate.md) -- installing the CA certificate
+- [tls](tls.md) -- TLS-related settings

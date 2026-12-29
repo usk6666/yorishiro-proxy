@@ -10,7 +10,7 @@ When a new TCP connection arrives, the connector peeks at the first bytes and ch
 
 - `GET `, `POST `, `PUT `, `DELETE `, `HEAD `, `OPTIONS `, `PATCH `, `CONNECT `
 
-If the peeked bytes match any of these prefixes, the ConnectionStack is built around the HTTP/1.x Layer. The `CONNECT` method triggers the [HTTPS MITM](https-mitm.md) path instead.
+If the peeked bytes match any of these prefixes, the ConnectionStack is built around the HTTP/1.x Layer. The `CONNECT` method triggers the [HTTPS MITM](protocol-https-mitm.md) path instead.
 
 ## Forward proxy mode
 
@@ -60,7 +60,7 @@ The proxy removes hop-by-hop headers before forwarding requests upstream, as spe
 
 ## WebSocket upgrade
 
-When the proxy detects a WebSocket upgrade request (`Connection: Upgrade` + `Upgrade: websocket`), the HTTP/1.x Layer detaches the underlying stream and the [WebSocket Layer](websocket.md) (`internal/layer/ws/`) takes over for frame-level recording. See the WebSocket page for details.
+When the proxy detects a WebSocket upgrade request (`Connection: Upgrade` + `Upgrade: websocket`), the HTTP/1.x Layer detaches the underlying stream and the [WebSocket Layer](protocol-websocket.md) (`internal/layer/ws/`) takes over for frame-level recording. See the WebSocket page for details.
 
 ## Request timeout
 
@@ -104,7 +104,7 @@ HTTP/1.x envelopes dispatch the `http` plugin hooks:
 | `("http", "on_request")` | `pre_pipeline`, `post_pipeline` | CONTINUE, DROP, RESPOND |
 | `("http", "on_response")` | `pre_pipeline`, `post_pipeline` | CONTINUE, RESPOND |
 
-See [Hook reference](../plugins/hook-reference.md) for the full surface.
+See [Hook reference](plugin-hooks.md) for the full surface.
 
 ## Starting an HTTP listener
 
@@ -125,8 +125,8 @@ The default listener accepts both HTTP and HTTPS (via CONNECT) traffic on the sa
 
 ## Related pages
 
-- [HTTPS MITM](https-mitm.md) -- how CONNECT tunnels and TLS interception work
-- [WebSocket](websocket.md) -- WebSocket upgrade handling within HTTP connections
-- [HTTP/2](http2.md) -- differences between HTTP/1.x and HTTP/2 handling
-- [Target scope](../features/target-scope.md) -- restricting which hosts the proxy can access
-- [Intercept](../features/intercept.md) -- pausing and modifying requests in flight
+- [protocol-https-mitm](protocol-https-mitm.md) -- how CONNECT tunnels and TLS interception work
+- [protocol-websocket](protocol-websocket.md) -- WebSocket upgrade handling within HTTP connections
+- [protocol-http2](protocol-http2.md) -- differences between HTTP/1.x and HTTP/2 handling
+- [security](security.md) -- restricting which hosts the proxy can access
+- [intercept](intercept.md) -- pausing and modifying requests in flight

@@ -103,8 +103,8 @@ proxychains wget https://target.example.com/robots.txt
 proxychains python3 my-scanner.py
 ```
 
-!!! warning
-    proxychains only works with TCP connect operations. Tools that use raw sockets (e.g., `nmap -sS` SYN scan) bypass proxychains. Use `-sT` for TCP connect scans.
+> [!WARNING]
+> proxychains only works with TCP connect operations. Tools that use raw sockets (e.g., `nmap -sS` SYN scan) bypass proxychains. Use `-sT` for TCP connect scans.
 
 ## Step 4: Query SOCKS5 flows
 
@@ -255,8 +255,8 @@ proxychains nmap -sT -Pn -p 80,443,8080,8443 target.example.com
 proxychains nmap -sT -Pn -sV -p 80,443 target.example.com
 ```
 
-!!! note
-    Always use `-Pn` (skip host discovery) with proxychains, because ICMP ping does not work through SOCKS5.
+> [!NOTE]
+> Always use `-Pn` (skip host discovery) with proxychains, because ICMP ping does not work through SOCKS5.
 
 ### sqlmap
 
@@ -288,7 +288,7 @@ This routes all SOCKS5 traffic through the corporate proxy after interception.
 
 ## Related pages
 
-- [SOCKS5](../protocols/socks5.md) -- SOCKS5 protocol reference
-- [Upstream proxy](../configuration/upstream-proxy.md) -- chaining through upstream proxies
-- [proxy_start tool](../tools/proxy-start.md) -- proxy_start tool reference
-- [configure tool](../tools/configure.md) -- configure tool reference
+- [protocol-socks5](protocol-socks5.md) -- SOCKS5 protocol reference
+- [upstream-proxy](upstream-proxy.md) -- chaining through upstream proxies
+- [proxy_start](proxy_start.md) -- proxy_start tool reference
+- [configure](configure.md) -- configure tool reference

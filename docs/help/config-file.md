@@ -270,7 +270,7 @@ Per-message body cap shared by HTTP/1.x, HTTP/2, gRPC, gRPC-Web, WebSocket, and 
 
 ### `max_concurrent_streams`
 
-HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` value advertised to clients. Raised from `100` to `500` in USK-862; range `1..65535`. The same knob is exposed at runtime via [`proxy_start.max_concurrent_streams`](../tools/proxy-start.md) and [`configure.max_concurrent_streams`](../tools/configure.md).
+HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` value advertised to clients. Raised from `100` to `500` in USK-862; range `1..65535`. The same knob is exposed at runtime via [`proxy_start.max_concurrent_streams`](proxy_start.md) and [`configure.max_concurrent_streams`](configure.md).
 
 | Type | Default |
 |------|---------|
@@ -422,10 +422,10 @@ Each rule is either a **preset reference** or a **custom rule**. The two are mut
 
 ## Target scope policy (`target_scope_policy`)
 
-Target scope policy rules control which network targets the proxy is allowed to access. These rules are part of the Policy Layer: MCP tools cannot change them. Only the operator can replace them at runtime, by editing the source file and sending `SIGHUP` to the server (see [Signals](cli-flags.md#signals)).
+Target scope policy rules control which network targets the proxy is allowed to access. These rules are part of the Policy Layer: MCP tools cannot change them. Only the operator can replace them at runtime, by editing the source file and sending `SIGHUP` to the server (see [Signals](cli.md#signals)).
 
-!!! note
-    When a dedicated policy file is specified via `-target-policy-file` / `YP_TARGET_POLICY_FILE`, the `target_scope_policy` section in the config file is ignored. It is still validated at load.
+> [!NOTE]
+> When a dedicated policy file is specified via `-target-policy-file` / `YP_TARGET_POLICY_FILE`, the `target_scope_policy` section in the config file is ignored. It is still validated at load.
 
 ### Structure
 
@@ -530,7 +530,7 @@ Configure Starlark-based plugins for the proxy pipeline. Each entry specifies a 
 }
 ```
 
-For details on writing plugins, see the [plugin development guide](../plugins/overview.md).
+For details on writing plugins, see the [plugin development guide](plugins.md).
 
 ## Configuration examples
 
@@ -680,10 +680,7 @@ A comprehensive configuration demonstrating all available sections:
 
 ## Related pages
 
-- [CLI flags](cli-flags.md) -- Command-line flags reference
-- [TLS](tls.md) -- TLS interception and certificate configuration
-- [Upstream proxy](upstream-proxy.md) -- Proxy chaining configuration
-- [Retention](retention.md) -- Flow retention and cleanup settings
-- [SafetyFilter](../features/safety-filter.md) -- SafetyFilter feature details
-- [Target scope](../features/target-scope.md) -- Target scope feature details
-- [Rate limits & budgets](../features/rate-limits.md) -- Rate limiting feature details
+- [cli](cli.md) -- Command-line flags reference
+- [tls](tls.md) -- TLS interception and certificate configuration
+- [upstream-proxy](upstream-proxy.md) -- Proxy chaining configuration
+- [security](security.md) -- SafetyFilter, target scope and rate limiting details
