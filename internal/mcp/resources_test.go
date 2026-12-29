@@ -77,6 +77,33 @@ func TestListResources_AllRegistered(t *testing.T) {
 		"yorishiro://help/fuzz_raw",
 		"yorishiro://help/plugin_introspect",
 		"yorishiro://help/grpc_schema",
+		// Moved in from the former documentation site (USK-1101).
+		"yorishiro://help/config-file",
+		"yorishiro://help/tls",
+		"yorishiro://help/upstream-proxy",
+		"yorishiro://help/codecs",
+		"yorishiro://help/flows",
+		"yorishiro://help/ca-certificate",
+		"yorishiro://help/multi-agent",
+		"yorishiro://help/proxychains",
+		"yorishiro://help/mcp-prompts",
+		"yorishiro://help/plugins",
+		"yorishiro://help/plugin-writing",
+		"yorishiro://help/plugin-hooks",
+		"yorishiro://help/plugin-data",
+		"yorishiro://help/plugin-examples",
+		"yorishiro://help/protocol-http",
+		"yorishiro://help/protocol-https-mitm",
+		"yorishiro://help/protocol-http2",
+		"yorishiro://help/protocol-grpc",
+		"yorishiro://help/protocol-grpc-web",
+		"yorishiro://help/protocol-websocket",
+		"yorishiro://help/protocol-sse",
+		"yorishiro://help/protocol-raw-tcp",
+		"yorishiro://help/protocol-socks5",
+	}
+	if len(expectedHelpURIs) != 46 {
+		t.Fatalf("expectedHelpURIs has %d entries, want 46", len(expectedHelpURIs))
 	}
 	for _, uri := range expectedHelpURIs {
 		if !gotURIs[uri] {

@@ -28,6 +28,10 @@ type resourceDef struct {
 	// Explicit rather than derived from name, so the topic namespace is
 	// never a side effect of a file naming rule.
 	topic string
+
+	// compactIndex lists the topic in the docs() index by name and
+	// description only, without its sections line.
+	compactIndex bool
 }
 
 // helpResources lists all help resources. Every entry is both an MCP

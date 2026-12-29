@@ -54,6 +54,9 @@ type DocsTopic struct {
 	// Sections lists the document's H2 heading texts in document order. Any
 	// entry is a valid section= argument.
 	Sections []string
+	// CompactIndex lists the topic in the index by name and description
+	// only, without its sections. Sections is still populated.
+	CompactIndex bool
 }
 
 // docsRegistry is the immutable, lazily-built view of helpResources used by
@@ -192,6 +195,12 @@ func renderDocsIndex() string {
 		}
 	}
 	return b.String()
+}
+
+// RenderDocsIndexEntries formats index entries, one bullet per topic. It is
+// shared by the MCP index and the CLI index, which differ only in header.
+func RenderDocsIndexEntries(topics []DocsTopic) string {
+	return "" // not implemented
 }
 
 // docsInput is the typed input for the docs tool.
