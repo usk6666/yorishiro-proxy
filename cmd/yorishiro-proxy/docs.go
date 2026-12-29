@@ -88,14 +88,8 @@ func runDocs(w io.Writer, args []string) error {
 		return err
 	}
 
-	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
-	var sectionFlag string
-	fs.StringVar(&sectionFlag, "section", "",
-		"print only this section of the topic (heading text or slug, case-insensitive)")
-	var searchFlag string
-	fs.StringVar(&searchFlag, "search", "",
-		"search every document's body for this text (case-insensitive substring)")
-	fs.Usage = func() { printDocsUsage(fs.Output()) }
+	var sectionFlag, searchFlag string
+	fs := newDocsFlagSet(&sectionFlag, &searchFlag)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -122,6 +116,19 @@ func runDocs(w io.Writer, args []string) error {
 	}
 	fmt.Fprintln(w, body)
 	return nil
+}
+
+// newDocsFlagSet builds the "docs" subcommand's FlagSet, binding --section
+// and --search. Shared by runDocs and the generated CLI reference
+// (docs/help/cli.md).
+func newDocsFlagSet(section, search *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
+	fs.StringVar(section, "section", "",
+		"print only this section of the topic (heading text or slug, case-insensitive)")
+	fs.StringVar(search, "search", "",
+		"search every document's body for this text (case-insensitive substring)")
+	fs.Usage = func() { printDocsUsage(fs.Output()) }
+	return fs
 }
 
 // docsCLIBody resolves a (topic, section, search) triple to the text the
@@ -222,7 +229,7 @@ func printDocsUsage(w io.Writer) {
 	fmt.Fprintf(w, "Arguments:\n")
 	fmt.Fprintf(w, "  topic     Document to print. Omit to list every topic.\n")
 	fmt.Fprintf(w, "            Every MCP tool name is a topic (query, macro, fuzz_http, ...),\n")
-	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax and docs.\n")
+	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax, cli and docs.\n")
 	fmt.Fprintf(w, "  section   Print only this section instead of the whole document. Accepts\n")
 	fmt.Fprintf(w, "            the heading text or its slug, case-insensitively; sub-sections\n")
 	fmt.Fprintf(w, "            come with the match.\n\n")

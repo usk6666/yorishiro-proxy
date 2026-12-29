@@ -7,7 +7,7 @@ Self-service documentation for this MCP server. Every help document that ships w
 ### topic (string, optional)
 The document to return. Omit it to receive the topic index.
 
-Every MCP tool name is a topic — `proxy_start`, `proxy_stop`, `query`, `manage`, `macro`, `intercept`, `configure`, `security`, `resend_http`, `resend_ws`, `resend_grpc`, `resend_raw`, `fuzz_http`, `fuzz_ws`, `fuzz_grpc`, `fuzz_raw`, `plugin_introspect`, `grpc_schema` — plus the concept topics `getting-started`, `examples`, `template-syntax` and `docs` (this document).
+Every MCP tool name is a topic — `proxy_start`, `proxy_stop`, `query`, `manage`, `macro`, `intercept`, `configure`, `security`, `resend_http`, `resend_ws`, `resend_grpc`, `resend_raw`, `fuzz_http`, `fuzz_ws`, `fuzz_grpc`, `fuzz_raw`, `plugin_introspect`, `grpc_schema` — plus the concept topics `getting-started`, `examples`, `template-syntax`, `cli` (every command-line flag) and `docs` (this document).
 
 An unknown topic returns an error listing every valid topic.
 

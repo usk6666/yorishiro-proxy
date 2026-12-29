@@ -234,7 +234,7 @@ yorishiro-proxy docs macro            # full reference for the macro tool
 yorishiro-proxy docs macro --section "Variable substitution syntax"
 ```
 
-For the full list of server flags, client options, and environment variables, run `yorishiro-proxy server -help` or `yorishiro-proxy client -help`, or see the [documentation](https://usk6666.github.io/yorishiro-proxy-docs/).
+Every flag of every subcommand (server flags, client connection options) and their environment variables is listed in [`docs/help/cli.md`](docs/help/cli.md), generated from the flag definitions; the binary prints the same file with `yorishiro-proxy docs cli`.
 
 ## Architecture
 

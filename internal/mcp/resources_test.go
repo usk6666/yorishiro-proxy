@@ -56,6 +56,7 @@ func TestListResources_AllRegistered(t *testing.T) {
 	expectedHelpURIs := []string{
 		"yorishiro://help/getting-started",
 		"yorishiro://help/template-syntax",
+		"yorishiro://help/cli",
 		"yorishiro://help/docs",
 		"yorishiro://help/proxy_start",
 		"yorishiro://help/proxy_stop",

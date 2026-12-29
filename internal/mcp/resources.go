@@ -204,6 +204,14 @@ var helpResources = []resourceDef{
 		filename:    "template-syntax.md",
 	},
 	{
+		uri:         "yorishiro://help/cli",
+		name:        "help_cli",
+		topic:       "cli",
+		description: "Every command-line flag of every yorishiro-proxy subcommand (server, client, docs, install, upgrade), generated from the flag definitions. Use when starting the server with non-default settings such as -db, -mcp-https-addr or -mcp-tools, a flag is rejected as undefined, or a client connection flag or its environment variable is needed.",
+		mimeType:    "text/markdown",
+		filename:    "cli.md",
+	},
+	{
 		uri:         "yorishiro://help/docs",
 		name:        "help_docs",
 		topic:       "docs",
