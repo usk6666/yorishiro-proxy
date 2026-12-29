@@ -45,6 +45,11 @@ type DocsSearchHit struct {
 	// be passed back as section=. Empty for a line before the first such
 	// heading.
 	Heading string
+	// HeadingShared is how many addressable sections share Heading when the
+	// hit sits under a later one of them, and 0 otherwise. section= resolves
+	// a shared heading to the first section only, so such a hit is reachable
+	// only through the whole topic.
+	HeadingShared int
 	// Snippet is the matching line with surrounding whitespace trimmed, or,
 	// for a long line, the text around the first match with "…" marking each
 	// cut end.
@@ -102,12 +107,21 @@ func DocsSearch(topic, query string) (DocsSearchResult, error) {
 	if query == "" {
 		return res, nil
 	}
+	// RE2 rejects invalid UTF-8 and QuoteMeta does not repair it. MCP input
+	// is always valid (encoding/json replaces bad bytes), but the offline CLI
+	// passes os.Args through verbatim.
+	if !utf8.ValidString(query) {
+		return DocsSearchResult{}, fmt.Errorf("docs search term %q is not valid UTF-8", query)
+	}
 
 	// QuoteMeta makes the term literal; (?i) folds case. Matching on the
 	// original line keeps the returned byte offsets valid for that line,
 	// which lower-casing both sides would not (some runes change length when
 	// folded, e.g. U+212A KELVIN SIGN).
-	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(query))
+	if err != nil {
+		return DocsSearchResult{}, fmt.Errorf("docs search term %q: %w", query, err)
+	}
 
 	for _, name := range topics {
 		doc, err := DocsDocument(name)
@@ -132,6 +146,7 @@ func searchDocsDocument(topic, doc string, re *regexp.Regexp, hits *[]DocsSearch
 	n := 0
 	next := 0 // index into headings of the first heading not yet passed
 	current := ""
+	shared := 0
 	for i, line := range lines {
 		// scanDocsHeadings is fence-aware, so a "#" comment inside a code
 		// block never becomes the current heading. A match on a heading
@@ -139,6 +154,7 @@ func searchDocsDocument(topic, doc string, re *regexp.Regexp, hits *[]DocsSearch
 		for next < len(headings) && headings[next].start <= i {
 			if h := headings[next]; h.level >= 2 && h.level <= docsOutlineMaxLevel {
 				current = h.text
+				shared = docsLaterDuplicateCount(headings, next)
 			}
 			next++
 		}
@@ -148,13 +164,38 @@ func searchDocsDocument(topic, doc string, re *regexp.Regexp, hits *[]DocsSearch
 			continue
 		}
 		*hits = append(*hits, DocsSearchHit{
-			Topic:   topic,
-			Heading: current,
-			Snippet: docsSearchSnippet(text, loc[0], loc[1]),
+			Topic:         topic,
+			Heading:       current,
+			HeadingShared: shared,
+			Snippet:       docsSearchSnippet(text, loc[0], loc[1]),
 		})
 		n++
 	}
 	return n
+}
+
+// docsLaterDuplicateCount returns how many addressable (level >= 2) headings
+// the selector headings[idx].text matches, when headings[idx] is not the first
+// of them, and 0 otherwise. It uses the same matcher as extractDocsSection, so
+// a non-zero count means section= with this heading returns another section.
+func docsLaterDuplicateCount(headings []docsHeading, idx int) int {
+	text := headings[idx].text
+	selLower := strings.ToLower(strings.TrimSpace(text))
+	selSlug := slugifyDocsHeading(text)
+	count, later := 0, false
+	for i, h := range headings {
+		if h.level < 2 || !docsSelectorMatches(selLower, selSlug, h.text) {
+			continue
+		}
+		if count == 0 && i != idx {
+			later = true
+		}
+		count++
+	}
+	if !later {
+		return 0
+	}
+	return count
 }
 
 // docsSearchSnippet returns line whole when it is short, or the window around
@@ -221,7 +262,12 @@ func RenderDocsSearchHits(res DocsSearchResult) string {
 		if h.Heading == "" {
 			fmt.Fprintf(&b, "- **%s**\n", h.Topic)
 		} else {
-			fmt.Fprintf(&b, "- **%s** › %s\n", h.Topic, h.Heading)
+			fmt.Fprintf(&b, "- **%s** › %s", h.Topic, h.Heading)
+			if h.HeadingShared > 0 {
+				fmt.Fprintf(&b, " (heading shared by %d sections; section= returns the first, "+
+					"so read docs(topic=%q) for this one)", h.HeadingShared, h.Topic)
+			}
+			b.WriteString("\n")
 		}
 		fmt.Fprintf(&b, "  > %s\n", h.Snippet)
 	}
