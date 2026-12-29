@@ -90,6 +90,10 @@ func runDocs(w io.Writer, args []string) error {
 	var sectionFlag string
 	fs.StringVar(&sectionFlag, "section", "",
 		"print only this section of the topic (heading text or slug, case-insensitive)")
+	var searchFlag string
+	fs.StringVar(&searchFlag, "search", "",
+		"search every document's body for this text (case-insensitive substring)")
+	_ = searchFlag
 	fs.Usage = func() { printDocsUsage(fs.Output()) }
 	if err := fs.Parse(flagArgs); err != nil {
 		return err

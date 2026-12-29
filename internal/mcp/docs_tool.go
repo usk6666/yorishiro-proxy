@@ -198,6 +198,9 @@ type docsInput struct {
 
 	// Section narrows a large document to one heading-anchored section.
 	Section string `json:"section,omitempty" jsonschema:"return only this section of the topic instead of the whole document; accepts the heading text or its slug, case-insensitively (e.g. \"Variable substitution syntax\" or \"variable-substitution-syntax\"). Sub-sections of the match are included. Requires topic"`
+
+	// Search runs a case-insensitive substring search over document bodies.
+	Search string `json:"search,omitempty" jsonschema:"case-insensitive substring search over every document's body; returns topic, nearest ##–#### heading and the matching line, capped at 20 hits. Combine with topic to search one document; cannot be combined with section"`
 }
 
 // docsToolDescription is the docs tool's tools/list description.
@@ -271,7 +274,7 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 		)
 	}()
 
-	body, err := docsBody(input.Topic, input.Section)
+	body, err := docsBody(input.Topic, input.Section, input.Search)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -283,7 +286,7 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 // docsBody resolves a (topic, section) pair to the text the tool returns.
 // Split out from handleDocs so the routing rules are unit-testable without an
 // MCP session.
-func docsBody(topic, section string) (string, error) {
+func docsBody(topic, section, search string) (string, error) {
 	topic = strings.TrimSpace(topic)
 	section = strings.TrimSpace(section)
 
