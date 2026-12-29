@@ -41,39 +41,10 @@ func parseInstallOptions(args []string) (setup.Options, error) {
 		return setup.Options{}, err
 	}
 
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-
 	var opts setup.Options
-	opts.Target = target
-	opts.ListenAddr = "127.0.0.1:8080" // default
-
-	// Common flags.
-	fs.BoolVar(&opts.Interactive, "interactive", false, "enable interactive prompts (wizard mode)")
-
-	// MCP / all target flags.
 	var userScope bool
-	fs.BoolVar(&userScope, "user-scope", false, "register in user scope (~/.claude/settings.json) instead of project (.mcp.json)")
-	fs.StringVar(&opts.ListenAddr, "listen-addr", opts.ListenAddr, "proxy listen address")
-
-	// CA target flags.
-	fs.BoolVar(&opts.Trust, "trust", false, "register CA in OS trust store (requires sudo)")
-	fs.StringVar(&opts.CADir, "ca-dir", "", "CA certificate output directory")
-
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: yorishiro-proxy install [target] [flags]\n\n")
-		fmt.Fprintf(fs.Output(), "Install and configure yorishiro-proxy components.\n\n")
-		fmt.Fprintf(fs.Output(), "Targets:\n")
-		fmt.Fprintf(fs.Output(), "  (none)       Install all components (MCP + CA)\n")
-		fmt.Fprintf(fs.Output(), "  mcp          Register MCP configuration only\n")
-		fmt.Fprintf(fs.Output(), "  ca           Generate CA certificate only\n")
-		fmt.Fprintf(fs.Output(), "  playwright   Configure Playwright integration only\n\n")
-		fmt.Fprintf(fs.Output(), "Flags:\n")
-		fmt.Fprintf(fs.Output(), "  --interactive     Enable interactive prompts (wizard mode)\n")
-		fmt.Fprintf(fs.Output(), "  --user-scope      Register in user scope (~/.claude/settings.json)\n")
-		fmt.Fprintf(fs.Output(), "  --listen-addr     Proxy listen address (default: 127.0.0.1:8080)\n")
-		fmt.Fprintf(fs.Output(), "  --trust           Register CA in OS trust store (requires sudo)\n")
-		fmt.Fprintf(fs.Output(), "  --ca-dir          CA certificate output directory\n")
-	}
+	fs := newInstallFlagSet(&opts, &userScope)
+	opts.Target = target
 
 	if err := fs.Parse(flagArgs); err != nil {
 		return setup.Options{}, err
@@ -112,4 +83,40 @@ func parseInstallTarget(args []string) (setup.Target, []string, error) {
 	}
 
 	return target, args[1:], nil
+}
+
+// newInstallFlagSet builds the "install" subcommand's FlagSet, binding its
+// flags to opts and userScope (-user-scope is turned into opts.Scope by the
+// caller). Shared by parseInstallOptions and the generated CLI reference
+// (docs/help/cli.md).
+func newInstallFlagSet(opts *setup.Options, userScope *bool) *flag.FlagSet {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+
+	// Common flags.
+	fs.BoolVar(&opts.Interactive, "interactive", false, "enable interactive prompts (wizard mode)")
+
+	// MCP / all target flags.
+	fs.BoolVar(userScope, "user-scope", false, "register in user scope (~/.claude/settings.json) instead of project (.mcp.json)")
+	fs.StringVar(&opts.ListenAddr, "listen-addr", "127.0.0.1:8080", "proxy listen address")
+
+	// CA target flags.
+	fs.BoolVar(&opts.Trust, "trust", false, "register CA in OS trust store (requires sudo)")
+	fs.StringVar(&opts.CADir, "ca-dir", "", "CA certificate output directory")
+
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: yorishiro-proxy install [target] [flags]\n\n")
+		fmt.Fprintf(fs.Output(), "Install and configure yorishiro-proxy components.\n\n")
+		fmt.Fprintf(fs.Output(), "Targets:\n")
+		fmt.Fprintf(fs.Output(), "  (none)       Install all components (MCP + CA)\n")
+		fmt.Fprintf(fs.Output(), "  mcp          Register MCP configuration only\n")
+		fmt.Fprintf(fs.Output(), "  ca           Generate CA certificate only\n")
+		fmt.Fprintf(fs.Output(), "  playwright   Configure Playwright integration only\n\n")
+		fmt.Fprintf(fs.Output(), "Flags:\n")
+		fmt.Fprintf(fs.Output(), "  --interactive     Enable interactive prompts (wizard mode)\n")
+		fmt.Fprintf(fs.Output(), "  --user-scope      Register in user scope (~/.claude/settings.json)\n")
+		fmt.Fprintf(fs.Output(), "  --listen-addr     Proxy listen address (default: 127.0.0.1:8080)\n")
+		fmt.Fprintf(fs.Output(), "  --trust           Register CA in OS trust store (requires sudo)\n")
+		fmt.Fprintf(fs.Output(), "  --ca-dir          CA certificate output directory\n")
+	}
+	return fs
 }

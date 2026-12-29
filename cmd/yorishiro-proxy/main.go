@@ -131,16 +131,9 @@ func printServerUsage(w io.Writer, fs *flag.FlagSet) {
 	fs.PrintDefaults()
 	fs.SetOutput(out)
 	fmt.Fprintf(w, "\nEnvironment variables:\n")
-	fmt.Fprintf(w, "  All flags accept a YP_ prefixed environment variable as fallback.\n")
-	fmt.Fprintf(w, "  Priority: CLI flag > environment variable > config file > default value.\n")
-	fmt.Fprintf(w, "  Naming: replace hyphens with underscores, uppercase (e.g. -log-level -> YP_LOG_LEVEL).\n")
+	printServerEnvHelp(w)
 	fmt.Fprintf(w, "\nSignals (Unix):\n")
-	fmt.Fprintf(w, "  SIGHUP  re-read the target scope policy (-target-policy-file, else -config) and\n")
-	fmt.Fprintf(w, "          replace the running Policy Layer; an invalid file is rejected and the\n")
-	fmt.Fprintf(w, "          current policy kept. Without either flag SIGHUP terminates as before.\n")
-	fmt.Fprintf(w, "          The handler is installed once the boot policy loads (log line \"target\n")
-	fmt.Fprintf(w, "          scope policy reload enabled\"); with it, closing the launching terminal\n")
-	fmt.Fprintf(w, "          reloads instead of stopping the server.\n")
+	printServerSignalHelp(w)
 	fmt.Fprintf(w, "\nExamples:\n")
 	fmt.Fprintf(w, "  yorishiro-proxy server                           # HTTP MCP on random port (default)\n")
 	fmt.Fprintf(w, "  yorishiro-proxy server -stdio-mcp                # HTTP MCP + stdio MCP\n")
@@ -156,4 +149,23 @@ func printServerUsage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintf(w, "  yorishiro-proxy -db pentest-2026                 # project DB: ~/.yorishiro-proxy/pentest-2026.db\n")
 	fmt.Fprintf(w, "  YP_DB=client-audit yorishiro-proxy               # project name via env var\n")
 	fmt.Fprintf(w, "  YP_INSECURE=true yorishiro-proxy                  # skip TLS verification\n")
+}
+
+// printServerEnvHelp writes the body of the -h "Environment variables"
+// block. Shared with the generated CLI reference (docs/help/cli.md).
+func printServerEnvHelp(w io.Writer) {
+	fmt.Fprintf(w, "  All flags accept a YP_ prefixed environment variable as fallback.\n")
+	fmt.Fprintf(w, "  Priority: CLI flag > environment variable > config file > default value.\n")
+	fmt.Fprintf(w, "  Naming: replace hyphens with underscores, uppercase (e.g. -log-level -> YP_LOG_LEVEL).\n")
+}
+
+// printServerSignalHelp writes the body of the -h "Signals (Unix)" block.
+// Shared with the generated CLI reference (docs/help/cli.md).
+func printServerSignalHelp(w io.Writer) {
+	fmt.Fprintf(w, "  SIGHUP  re-read the target scope policy (-target-policy-file, else -config) and\n")
+	fmt.Fprintf(w, "          replace the running Policy Layer; an invalid file is rejected and the\n")
+	fmt.Fprintf(w, "          current policy kept. Without either flag SIGHUP terminates as before.\n")
+	fmt.Fprintf(w, "          The handler is installed once the boot policy loads (log line \"target\n")
+	fmt.Fprintf(w, "          scope policy reload enabled\"); with it, closing the launching terminal\n")
+	fmt.Fprintf(w, "          reloads instead of stopping the server.\n")
 }

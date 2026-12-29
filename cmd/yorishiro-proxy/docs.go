@@ -88,14 +88,8 @@ func runDocs(w io.Writer, args []string) error {
 		return err
 	}
 
-	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
-	var sectionFlag string
-	fs.StringVar(&sectionFlag, "section", "",
-		"print only this section of the topic (heading text or slug, case-insensitive)")
-	var searchFlag string
-	fs.StringVar(&searchFlag, "search", "",
-		"search every document's body for this text (case-insensitive substring)")
-	fs.Usage = func() { printDocsUsage(fs.Output()) }
+	var sectionFlag, searchFlag string
+	fs := newDocsFlagSet(&sectionFlag, &searchFlag)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -122,6 +116,19 @@ func runDocs(w io.Writer, args []string) error {
 	}
 	fmt.Fprintln(w, body)
 	return nil
+}
+
+// newDocsFlagSet builds the "docs" subcommand's FlagSet, binding --section
+// and --search. Shared by runDocs and the generated CLI reference
+// (docs/help/cli.md).
+func newDocsFlagSet(section, search *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
+	fs.StringVar(section, "section", "",
+		"print only this section of the topic (heading text or slug, case-insensitive)")
+	fs.StringVar(search, "search", "",
+		"search every document's body for this text (case-insensitive substring)")
+	fs.Usage = func() { printDocsUsage(fs.Output()) }
+	return fs
 }
 
 // docsCLIBody resolves a (topic, section, search) triple to the text the
