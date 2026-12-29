@@ -387,7 +387,9 @@ func TestDocsBody_WhitespaceSearchFallsThrough(t *testing.T) {
 
 // TestDocsSection_DocsTopicDocumentsSearch is part of T12.
 func TestDocsSection_DocsTopicDocumentsSearch(t *testing.T) {
-	body, err := DocsSection("docs", "search")
+	// The heading follows the "### topic (string, optional)" pattern of the
+	// other parameters (design decision 20); its slug is accepted too.
+	body, err := DocsSection("docs", "search-string-optional")
 	if err != nil {
 		t.Fatalf("topic docs has no search section: %v", err)
 	}
