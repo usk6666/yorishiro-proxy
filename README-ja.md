@@ -222,7 +222,7 @@ yorishiro-proxy docs macro            # macro ツールのリファレンス全�
 yorishiro-proxy docs macro --section "Variable substitution syntax"
 ```
 
-サーバフラグ、クライアントオプション、環境変数の全一覧は `yorishiro-proxy server -help` / `yorishiro-proxy client -help` を実行するか、[ドキュメント](https://usk6666.github.io/yorishiro-proxy-docs/)を参照してください。
+全サブコマンドのフラグ（サーバフラグ、クライアントの接続オプション）と環境変数の一覧は、フラグ定義から生成した [`docs/help/cli.md`](docs/help/cli.md) にあります。同じ内容は `yorishiro-proxy docs cli` でも表示できます。
 
 ## アーキテクチャ
 
