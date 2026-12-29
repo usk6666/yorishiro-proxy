@@ -29,7 +29,8 @@ A section accepts the heading text or its GitHub-style slug, case-insensitively:
 'yorishiro-proxy docs macro "Variable substitution syntax"' and
 'yorishiro-proxy docs macro variable-substitution-syntax' are equivalent. A
 section brings its sub-sections with it. --search finds a word that is not in
-this index; it cannot be combined with a section.
+this index; it cannot be combined with a section. A topic listed without a
+sections: line still has sections: an unknown section prints its headings.
 
 These documents are embedded in this binary. No server needs to be running.
 
@@ -207,18 +208,11 @@ func docsCLISearchFooter(res mcp.DocsSearchResult) string {
 	return "\n" + strings.Join(lines, "\n")
 }
 
-// renderDocsCLIIndex formats the topic index for the CLI. The bullet shape
-// matches the MCP index so the two read alike; the data is mcp.DocsIndex().
+// renderDocsCLIIndex formats the topic index for the CLI. Only the header is
+// CLI-specific; the entries come from mcp.RenderDocsIndexEntries, the same
+// renderer the MCP index uses, so the two cannot drift.
 func renderDocsCLIIndex() string {
-	var b strings.Builder
-	b.WriteString(docsCLIIndexHeader)
-	for _, t := range mcp.DocsIndex() {
-		fmt.Fprintf(&b, "\n- **%s** (~%d tok) — %s\n", t.Name, t.EstTokens, t.Description)
-		if len(t.Sections) > 0 {
-			fmt.Fprintf(&b, "  sections: %s\n", strings.Join(t.Sections, " | "))
-		}
-	}
-	return b.String()
+	return docsCLIIndexHeader + mcp.RenderDocsIndexEntries(mcp.DocsIndex())
 }
 
 // printDocsUsage writes the docs subcommand usage to w.
@@ -229,7 +223,8 @@ func printDocsUsage(w io.Writer) {
 	fmt.Fprintf(w, "Arguments:\n")
 	fmt.Fprintf(w, "  topic     Document to print. Omit to list every topic.\n")
 	fmt.Fprintf(w, "            Every MCP tool name is a topic (query, macro, fuzz_http, ...),\n")
-	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax, cli and docs.\n")
+	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax, cli and docs,\n")
+	fmt.Fprintf(w, "            and guides such as config-file, tls, plugins and protocol-http.\n")
 	fmt.Fprintf(w, "  section   Print only this section instead of the whole document. Accepts\n")
 	fmt.Fprintf(w, "            the heading text or its slug, case-insensitively; sub-sections\n")
 	fmt.Fprintf(w, "            come with the match.\n\n")

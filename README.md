@@ -256,7 +256,7 @@ For the design rationale and data model, see [RFC-001 Envelope + Layered Connect
 
 ## Documentation
 
-Full documentation is available at **[usk6666.github.io/yorishiro-proxy-docs](https://usk6666.github.io/yorishiro-proxy-docs/)**.
+The documentation lives in this repository: start from the table of contents in [`docs/README.md`](docs/README.md). The help topics are also built into the binary, so `yorishiro-proxy docs` lists them and `yorishiro-proxy docs <topic>` prints one with no server running; agents read the same topics through the MCP `docs` tool.
 
 ## Contributing
 
