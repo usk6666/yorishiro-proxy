@@ -117,7 +117,7 @@ If several tools share a parameter block (for example the `pre_macro` / `post_ma
 - One `#` heading, the topic name, on the first line.
 - Sections use `##` to `####`. Do not use `#####` or deeper.
 
-Why: the `docs()` index, the unknown-section outline and `section=` cover `##` to `####`. A deeper heading would be reachable only by guessing its exact text. `TestHelpResources_HeadingDepthWithinOutline` enforces this.
+Why: the `docs()` index lists `##` headings, and the unknown-section outline lists `##` to `####`. `section=` can address deeper headings too, but nothing lists them, so a deeper heading would be reachable only by guessing its exact text. `TestHelpResources_HeadingDepthWithinOutline` enforces this.
 
 Keep heading texts unique within a topic: when two sections share a heading, `section=` returns only the first.
 
