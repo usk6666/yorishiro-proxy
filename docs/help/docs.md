@@ -21,6 +21,17 @@ Return only one heading-anchored section instead of the whole document. Requires
 - When two sections share a heading text, the first is returned with a trailing note saying how many share it. `section=` cannot reach the later ones; call `docs(topic=X)` without `section=` to get the whole document instead.
 - An unknown section returns an error listing that topic's `##`–`####` outline, spelled exactly as it must be passed back.
 
+### search (string, optional)
+Search the body of every document for a word instead of browsing the index. Use it when the word you need — a field name such as `blocked_by`, an error string, an option — is not among the index's topic names, summaries or `##` headings.
+
+- Matching is a case-insensitive substring match of the literal text. There is no regular-expression syntax and no ranking: `(?` and `.` match themselves.
+- Each matching line is one hit, in index order and then document order. A hit gives the topic, the nearest `##`–`####` heading above the line, and the line itself; a long line is cut to the text around the match, with `…` marking the cut ends. Lines inside code blocks are searched too, but a `#` comment in a code block is never taken for a heading.
+- The topic and heading of a hit can be passed straight back: `docs(topic="<topic>", section="<heading>")`. A hit with no heading is in the document's introduction; read it with `docs(topic="<topic>")`.
+- At most 20 hits are listed. The result always states the total, and when hits were left out it also gives the count per topic so you can narrow with `topic`.
+- Add `topic` to search one document only. An unknown topic returns the usual error listing every topic.
+- `search` cannot be combined with `section`: drop `section` to search, or drop `search` to read the section.
+- No match is not an error; the result says `0 matches` and points back to `docs()`.
+
 ## The index
 
 `docs()` with no arguments lists every topic with its one-line summary, an estimated token cost, and its `##` section names. Use it to decide between a full document and a section fetch.
@@ -53,6 +64,18 @@ Return only one heading-anchored section instead of the whole document. Requires
 {"topic": "macro", "section": "variable-substitution-syntax"}
 ```
 
+### Search every document
+```json
+// docs
+{"search": "blocked_by"}
+```
+
+### Search one document
+```json
+// docs
+{"topic": "macro", "search": "blocked_by"}
+```
+
 ## From the CLI
 
 The same documents are reachable without a running server, because they are embedded in the binary (USK-1037):
@@ -62,11 +85,13 @@ yorishiro-proxy docs                                        # the topic index
 yorishiro-proxy docs macro                                  # a whole document
 yorishiro-proxy docs macro "Variable substitution syntax"   # one section
 yorishiro-proxy docs macro --section variable-substitution-syntax
+yorishiro-proxy docs --search blocked_by                    # search every document
+yorishiro-proxy docs macro --search blocked_by              # search one document
 ```
 
-The topic and section are bare positional words; `--section` is accepted as an alternative to the second positional, and giving both is an error. This subcommand opens no socket, so it works before `proxy_start`, before MCP registration, and when nothing is listening at all.
+The topic and section are bare positional words; `--section` is accepted as an alternative to the second positional, and giving both is an error. `--search <term>` takes the place of the section: it may come before or after the topic, and combining it with a section (positional or `--section`) is an error. Each hit prints its topic and heading, which can be passed straight to `yorishiro-proxy docs <topic> "<heading>"`. This subcommand opens no socket, so it works before `proxy_start`, before MCP registration, and when nothing is listening at all.
 
-Against a *running* server the MCP tool is also reachable through the generic client path, which uses `key=value` instead: `yorishiro-proxy client docs topic=macro section="Variable substitution syntax"`. The two print the same document; only the argument grammar differs.
+Against a *running* server the MCP tool is also reachable through the generic client path, which uses `key=value` instead: `yorishiro-proxy client docs topic=macro section="Variable substitution syntax"` or `yorishiro-proxy client docs search=blocked_by`. The two print the same document; only the argument grammar differs.
 
 ## Notes
 

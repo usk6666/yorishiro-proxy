@@ -26,6 +26,9 @@ Parameters (key=value, or bare positional words):
   section=<heading>       Print only one section of that topic instead of the
                           whole document. Accepts the heading text or its slug,
                           case-insensitively; sub-sections come with the match.
+  search=<term>           Search every document's body (or only topic's) for
+                          this text, case-insensitively; prints each hit's
+                          topic and heading. Cannot be combined with section.
 
 Topics:
   Every MCP tool name is a topic, plus the concept topics getting-started,
@@ -38,6 +41,7 @@ Examples:
   yorishiro-proxy client docs macro
   yorishiro-proxy client docs macro "Variable substitution syntax"
   yorishiro-proxy client docs topic=fuzz_http section="Macro hook scopes"
+  yorishiro-proxy client docs search=blocked_by
 
 No server running? The same documents are embedded in this binary and the
 subcommand takes bare words instead of key=value:
