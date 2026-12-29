@@ -9,11 +9,14 @@ package main
 // test file, because nothing in the shipped binary needs it.
 
 import (
+	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,29 +43,175 @@ type cliSection struct {
 	extra    func(b *strings.Builder)
 }
 
-// cliSections builds every section from the real FlagSets.
+// cliReferenceHeader is everything before the first section.
+const cliReferenceHeader = "# cli\n\n" +
+	"Every command-line flag of every yorishiro-proxy subcommand. MCP tool parameters are not listed here: " +
+	"each tool has its own topic (for example `yorishiro-proxy docs query`).\n\n" +
+	"This file is generated from the flag definitions by `TestCLIReference_UpToDate` (package `cmd/yorishiro-proxy`); " +
+	"do not edit it by hand. After changing a flag, regenerate it with:\n\n" +
+	"```sh\n" + cliReferenceRegenCommand + "\n```\n\n" +
+	"Every flag can be written with one or two dashes: `-db` and `--db` are the same flag.\n"
+
+// cliSections builds every section from the real FlagSets, in
+// subcommandNames order with list-servers after client.
 func cliSections() ([]cliSection, error) {
-	return nil, nil // not implemented
+	server, err := cliServerFlagSet()
+	if err != nil {
+		return nil, err
+	}
+	client, _ := newClientToolFlagSet()
+	var format, section, search string
+	var checkOnly, userScope bool
+	var opts setup.Options
+	secs := []cliSection{
+		{heading: "server", synopsis: cliServerSynopsis, flags: server, extra: cliServerExtra},
+		{heading: "client", synopsis: cliClientSynopsis, flags: client},
+		{heading: "client list-servers", synopsis: cliListServersSynopsis, flags: newListServersFlagSet(&format)},
+		{heading: "docs", synopsis: cliDocsSynopsis, flags: newDocsFlagSet(&section, &search)},
+		{heading: "install", synopsis: cliInstallSynopsis(), flags: newInstallFlagSet(&opts, &userScope)},
+		{heading: "upgrade", synopsis: "Usage: `yorishiro-proxy upgrade [flags]`. Checks GitHub Releases for a newer version and, unless -check is given, downloads it and replaces the running binary.", flags: newUpgradeFlagSet(&checkOnly)},
+		{heading: "version", synopsis: "Usage: `yorishiro-proxy version`. Prints the version. No flags."},
+		{heading: "help", synopsis: "Usage: `yorishiro-proxy help`. Prints the top-level usage, the same as `yorishiro-proxy -h`. No flags."},
+	}
+	for _, sec := range secs {
+		if sec.flags != nil {
+			homeRelativeDefaults(sec.flags)
+		}
+	}
+	return secs, nil
+}
+
+const (
+	cliServerSynopsis = "Usage: `yorishiro-proxy [server] [flags]`. Starts the proxy and its MCP server; " +
+		"this is also what runs with no subcommand or when the first argument is a flag. " +
+		"The server takes flags only, so a boolean value must be joined to its flag (`-insecure=false`)."
+	cliClientSynopsis = "Usage: `yorishiro-proxy client` followed by a tool name, its `key=value` parameters and these " +
+		"connection and output flags, which may appear anywhere among the parameters. " +
+		"An address or token not given as a flag comes from the environment variable named in its description, " +
+		"else from `~/.yorishiro-proxy/server.json`."
+	cliListServersSynopsis = "Usage: `list-servers [flags]` after `yorishiro-proxy client`. " +
+		"Lists the running server instances recorded in `~/.yorishiro-proxy/server.json`."
+	cliDocsSynopsis = "Usage: `yorishiro-proxy docs [topic] [section] [flags]`. Prints a document embedded in the binary, " +
+		"so no server is needed: no topic lists every topic, and a section limits the output to that heading."
+)
+
+// cliInstallSynopsis names the install targets, sorted, from the map the
+// subcommand validates against.
+func cliInstallSynopsis() string {
+	targets := make([]string, 0, len(validInstallTargets))
+	for name := range validInstallTargets {
+		targets = append(targets, "`"+name+"`")
+	}
+	sort.Strings(targets)
+	return "Usage: `yorishiro-proxy install [target] [flags]`. Targets: " + strings.Join(targets, ", ") +
+		"; with no target, all components (MCP + CA) are installed."
+}
+
+// cliServerFlagSet returns the server FlagSet exactly as mcpserver.Run
+// registers it: -h makes Run return flag.ErrHelp before any side effect.
+func cliServerFlagSet() (*flag.FlagSet, error) {
+	fs := flag.NewFlagSet("yorishiro-proxy", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := runServer(context.Background(), fs, []string{"-h"}); !errors.Is(err, flag.ErrHelp) {
+		return nil, fmt.Errorf("runServer(-h) = %v, want flag.ErrHelp", err)
+	}
+	return fs, nil
+}
+
+// cliServerExtra writes the server's environment and signal notes, shared
+// with its -h output.
+func cliServerExtra(b *strings.Builder) {
+	b.WriteString("\n### Environment variables\n\n```text\n")
+	printServerEnvHelp(b)
+	b.WriteString("```\n\n### Signals\n\n```text\n")
+	printServerSignalHelp(b)
+	b.WriteString("```\n")
+}
+
+// homeRelativeDefaults rewrites defaults under the user's home directory to
+// "~/...", so the reference does not depend on who generated it.
+func homeRelativeDefaults(fs *flag.FlagSet) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	prefix := home + string(filepath.Separator)
+	fs.VisitAll(func(f *flag.Flag) {
+		if rest, ok := strings.CutPrefix(f.DefValue, prefix); ok {
+			f.DefValue = "~/" + filepath.ToSlash(rest)
+		}
+	})
 }
 
 // checkCLISections reports a subcommand name with no section.
 func checkCLISections(secs []cliSection, names []string) error {
-	return nil // not implemented
+	have := make(map[string]bool, len(secs))
+	for _, sec := range secs {
+		have[sec.heading] = true
+	}
+	for _, name := range names {
+		if !have[name] {
+			return fmt.Errorf("subcommand %q has no section in the CLI reference; add one to cliSections", name)
+		}
+	}
+	return nil
 }
 
 // renderCLISections renders the whole document from secs.
 func renderCLISections(secs []cliSection) string {
-	return "" // not implemented
+	var b strings.Builder
+	b.WriteString(cliReferenceHeader)
+	for _, sec := range secs {
+		fmt.Fprintf(&b, "\n## %s\n\n%s\n", sec.heading, sec.synopsis)
+		if sec.flags != nil {
+			b.WriteString("\n```text\n")
+			out := sec.flags.Output()
+			sec.flags.SetOutput(&b)
+			sec.flags.PrintDefaults()
+			sec.flags.SetOutput(out)
+			b.WriteString("```\n")
+		}
+		if sec.extra != nil {
+			sec.extra(&b)
+		}
+	}
+	return b.String()
 }
 
 // renderCLIReference renders docs/help/cli.md.
 func renderCLIReference() (string, error) {
-	return "", nil // not implemented
+	secs, err := cliSections()
+	if err != nil {
+		return "", err
+	}
+	if err := checkCLISections(secs, subcommandNames); err != nil {
+		return "", err
+	}
+	return renderCLISections(secs), nil
 }
 
-// cliReferenceMismatch describes how got differs from want, or "".
+// cliReferenceMismatch describes how got (the rendered reference) differs
+// from want (the committed file), or returns "" when they are equal.
 func cliReferenceMismatch(want, got string) string {
-	return "" // not implemented
+	if want == got {
+		return ""
+	}
+	wl, gl := strings.Split(want, "\n"), strings.Split(got, "\n")
+	i := 0
+	for i < len(wl) && i < len(gl) && wl[i] == gl[i] {
+		i++
+	}
+	return fmt.Sprintf("%s is out of date or was edited by hand; first difference at line %d:\n"+
+		"  file:      %s\n  generated: %s\nRegenerate it with:\n  %s",
+		cliReferencePath, i+1, cliReferenceLine(wl, i), cliReferenceLine(gl, i), cliReferenceRegenCommand)
+}
+
+// cliReferenceLine quotes lines[i], or says the text ends before it.
+func cliReferenceLine(lines []string, i int) string {
+	if i >= len(lines) {
+		return "(end of text)"
+	}
+	return strconv.Quote(lines[i])
 }
 
 // isolateCLIReferenceEnv points the home directory at a fresh temp dir so

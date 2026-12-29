@@ -197,7 +197,7 @@ func renderDocsIndex() string {
 // docsInput is the typed input for the docs tool.
 type docsInput struct {
 	// Topic selects the document. Omit it to receive the topic index.
-	Topic string `json:"topic,omitempty" jsonschema:"documentation topic to return; omit to receive the index of every topic. Every MCP tool name is a topic (proxy_start, query, macro, fuzz_http, ...), plus the concept topics getting-started, examples, template-syntax and docs"`
+	Topic string `json:"topic,omitempty" jsonschema:"documentation topic to return; omit to receive the index of every topic. Every MCP tool name is a topic (proxy_start, query, macro, fuzz_http, ...), plus the concept topics getting-started, examples, template-syntax, cli and docs"`
 
 	// Section narrows a large document to one heading-anchored section.
 	Section string `json:"section,omitempty" jsonschema:"return only this section of the topic instead of the whole document; accepts the heading text or its slug, case-insensitively (e.g. \"Variable substitution syntax\" or \"variable-substitution-syntax\"). Sub-sections of the match are included. Requires topic"`
@@ -222,7 +222,7 @@ const docsToolDescription = "Self-service documentation, reference and help manu
 	"Call docs(topic=\"<tool name>\") for that tool's full reference — every tool name is a topic " +
 	"(proxy_start, proxy_stop, query, manage, macro, intercept, configure, security, " +
 	"resend_http, resend_ws, resend_grpc, resend_raw, fuzz_http, fuzz_ws, fuzz_grpc, fuzz_raw, " +
-	"plugin_introspect, grpc_schema), plus the concept topics getting-started, examples, template-syntax and docs. " +
+	"plugin_introspect, grpc_schema), plus the concept topics getting-started, examples, template-syntax, cli and docs. " +
 	"Add section=\"<heading>\" to return one section of a large document instead of the whole thing; " +
 	"the heading text or its slug both work, case-insensitively, and sub-sections come with the match. " +
 	"An unknown topic or section returns the list of valid ones. " +

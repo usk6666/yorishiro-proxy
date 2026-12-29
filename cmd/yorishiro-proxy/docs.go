@@ -229,7 +229,7 @@ func printDocsUsage(w io.Writer) {
 	fmt.Fprintf(w, "Arguments:\n")
 	fmt.Fprintf(w, "  topic     Document to print. Omit to list every topic.\n")
 	fmt.Fprintf(w, "            Every MCP tool name is a topic (query, macro, fuzz_http, ...),\n")
-	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax and docs.\n")
+	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax, cli and docs.\n")
 	fmt.Fprintf(w, "  section   Print only this section instead of the whole document. Accepts\n")
 	fmt.Fprintf(w, "            the heading text or its slug, case-insensitively; sub-sections\n")
 	fmt.Fprintf(w, "            come with the match.\n\n")

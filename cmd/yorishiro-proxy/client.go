@@ -32,7 +32,7 @@ Parameters (key=value, or bare positional words):
 
 Topics:
   Every MCP tool name is a topic, plus the concept topics getting-started,
-  examples, template-syntax and docs. Run 'yorishiro-proxy docs' for the
+  examples, template-syntax, cli and docs. Run 'yorishiro-proxy docs' for the
   current list -- an unknown topic also prints it, and an unknown section
   prints that topic's heading outline.
 
@@ -964,9 +964,9 @@ type clientToolFlags struct {
 func newClientToolFlagSet() (*flag.FlagSet, *clientToolFlags) {
 	f := &clientToolFlags{}
 	fs := flag.NewFlagSet("client-tool", flag.ContinueOnError)
-	fs.StringVar(&f.addr, "server-addr", "", "server address: host:port, http://host:port or https://host:port")
+	fs.StringVar(&f.addr, "server-addr", "", "server address: host:port, http://host:port or https://host:port (env: YP_CLIENT_ADDR)")
 	fs.StringVar(&f.ca, "server-ca", "", "PEM file of the CA trusted for an https:// server; replaces the system CA pool (env: YP_CLIENT_CA; rejected for plain targets, so do not export it globally)")
-	fs.StringVar(&f.token, "token", "", "bearer token (prefer YP_CLIENT_TOKEN env var to avoid token appearing in process list)")
+	fs.StringVar(&f.token, "token", "", "bearer token (env: YP_CLIENT_TOKEN; prefer the env var to keep the token out of process listings)")
 	fs.StringVar(&f.format, "format", "", "output format: json, table, raw, or text (env: YP_CLIENT_FORMAT; docs defaults to text)")
 	fs.BoolVar(&f.quiet, "quiet", false, "suppress output on success")
 	fs.BoolVar(&f.quiet, "q", false, "suppress output on success")
