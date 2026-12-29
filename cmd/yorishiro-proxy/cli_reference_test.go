@@ -267,7 +267,13 @@ func TestRenderCLIReference_CoversEverySubcommandAndFlag(t *testing.T) {
 	for heading, fs := range realCLIFlagSets(t) {
 		body := cliReferenceSection(doc, heading)
 		fs.VisitAll(func(f *flag.Flag) {
-			if !strings.Contains(body, "\n  -"+f.Name+" ") && !strings.Contains(body, "\n  -"+f.Name+"\n") {
+			// PrintDefaults writes "  -name type", "  -name" alone for a
+			// bool, and "  -x\t<usage>" for a one-letter bool.
+			listed := false
+			for _, sep := range []string{" ", "\n", "\t"} {
+				listed = listed || strings.Contains(body, "\n  -"+f.Name+sep)
+			}
+			if !listed {
 				t.Errorf("section %q does not list flag -%s", heading, f.Name)
 			}
 		})
