@@ -66,6 +66,7 @@ func TestDocsTool_RegisteredInToolsList(t *testing.T) {
 		"docs()",
 		`docs(topic=`,
 		`section=`,
+		`docs(search=`,
 		"Prefer this over guessing parameter syntax",
 	} {
 		if !strings.Contains(tool.Description, phrase) {
@@ -344,7 +345,7 @@ func TestDocsTool_UnknownSectionListsOutline(t *testing.T) {
 }
 
 func TestDocsBody_SectionWithoutTopic(t *testing.T) {
-	_, err := docsBody("", "Parameters")
+	_, err := docsBody("", "Parameters", "")
 	if err == nil {
 		t.Fatal("docsBody(\"\", \"Parameters\") succeeded, want an error")
 	}
@@ -359,7 +360,7 @@ func TestDocsBody_EmptySectionReturnsWholeDocument(t *testing.T) {
 		t.Fatalf("DocsDocument: %v", err)
 	}
 	for _, section := range []string{"", "   "} {
-		got, err := docsBody("proxy_stop", section)
+		got, err := docsBody("proxy_stop", section, "")
 		if err != nil {
 			t.Fatalf("docsBody(proxy_stop, %q): %v", section, err)
 		}
@@ -375,19 +376,28 @@ func TestDocsBody_EmptySectionReturnsWholeDocument(t *testing.T) {
 // 20 KB document twice, JSON-escaped.
 func TestDocsTool_ReturnsSingleTextContent(t *testing.T) {
 	cs := setupResourceTestSession(t)
-	res := callDocs(t, cs, map[string]any{"topic": "proxy_stop"})
-	if res.IsError {
-		t.Fatalf("docs failed: %s", textContent(res))
-	}
-	if len(res.Content) != 1 {
-		t.Fatalf("Content length = %d, want 1", len(res.Content))
-	}
-	if _, ok := res.Content[0].(*gomcp.TextContent); !ok {
-		t.Fatalf("Content[0] type = %T, want *mcp.TextContent", res.Content[0])
-	}
-	if res.StructuredContent != nil {
-		raw, _ := json.Marshal(res.StructuredContent)
-		t.Errorf("StructuredContent is set (%d bytes); the document would ship twice", len(raw))
+	for _, args := range []map[string]any{
+		{"topic": "proxy_stop"},
+		{"search": "blocked_by"},
+	} {
+		res := callDocs(t, cs, args)
+		if res.IsError {
+			t.Fatalf("docs(%v) failed: %s", args, textContent(res))
+		}
+		if len(res.Content) != 1 {
+			t.Fatalf("docs(%v) Content length = %d, want 1", args, len(res.Content))
+		}
+		tc, ok := res.Content[0].(*gomcp.TextContent)
+		if !ok {
+			t.Fatalf("docs(%v) Content[0] type = %T, want *mcp.TextContent", args, res.Content[0])
+		}
+		if tc.Text == "" {
+			t.Errorf("docs(%v) returned an empty text block", args)
+		}
+		if res.StructuredContent != nil {
+			raw, _ := json.Marshal(res.StructuredContent)
+			t.Errorf("docs(%v) StructuredContent is set (%d bytes); the document would ship twice", args, len(raw))
+		}
 	}
 }
 

@@ -175,6 +175,9 @@ slug — docs(topic="macro", section="Variable substitution syntax") and
 docs(topic="macro", section="variable-substitution-syntax") are equivalent, and matching is
 case-insensitive. Requesting a section also returns its sub-sections.
 
+To find a word that is not in this index, search every document's body with
+docs(search="<term>"); add topic to search one document (section cannot be combined).
+
 est_tokens is a chars/4 heuristic, not a tokenizer count.
 `
 
@@ -198,6 +201,9 @@ type docsInput struct {
 
 	// Section narrows a large document to one heading-anchored section.
 	Section string `json:"section,omitempty" jsonschema:"return only this section of the topic instead of the whole document; accepts the heading text or its slug, case-insensitively (e.g. \"Variable substitution syntax\" or \"variable-substitution-syntax\"). Sub-sections of the match are included. Requires topic"`
+
+	// Search runs a case-insensitive substring search over document bodies.
+	Search string `json:"search,omitempty" jsonschema:"case-insensitive substring search over every document's body; returns topic, nearest ##–#### heading and the matching line, capped at 20 hits. Combine with topic to search one document; cannot be combined with section"`
 }
 
 // docsToolDescription is the docs tool's tools/list description.
@@ -220,6 +226,9 @@ const docsToolDescription = "Self-service documentation, reference and help manu
 	"Add section=\"<heading>\" to return one section of a large document instead of the whole thing; " +
 	"the heading text or its slug both work, case-insensitively, and sub-sections come with the match. " +
 	"An unknown topic or section returns the list of valid ones. " +
+	"To find a word that is not in the index, call docs(search=\"<term>\") for a case-insensitive search of every document's body " +
+	"(each hit gives its topic and nearest heading, ready to pass back as topic= and section=); " +
+	"add topic= to search one document; search cannot be combined with section. " +
 	"Prefer this over guessing parameter syntax — e.g. call docs(topic=\"macro\", section=\"Variable substitution syntax\") " +
 	"before writing a macro template, and docs(topic=\"getting-started\") before the first capture."
 
@@ -262,6 +271,7 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 		"tool", "docs",
 		"topic", input.Topic,
 		"section", input.Section,
+		"search", input.Search,
 	)
 	defer func() {
 		slog.DebugContext(ctx, "MCP tool completed",
@@ -271,7 +281,7 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 		)
 	}()
 
-	body, err := docsBody(input.Topic, input.Section)
+	body, err := docsBody(input.Topic, input.Section, input.Search)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -280,14 +290,31 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 	}, nil, nil
 }
 
-// docsBody resolves a (topic, section) pair to the text the tool returns.
+// docsBody resolves a (topic, section, search) triple to the text the tool returns.
 // Split out from handleDocs so the routing rules are unit-testable without an
 // MCP session.
-func docsBody(topic, section string) (string, error) {
+func docsBody(topic, section, search string) (string, error) {
 	topic = strings.TrimSpace(topic)
 	section = strings.TrimSpace(section)
+	search = strings.TrimSpace(search)
 
 	switch {
+	case search != "" && section != "":
+		// Checked before the section-without-topic rule: the caller wanted
+		// either a search or a section, and naming the conflict is the fix
+		// whether or not a topic was given.
+		name := topic
+		if name == "" {
+			name = "<name>"
+		}
+		return "", fmt.Errorf("search and section cannot be combined: drop section to search, "+
+			"or call docs(topic=%q, section=%q) without search", name, section)
+	case search != "":
+		res, err := DocsSearch(topic, search)
+		if err != nil {
+			return "", err
+		}
+		return RenderDocsSearchHits(res) + docsSearchFooter(res), nil
 	case topic == "" && section != "":
 		// A section with no topic is unresolvable — there is no "current
 		// document". Name the fix rather than silently returning the index.
@@ -298,4 +325,30 @@ func docsBody(topic, section string) (string, error) {
 	default:
 		return DocsSection(topic, section)
 	}
+}
+
+// docsSearchFooter is the MCP-specific guidance after a search result: how to
+// read a hit's section, how to narrow a capped result, and where to go when
+// nothing matched. The CLI has its own (docsCLISearchFooter) because these
+// call shapes mean nothing to a shell user.
+func docsSearchFooter(res DocsSearchResult) string {
+	var b strings.Builder
+	b.WriteString("\n")
+	switch {
+	case res.Total == 0:
+		b.WriteString("Call docs() to list every topic and its sections.")
+		if res.Topic != "" {
+			fmt.Fprintf(&b, " Or drop topic to search every document: docs(search=%q).", res.Query)
+		}
+		b.WriteString("\n")
+		return b.String()
+	default:
+		b.WriteString("Read a hit's section with docs(topic=\"<topic>\", section=\"<heading>\"), " +
+			"passing the topic and heading exactly as shown; a hit without a heading is in the " +
+			"document's introduction, so call docs(topic=\"<topic>\").\n")
+	}
+	if res.Truncated() && res.Topic == "" {
+		fmt.Fprintf(&b, "Too many to list: narrow to one topic with docs(topic=\"<topic>\", search=%q).\n", res.Query)
+	}
+	return b.String()
 }
