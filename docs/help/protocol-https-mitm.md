@@ -162,7 +162,7 @@ On a listener with `transparent_mode: "redirect"` (Linux), TLS connections arriv
 
 - ALPN offering `h2` and/or `http/1.1` — MITM under the client's SNI, upstream dialled at the connection's original destination; then HTTP/1.x or HTTP/2.
 - No ALPN extension — MITM with no ALPN on either leg; the decrypted bytes then decide between HTTP/1.x and raw bytes.
-- Only other ALPN values (`imap`, `acme-tls/1`, ...), a ClientHello the proxy cannot parse, or an SNI on the TLS passthrough list — relayed with **metadata only** (SNI, ALPN offers, JA3 / JA4, byte counts); no payload bytes are recorded.
+- Only other ALPN values (`imap`, `acme-tls/1`, ...) or an SNI on the TLS passthrough list — relayed with **metadata only** (SNI, ALPN offers, JA3 / JA4, byte counts); no payload bytes are recorded.
 
 Connections that do not start with TLS: plain HTTP/1.x is proxied as [HTTP/1.x](protocol-http.md); a connection where the server speaks first, and any other traffic, is relayed with metadata only, without payload bytes.
 
