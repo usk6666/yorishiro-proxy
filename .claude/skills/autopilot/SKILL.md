@@ -5,8 +5,8 @@ user-invokable: true
 
 # /autopilot
 
-`/orchestrate` adapted for **unattended, scheduled execution** (Claude Desktop local
-scheduled task, worktree mode, Auto permission mode). Setup and operating guide:
+`/orchestrate` adapted for **unattended, scheduled execution** (one fresh session per run, in
+its own worktree, Auto permission mode). Setup and operating guide:
 `.claude/skills/autopilot/SETUP.md`.
 
 It reuses the same building blocks as `/orchestrate` — `.claude/agents/*.md` templates and
@@ -140,8 +140,7 @@ Run these checks. If any **blocking** check fails, skip to Phase 6 with status `
 
 | Check | Command / tool | Blocking |
 |---|---|---|
-| ghtkn agent | `ghtkn info --log-level warn \| jq -r '.agent.running, .agent.locked'` → `true` then `false` | yes — **run this before `gh auth status`** |
-| GitHub auth | `gh auth status` | yes |
+| GitHub auth | `gh auth status`, run with a 30-second tool timeout — **the first `gh` call of the run** | yes — no answer within the timeout counts as a failure |
 | Linear reachable | `list_issue_statuses(team=Usk6666)` | yes |
 | Fresh refs | `git fetch origin --prune` | yes |
 | Lint toolchain | `golangci-lint version --short` equals `.golangci-lint-version` (without `v`) | yes — do **not** install it; report the install command from the Makefile |
@@ -150,13 +149,11 @@ Run these checks. If any **blocking** check fails, skip to Phase 6 with status `
 | Worktree pile-up | `git worktree list` — count `.claude/worktrees/agent-*` | no — report if > 15 |
 | Labels | Linear labels above exist (create missing ones); `gh label list --search autopilot` | no |
 
-**Why ghtkn is checked first.** `gh` is a shell alias that resolves a fresh token per call
-(`GH_TOKEN=$(ghtkn get) gh`). If the ghtkn agent is stopped or locked, that resolution asks for
-input — so `gh auth status` does not fail, it **hangs**, and Hard Rule 6 leaves no way out. Do not
-try to repair it: `ghtkn agent unlock` and `ghtkn auth` are interactive and stall the same way,
-and `ghtkn get` must never be run directly (it prints the token to stdout). Abort with `ABORTED`
-and put "run `ghtkn auth`, or unlock the ghtkn agent, then re-run" in the report's **Needs you**
-section.
+**Why GitHub auth has a timeout.** Depending on how the host supplies `gh` with credentials, a
+missing login can make `gh` wait for input instead of failing, and Hard Rule 6 leaves no way out
+of that. Do not try to repair it: signing in is interactive and stalls the same way, and no
+command that prints a token may be run (Hard Rule 5). Abort with `ABORTED` and put "restore the
+GitHub login on the host, then re-run" in the report's **Needs you** section.
 
 Record `RUN_ID` = current UTC timestamp `YYYYMMDDTHHMMZ`. Use it in every comment this run posts.
 
@@ -849,8 +846,8 @@ git worktree prune
 This is the canonical snippet from `CLAUDE.md` → **Agent Isolation Strategy → Worktree Cleanup**,
 driven by the ledger. Two details there are load-bearing and easy to "simplify" back into bugs:
 `--force --force` (a single `--force` exits 128 on a locked worktree, which a still-registered
-agent leaves behind), and **not** selecting the paths with `grep -F -f <id-file>` — this machine's
-`grep` is ugrep, and an empty pattern file matches *every* line, so an empty ledger would remove
+agent leaves behind), and **not** selecting the paths with `grep -F -f <id-file>` — with some
+`grep` implementations an empty pattern file matches *every* line, so an empty ledger would remove
 other sessions' worktrees. The `case` loop selects nothing when the ledger is empty.
 
 Then run `git status` in the session's own worktree and make sure nothing was left uncommitted by
@@ -859,8 +856,7 @@ are forbidden, Hard Rule 2).
 
 ### 6-2. Run report (final message of the session)
 
-The final message is what the human reads in the Desktop "Scheduled" sidebar. Keep it short
-and in this shape:
+The final message is what the human reads for each run. Keep it short and in this shape:
 
 ```markdown
 ## Autopilot run <RUN_ID> — <DONE | NOTHING_TO_DO | ABORTED>

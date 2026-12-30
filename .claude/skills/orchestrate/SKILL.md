@@ -578,7 +578,7 @@ Write those IDs one per line to a file and run the canonical cleanup snippet aga
 > Cleanup**. Do not construct `.claude/worktrees/agent-<id>` from an ID (a nested sub-agent's
 > worktree lives inside its parent's, so the path does not exist and the remove silently
 > no-ops), use `--force --force` (a single `--force` fails on a locked worktree), and never
-> select paths with `grep -F -f` (this machine's `grep` is ugrep: an empty pattern file matches
+> select paths with `grep -F -f` (with some `grep` implementations an empty pattern file matches
 > every line).
 
 Because the review-gate Agent is launched **without** isolation (2.5-2), the reviewer and fixer
