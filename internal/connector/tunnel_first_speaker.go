@@ -28,8 +28,9 @@ import (
 //     MITM path dials again — two upstream connections, by design).
 //   - TLS whose client negotiated no ALPN: after both handshakes the
 //     decrypted streams are raced the same way (no innerClientFirstWait
-//     phase): upstream first, or client first with non-HTTP/1.x bytes →
-//     bytechunk; HTTP/1.x → http1.
+//     phase): upstream first, or client first with bytes that are not an
+//     HTTP/1.x request line → bytechunk; a request line (any method
+//     token, see classifyTunnelNoALPNClientBytes) → http1.
 //
 // Both silent until the deadline keeps today's routing (close for
 // plaintext, http1 for TLS): a timeout alone never makes a relay raw.
@@ -259,8 +260,13 @@ func tunnelNoALPNRace(ctx context.Context) bool {
 // whose client negotiated no ALPN, from the decrypted streams. It wraps
 // both conns in PeekConn (the returned conns must replace them) and races
 // them within the client request-head bound: upstream first, or client
-// first with anything but an HTTP/1.x request → "bytechunk"; HTTP/1.x or
-// both silent → "http1" (today's route). It never writes.
+// first with anything but an HTTP/1.x request line → "bytechunk"; a
+// request line or both silent → "http1" (the route before USK-1533). It
+// never writes.
+//
+// The race and the http1 Layer's own request-head wait are separate: a
+// client that stays silent is held for the race's request_timeout_ms and
+// then for the http1 Layer's usual first-request wait.
 func raceTunnelNoALPNRoute(
 	ctx context.Context,
 	clientTLSConn, upstreamConn net.Conn,
@@ -289,9 +295,10 @@ func raceTunnelNoALPNRoute(
 	return route, cpc, upc
 }
 
-// peekClientRouteUntil classifies the client's buffered first bytes,
-// reading more until they decide or deadline (zero: none) passes. Bytes
-// that never decide are TransparentRouteOpaque.
+// peekClientRouteUntil classifies the client's buffered first bytes with
+// classifyTunnelNoALPNClientBytes, reading more until they decide or
+// deadline (zero: none) passes. Bytes that never decide are
+// TransparentRouteOpaque.
 func peekClientRouteUntil(pc *PeekConn, deadline time.Time) TransparentRoute {
 	_ = pc.SetReadDeadline(deadline)
 	defer func() { _ = pc.SetReadDeadline(time.Time{}) }()
@@ -299,17 +306,62 @@ func peekClientRouteUntil(pc *PeekConn, deadline time.Time) TransparentRoute {
 		n := pc.Buffered()
 		if n > 0 {
 			b, _ := pc.Peek(n)
-			if route, ok := classifyTransparentBytes(b); ok {
+			if route, ok := classifyTunnelNoALPNClientBytes(b); ok {
 				return route
 			}
 		}
 		if _, err := pc.Peek(n + 1); err != nil {
 			if b, _ := pc.Peek(pc.Buffered()); len(b) > 0 {
-				if route, ok := classifyTransparentBytes(b); ok {
+				if route, ok := classifyTunnelNoALPNClientBytes(b); ok {
 					return route
 				}
 			}
 			return TransparentRouteOpaque
 		}
 	}
+}
+
+// tunnelMethodTokenMax bounds the method token classifyTunnelNoALPNClientBytes
+// accepts. It keeps the peek bounded: a longer token without SP decides
+// opaque. Registered methods are far shorter (UPDATEREDIRECTREF is 17).
+const tunnelMethodTokenMax = 32
+
+// classifyTunnelNoALPNClientBytes classifies a CONNECT / SOCKS5 no-ALPN TLS
+// client's first decrypted bytes. It differs from classifyTransparentBytes
+// on purpose: any request-line-shaped prefix — an RFC 9110 token of up to
+// tunnelMethodTokenMax characters (any case) followed by SP — is HTTP/1.x,
+// as the http1 parser accepts any method and every such stream took the
+// http1 route before USK-1533. A TLS record or the h2c preface keeps its
+// classifyTransparentBytes route (not HTTP, so bytechunk). The transparent
+// listener and plaintext CONNECT keep their own method lists.
+func classifyTunnelNoALPNClientBytes(b []byte) (TransparentRoute, bool) {
+	route, ok := classifyTransparentBytes(b)
+	if !ok || route != TransparentRouteOpaque {
+		return route, ok
+	}
+	for i, c := range b {
+		switch {
+		case c == ' ':
+			if i == 0 {
+				return TransparentRouteOpaque, true
+			}
+			return TransparentRouteHTTP, true
+		case i >= tunnelMethodTokenMax || !isMethodTokenChar(c):
+			return TransparentRouteOpaque, true
+		}
+	}
+	return "", false
+}
+
+// isMethodTokenChar reports whether c is an RFC 9110 §5.6.2 tchar.
+func isMethodTokenChar(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
 }

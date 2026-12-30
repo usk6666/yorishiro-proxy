@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,5 +152,41 @@ func TestRaceFirstSpeaker_CtxCancelNoDeadline(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("race took %v after cancel, want prompt return", d)
+	}
+}
+
+// TestClassifyTunnelNoALPNClientBytes: any request-line-shaped prefix is
+// HTTP/1.x on the CONNECT / SOCKS5 no-ALPN TLS route; a TLS record, the
+// h2c preface and non-token bytes are not; a token prefix waits for more
+// bytes, but only up to tunnelMethodTokenMax.
+func TestClassifyTunnelNoALPNClientBytes(t *testing.T) {
+	long := strings.Repeat("A", tunnelMethodTokenMax)
+	tests := []struct {
+		in        string
+		wantRoute TransparentRoute
+		decided   bool
+	}{
+		{"GET / HTTP/1.1\r\n", TransparentRouteHTTP, true},
+		{"PROPFIND /dav/ HTTP/1.1\r\n", TransparentRouteHTTP, true},
+		{"get / HTTP/1.1\r\n", TransparentRouteHTTP, true},
+		{"M-SEARCH * HTTP/1.1\r\n", TransparentRouteHTTP, true},
+		{long + " ", TransparentRouteHTTP, true},
+		{"PROPF", "", false},
+		{"G", "", false},
+		{long, "", false},
+		{long + "A", TransparentRouteOpaque, true},
+		{" GET /", TransparentRouteOpaque, true},
+		{"\x00\x01bin", TransparentRouteOpaque, true},
+		{"GE\r\n", TransparentRouteOpaque, true},
+		{"\x16\x03\x01", TransparentRouteTLS, true},
+		{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", TransparentRouteH2C, true},
+		{"PRI * HTTP", "", false},
+		{"PRI /x HTTP/1.1\r\n", TransparentRouteHTTP, true},
+	}
+	for _, tt := range tests {
+		route, decided := classifyTunnelNoALPNClientBytes([]byte(tt.in))
+		if route != tt.wantRoute || decided != tt.decided {
+			t.Errorf("classify(%q) = (%q, %v), want (%q, %v)", tt.in, route, decided, tt.wantRoute, tt.decided)
+		}
 	}
 }
