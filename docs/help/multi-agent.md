@@ -9,7 +9,7 @@ By default, yorishiro-proxy starts an HTTP MCP transport on a random loopback po
 Two more server flags matter here (see [cli](cli.md) for the full list):
 
 - `-mcp-https-addr` (with `-mcp-https-cert` / `-mcp-https-key`) also serves MCP over HTTPS, and may bind a non-loopback address; it uses the same token.
-- `-no-http-mcp` turns the plain HTTP transport off, leaving stdio and HTTPS (if set).
+- `-no-http-mcp` turns the plain HTTP transport off; at least one of `-stdio-mcp` or `-mcp-https-addr` must then be set, or the server refuses to start.
 
 The Streamable HTTP endpoint also serves the embedded Web UI, so you get both multi-agent MCP access and a visual dashboard on the same address.
 

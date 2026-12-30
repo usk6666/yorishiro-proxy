@@ -365,7 +365,7 @@ Output rules inspect incoming responses and can mask sensitive data.
 | `action` | `string` | `"mask"` | Default action: `mask` or `log_only` |
 | `rules` | `array` | `[]` | List of filter rules |
 
-### Rule definition
+### Rule definition (`rules`)
 
 Each rule is either a **preset reference** or a **custom rule**. The two are mutually exclusive.
 
@@ -430,7 +430,7 @@ Target scope policy rules control which network targets the proxy is allowed to 
 | `rate_limits` | `object` | Rate limiting configuration |
 | `budget` | `object` | Diagnostic session budget |
 
-### Target rule fields
+### Target rule fields (`allows` / `denies`)
 
 All non-empty fields must match for a rule to apply (AND logic).
 

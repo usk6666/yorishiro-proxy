@@ -41,7 +41,7 @@ Now you have listeners on ports 1080 and 8080, both feeding into the same flow s
 
 ### With capture scope
 
-Limit which traffic is recorded:
+To limit which traffic is recorded, start the SOCKS5 listener with `capture_scope` instead of the first call above (or first call `proxy_stop` with `name: "default"`, since that listener is already running; without `name`, `proxy_stop` stops every listener):
 
 ```json
 // proxy_start

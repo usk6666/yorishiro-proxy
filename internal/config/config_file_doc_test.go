@@ -122,10 +122,14 @@ var (
 
 // configDocParts returns a topic's ```json blocks and the backticked names
 // in its headings and in its tables' first cells (prose does not count).
+// Each name is also recorded as "parent.name" for every backticked name in
+// the headings above it, so a nested key is matched only inside the section
+// of its parent.
 func configDocParts(doc string) (blocks []string, names map[string]bool) {
 	names = map[string]bool{}
 	var block *strings.Builder
 	inFence := false
+	var headings []string // headings[i]: the open heading of level i+1
 	for _, line := range strings.Split(doc, "\n") {
 		s := strings.TrimSpace(line)
 		cells := strings.Split(s, "|")
@@ -144,9 +148,23 @@ func configDocParts(doc string) (blocks []string, names map[string]bool) {
 		case !inFence && (strings.HasPrefix(s, "#") || (strings.HasPrefix(s, "|") && len(cells) > 2)):
 			if strings.HasPrefix(s, "|") {
 				s = cells[1]
+			} else {
+				level := len(s) - len(strings.TrimLeft(s, "#"))
+				headings = headings[:min(level-1, len(headings))]
+				for len(headings) < level-1 {
+					headings = append(headings, "")
+				}
+				headings = append(headings, s)
 			}
 			for _, m := range backtickRE.FindAllStringSubmatch(s, -1) {
 				names[m[1]] = true
+				for _, h := range headings {
+					for _, p := range backtickRE.FindAllStringSubmatch(h, -1) {
+						if p[1] != m[1] {
+							names[p[1]+"."+m[1]] = true
+						}
+					}
+				}
 			}
 		}
 	}
@@ -213,7 +231,9 @@ func TestConfigFileDoc_KeysMatchProxyConfig(t *testing.T) {
 		if len(segs) > 1 {
 			dotted = segs[len(segs)-2] + "." + leaf
 		}
-		if _, skip := undocumentedConfigKeys[path]; skip || seen[path] || names[leaf] || names[dotted] {
+		// A bare leaf name counts only for a root key; a nested key needs
+		// "parent.leaf", written out or implied by the section heading.
+		if _, skip := undocumentedConfigKeys[path]; skip || seen[path] || (dotted == "" && names[leaf]) || names[dotted] {
 			continue
 		}
 		where := "config-file.md"
