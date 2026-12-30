@@ -11,7 +11,9 @@ On first startup, the CA certificate is automatically generated and saved to:
 ~/.yorishiro-proxy/ca/ca.key   (private key)
 ```
 
-No manual action is required to generate the CA -- it is created the first time yorishiro-proxy runs.
+No manual action is required to generate the CA -- it is created the first time yorishiro-proxy runs. The generated CA has the common name `yorishiro-proxy CA`, an ECDSA P-256 key, and is valid for about 10 years.
+
+To use a CA of your own instead, pass both `-ca-cert` and `-ca-key` (or `YP_CA_CERT` / `YP_CA_KEY`); giving only one of them fails at startup. See [cli](cli.md).
 
 > [!WARNING]
 > Once this CA is trusted, anyone holding `ca.key` can issue certificates your machine accepts for any site. Keep the key private: do not copy, commit or share it, and remove the trust when the assessment ends (see [Removing the CA trust](#removing-the-ca-trust)).
@@ -28,7 +30,7 @@ Use the `query` tool to confirm the CA certificate location:
 {"resource": "ca_cert"}
 ```
 
-The response includes `cert_path` (file path) and `fingerprint` (SHA-256 hash) fields.
+The response includes `pem`, `fingerprint` (SHA-256 hash), `subject`, `not_after`, `persisted`, and `cert_path` (the file path; absent for an [ephemeral CA](#ephemeral-ca)).
 
 ## OS-specific installation
 
@@ -52,6 +54,8 @@ Chromium and Firefox on Linux read their own per-user NSSDB rather than the OS t
 
 ```bash
 mkdir -p "$HOME/.pki/nssdb"
+# only if the database does not exist yet
+certutil -d sql:"$HOME/.pki/nssdb" -N --empty-password
 certutil -d sql:"$HOME/.pki/nssdb" \
   -A -t "C,," -n "yorishiro-proxy" \
   -i ~/.yorishiro-proxy/ca/ca.crt
@@ -132,7 +136,7 @@ If you do not want to persist the CA certificate to disk, use the `-ca-ephemeral
 }
 ```
 
-An ephemeral CA is generated in memory on each launch. This is useful for testing, but the certificate changes on every restart, so you cannot install it in a trust store.
+An ephemeral CA is generated in memory on each launch and never written to disk, so `query` `ca_cert` reports `persisted: false` and no `cert_path`; take the certificate from its `pem` field. This is useful for testing, but the certificate changes on every restart, so a trust-store entry made from it stops working at the next launch.
 
 ## Next steps
 
