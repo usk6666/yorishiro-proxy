@@ -64,7 +64,7 @@ The template uses the macro `§var§` syntax. On the live data path, the only av
 |-------------------|------------------------|
 | `per_request` | at every outbound TCP dial |
 | `per_connection` | once per inbound client connection |
-| `per_target_host` | once per upstream host for the listener |
+| `per_target_host` | once per upstream `host:port` for the listener, remembered for 1 hour (up to 10,000 entries) |
 | `sticky` | once for the listener's lifetime |
 
 Rules for the object form:
@@ -73,7 +73,7 @@ Rules for the object form:
 - `rotation` is required with `url_template` and not allowed with `url`.
 - The template must expand to an `http://` or `socks5://` URL with an explicit port. It is probe-expanded when the config is applied, so mistakes fail at startup (or in the tool call), not at the first dial.
 
-The same object is accepted by the `proxy_start` and `configure` tools. `query` with `resource: "config"` and the `configure` response report a rotating listener through `upstream_proxy_template` (credentials redacted) and `upstream_proxy_rotation_policy` instead of `upstream_proxy`.
+The same object is accepted by the `proxy_start` and `configure` tools. Each `listeners[]` entry of `query` with `resource: "status"`, and the `configure` response, report a rotating listener through `upstream_proxy_template` (credentials redacted) and `upstream_proxy_rotation_policy` instead of `upstream_proxy`.
 
 ### Per-iteration rotation in resend and fuzz
 
@@ -152,6 +152,8 @@ You can also specify the upstream proxy when starting a listener:
 
 ## Configuration examples
 
+The examples in this section are config files (see [config-file](config-file.md)).
+
 ### Corporate proxy with TLS fingerprinting
 
 Route traffic through a corporate proxy while using browser TLS fingerprinting:
@@ -166,7 +168,7 @@ Route traffic through a corporate proxy while using browser TLS fingerprinting:
 
 ### SOCKS5 tunnel with target scope
 
-Chain through a SOCKS5 proxy and restrict the proxy to specific targets:
+Chain through a SOCKS5 proxy and restrict the proxy to specific targets. `target_scope_policy` is read only from the config file; at runtime, use the [`security`](security.md) tool:
 
 ```json
 {
