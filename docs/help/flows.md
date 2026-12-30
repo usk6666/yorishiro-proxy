@@ -7,24 +7,16 @@ A **flow** is the fundamental data unit in yorishiro-proxy. It represents a sing
 A flow captures the complete lifecycle of a proxied exchange:
 
 - **Connection metadata** -- client address, server address, connection ID, TLS details
-- **Protocol information** -- detected protocol type (HTTP/1.x, HTTPS, gRPC, etc.)
+- **Protocol information** -- the protocol family (`http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls-handshake`) and the transport `scheme`
 - **Messages** -- the actual request and response data, including headers, bodies, and raw bytes
 - **Timing** -- per-phase timing (send, wait/TTFB, receive) and total duration
-- **Tags** -- key-value metadata such as error details, smuggling detection results, or SOCKS5 tunnel info
+- **Tags** -- key-value metadata such as error details or SOCKS5 tunnel info
 
-Every flow has a unique ID and belongs to a connection identified by `conn_id`. You can query flows by protocol, method, URL pattern, status code, host, state, and more using the `query` MCP tool.
+Every flow has a unique ID and belongs to a connection identified by `conn_id`. You can query flows by protocol, method, URL pattern, status code, host, state, connection, listener, and more using the [`query`](query.md) MCP tool.
 
-## Flow types
+## Messages per flow
 
-Flows are classified by their communication pattern:
-
-| Flow type | Description | Protocols |
-|-----------|-------------|-----------|
-| `unary` | Single request followed by a single response | HTTP/1.x, HTTPS, HTTP/2 (simple requests) |
-| `stream` | One direction sends multiple messages | gRPC server streaming |
-| `bidirectional` | Both directions send multiple messages | WebSocket, Raw TCP, gRPC bidirectional streaming |
-
-For unary flows, there are exactly two messages: one `send` (request, sequence 0) and one `receive` (response, sequence 1). For streaming flows, messages are numbered sequentially and each has a direction (`send` or `receive`).
+Flows are not classified by communication pattern: a flow holds as many messages as the exchange produced, and `message_count` reports how many. An HTTP exchange has one `send` message (the request, sequence 0) and one `receive` message (the response, sequence 1), plus variant rows when it was modified. WebSocket, gRPC, SSE, and raw TCP flows have one message per frame, gRPC message, event, or chunk, numbered sequentially, each with a direction (`send` or `receive`).
 
 ## Flow lifecycle
 
@@ -41,7 +33,7 @@ statediagram-v2
 |-------|---------|
 | `active` | The request has been recorded, but the response has not yet arrived. The flow is in progress. |
 | `complete` | The full exchange has been recorded. Both request and response (or all stream messages) are available. |
-| `error` | The upstream connection failed (e.g., connection refused, TLS error, timeout). The request is preserved; the error details are stored in the flow's tags. |
+| `error` | The exchange failed or was refused (e.g., connection refused, TLS error, timeout, a block). The request is preserved; `failure_reason` classifies the failure and `tags.error` usually carries the error text. |
 
 ### Progressive recording
 
@@ -51,7 +43,7 @@ yorishiro-proxy uses a **progressive recording** pattern rather than waiting for
 
 2. **Receive phase** -- When the response arrives and has been relayed to the client, the response message is appended and the flow is updated to `state: "complete"` with timing data.
 
-3. **Error phase** -- If the upstream connection fails, the flow is updated to `state: "error"` with the error message stored in the flow's tags. The original request remains intact.
+3. **Error phase** -- If the upstream connection fails, the flow is updated to `state: "error"` with the failure recorded in `failure_reason` and the flow's tags. The original request remains intact.
 
 This design means you can see in-progress requests in real time by filtering for `state: "active"` flows. It also guarantees that no request data is lost due to upstream failures.
 
@@ -153,32 +145,23 @@ When intercept rules or auto-transform modify a request or response, yorishiro-p
 
 ### How variants work
 
-For a modified **request** (send direction):
+A modified message is recorded as two rows with the **same** `sequence` and `direction`:
 
-| Sequence | Variant | Description |
-|----------|---------|-------------|
-| N | `"original"` | The request as received from the client |
-| N+1 | `"modified"` | The request as actually sent upstream |
+| Variant | Request (send) | Response (receive) |
+|---------|----------------|--------------------|
+| `"original"` | As received from the client | As received from the upstream server |
+| `"modified"` | As actually sent upstream | As actually relayed to the client |
 
-For a modified **response** (receive direction):
-
-| Sequence | Variant | Description |
-|----------|---------|-------------|
-| N | `"original"` | The response as received from the upstream server |
-| N+1 | `"modified"` | The response as actually relayed to the client |
-
-The variant value is stored in the message's `metadata` field as `metadata.variant`. When no modification occurs, a single message is recorded without variant metadata.
+The variant value is stored in the message's `metadata` field as `metadata.variant`, and the modified row's `metadata.base_flow_id` names the original row. When no modification occurs, a single message is recorded without variant metadata. The `query` `flow` resource shows the modified request and response, with the originals under `original_request` / `original_response`.
 
 ### When both request and response are modified
 
-If both send and receive are modified, the flow may contain four messages:
+If both send and receive are modified, an HTTP flow contains four messages:
 
 1. Send original (sequence 0, `variant: "original"`)
-2. Send modified (sequence 1, `variant: "modified"`)
-3. Receive original (sequence 2, `variant: "original"`)
-4. Receive modified (sequence 3, `variant: "modified"`)
-
-The receive sequence numbers automatically adjust based on how many send messages were recorded.
+2. Send modified (sequence 0, `variant: "modified"`)
+3. Receive original (sequence 1, `variant: "original"`)
+4. Receive modified (sequence 1, `variant: "modified"`)
 
 ### Message metadata
 
@@ -187,21 +170,21 @@ Each message has a `metadata` field that holds protocol-specific key-value pairs
 | Key | Protocol | Description |
 |-----|----------|-------------|
 | `variant` | All | `"original"` or `"modified"` (only present when variants are recorded) |
-| `opcode` | WebSocket | Frame type: `Text`, `Binary`, `Close`, `Ping`, `Pong` |
-| `service` | gRPC | gRPC service name |
-| `method` | gRPC | gRPC method name |
-| `grpc_status` | gRPC | gRPC status code |
+| `ws_opcode` | WebSocket | Frame opcode as a decimal string: `1` Text, `2` Binary, `8` Close, `9` Ping, `10` Pong (also `ws_fin`, `ws_compressed`, and `ws_close_code` / `ws_close_reason` on Close frames) |
+| `grpc_service` | gRPC | gRPC service name |
+| `grpc_method` | gRPC | gRPC method name |
+| `grpc_status` | gRPC | gRPC status code (end of call) |
 | `grpc_encoding` | gRPC | Compression encoding (e.g., `gzip`) |
 
 ## Streaming protocols
 
 ### WebSocket
 
-WebSocket flows have `flow_type: "bidirectional"`. After the HTTP upgrade handshake, each WebSocket frame is recorded as a separate message with metadata including the frame opcode (`Text`, `Binary`, `Close`, `Ping`, `Pong`). The `protocol_summary` includes `message_count` and `last_frame_type`.
+After the HTTP upgrade handshake, each WebSocket frame is recorded as a separate message with metadata including the frame opcode (`ws_opcode`). The `protocol_summary` includes `message_count` and `last_frame_type` (`Text`, `Binary`, `Close`, `Ping`, `Pong`).
 
 ### gRPC
 
-gRPC flows are built on top of HTTP/2. Each gRPC call is a separate flow with metadata extracted from the gRPC headers: `service`, `method`, `grpc_status`, and `grpc_status_name`. The `protocol_summary` includes these fields for quick filtering without inspecting individual messages.
+gRPC flows are built on top of HTTP/2. Each gRPC call is a separate flow whose messages carry `grpc_service` / `grpc_method` metadata. The `protocol_summary` gives `service`, `method`, `grpc_status`, and `grpc_status_name` without inspecting individual messages.
 
 ### Raw TCP
 
@@ -230,14 +213,14 @@ Tags are key-value string pairs attached to a flow. They carry contextual inform
 | Tag | Set by | Purpose |
 |-----|--------|---------|
 | `error` | Error recording | Upstream failure details |
-| `failure_reason` | Error recording | Coarse classification for connection/TLS failures. Notable values include `client_tls_error` (USK-858: the proxy's MITM cert was rejected by the client, e.g. CA not installed or pinned), `upstream_tls_error` (proxy -> upstream handshake failed, e.g. cert expiry / chain trust), and the request-head rejections `request_head_timeout`, `request_line_too_long`, `request_header_too_large` |
 | `closed_by` | Request-head recorder | `proxy` when the proxy itself closed the connection while reading a request head (with `phase`, `request_timeout_ms`, and `target` tags) |
-| `intercept_release_eof` | Intercept release | Attached only on successful downstream relay of an intercept-released stream (USK-857); retries and partial failures no longer flag this tag |
 | `terminated_by` | Layer (SSE/WS/H2) | Side that closed the stream (`"client"`, `"upstream"`) -- e.g. SSE-over-H2 mid-stream cancels record `terminated_by=client` (USK-903) |
 | `socks5_target` | SOCKS5 handler | Original target address from SOCKS5 request |
 | `socks5_auth_method` | SOCKS5 handler | Authentication method used |
 | `socks5_auth_user` | SOCKS5 handler | Authenticated username |
-| `smuggling_*` | Smuggling detector | HTTP request smuggling indicators |
+| `original_dst` | Transparent listener | Original destination `ip:port` of a redirected connection |
+
+`failure_reason` is a field of the flow, not a tag: a coarse classification of an `error` flow, such as `client_tls_error` (the client rejected the proxy's MITM certificate, e.g. CA not installed or pinned), `upstream_tls_error` (the proxy -> upstream handshake failed), `upstream_dial_failed`, or the request-head rejections `request_head_timeout`, `request_line_too_long`, `request_header_too_large`. See [query](query.md) for the full list.
 
 ### Blocked flows
 
@@ -252,6 +235,7 @@ Requests the proxy refused are recorded as streams with state `error` and a `blo
 | `safety_filter` | Blocked by the SafetyFilter Input Filter |
 | `budget` | Diagnostic budget exhausted |
 | `capacity` | Connection refused because `max_connections` was reached (recorded at most ~10/s; full counts in `query` `status` → `connection_rejections`) |
+| `plugin` | A plugin hook stopped the message with `action.DROP` (the flow keeps the messages up to the dropped one) |
 
 ### Anomalies
 
@@ -266,7 +250,7 @@ Each flow records per-phase timing when available:
 | `send_ms` | Time to send the request (headers + body) to the upstream server |
 | `wait_ms` | Server processing time (time to first byte of response) |
 | `receive_ms` | Time to receive the response body from the upstream server |
-| `duration` | Total flow duration from start to completion |
+| `duration_ms` | Total flow duration from start to completion |
 
 These timing fields are useful for identifying slow endpoints, comparing response times across fuzz results, and detecting anomalies.
 
@@ -277,7 +261,8 @@ The `conn_info` object on each flow records network-level details:
 | Field | Description |
 |-------|-------------|
 | `client_addr` | Client's remote address (e.g., `192.168.1.100:54321`) |
-| `server_addr` | Upstream server's resolved address (e.g., `93.184.216.34:443`) |
+| `server_addr` | Upstream server's resolved address (e.g., `93.184.216.34:443`); through an upstream proxy, the proxy's address |
+| `upstream_proxy` | The upstream proxy the connection went through, if any |
 | `tls_version` | Negotiated TLS version (e.g., `TLS 1.3`) |
 | `tls_cipher` | Negotiated cipher suite |
 | `tls_alpn` | Negotiated ALPN protocol (e.g., `h2`, `http/1.1`) |
@@ -293,7 +278,7 @@ You interact with flows through the `query` MCP tool:
 // query
 {
   "resource": "flows",
-  "filter": {"protocol": "HTTPS", "method": "POST"},
+  "filter": {"protocol": "http", "scheme": "https", "method": "POST"},
   "limit": 20
 }
 ```
