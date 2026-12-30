@@ -4,7 +4,12 @@ yorishiro-proxy supports simultaneous connections from multiple AI agents throug
 
 ## How it works
 
-By default, yorishiro-proxy starts an HTTP MCP transport on a random loopback port, allowing multiple agents to connect over HTTP and share the same proxy instance, flow store, and configuration. To use a fixed address for sharing, specify `-mcp-http-addr`.
+By default, yorishiro-proxy starts an HTTP MCP transport on a random loopback port, allowing multiple agents to connect over HTTP and share the same proxy instance, flow store, and configuration. It writes the address and Bearer token to `~/.yorishiro-proxy/server.json` (`addr`, `token`, `pid`, `started_at`), where the [`client`](cli.md) subcommand finds them on its own. To use a fixed address for sharing, specify `-mcp-http-addr`.
+
+Two more server flags matter here (see [cli](cli.md) for the full list):
+
+- `-mcp-https-addr` (with `-mcp-https-cert` / `-mcp-https-key`) also serves MCP over HTTPS, and may bind a non-loopback address; it uses the same token.
+- `-no-http-mcp` turns the plain HTTP transport off, leaving stdio and HTTPS (if set).
 
 The Streamable HTTP endpoint also serves the embedded Web UI, so you get both multi-agent MCP access and a visual dashboard on the same address.
 
@@ -30,11 +35,13 @@ By default, the HTTP MCP transport listens on a random port. For multi-agent set
 }
 ```
 
-When the proxy starts, it logs the access URL with an authentication token:
+When the proxy starts, it logs the access URL at Info level, without the token:
 
 ```
-WebUI available url=http://127.0.0.1:3000/?token=<random-token>
+WebUI available url=http://127.0.0.1:3000/
 ```
+
+The URL with `?token=<token>` is logged only at Debug level (`-log-level debug`). Otherwise read the token from `server.json`.
 
 ### Set a fixed token
 
@@ -59,7 +66,7 @@ By default, the token is regenerated on each launch. To use a stable token that 
 }
 ```
 
-Replace `<token>` with a random value of at least 32 characters, for example the output of `openssl rand -hex 32`; a shorter token logs a warning at startup. Pass it through `YP_MCP_HTTP_TOKEN` rather than `-mcp-http-token`: command-line arguments are visible to other local users in the process list.
+Replace `<token>` with a random value of at least 32 characters, for example the output of `openssl rand -hex 32`; with `-mcp-https-addr` set, a shorter token logs a warning at startup. Pass it through `YP_MCP_HTTP_TOKEN` rather than `-mcp-http-token`: command-line arguments are visible to other local users in the process list.
 
 ## Bearer token authentication
 
@@ -94,6 +101,7 @@ Multiple agents can connect to the same yorishiro-proxy instance and perform ope
 
 - **Shared flow store** -- all agents see the same captured flows
 - **Shared configuration** -- changes made by one agent (e.g., capture scope, intercept rules) affect all agents
+- **Shared listeners** -- `proxy_start` without `name` targets the `default` listener and fails if it is already running, so an agent that wants its own listener passes a `name` (see [proxy_start](proxy_start.md)). `proxy_stop` without `name` stops **every** listener, including the ones other agents started; pass `name` to stop only yours
 - **Independent operations** -- each agent can run its own resend, fuzz, and macro operations
 
 ### Use case: Parallel testing
@@ -132,13 +140,13 @@ One common pattern is to divide testing responsibilities across agents:
 }
 ```
 
-**Agent C** -- reviews variant streams and performs targeted resends:
+**Agent C** -- reviews the fuzz results and performs targeted resends:
 
 ```json
 // query
 {
-  "resource": "stream",
-  "id": "<variant-stream-id>"
+  "resource": "flow",
+  "id": "<flow-id>"
 }
 ```
 
