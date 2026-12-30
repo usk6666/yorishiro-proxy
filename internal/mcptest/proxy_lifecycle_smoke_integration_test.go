@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // TestE2E_ProxyLifecycle_StartStopCycle proves the documented
@@ -128,17 +129,10 @@ func decodedListenerCountAtLeast(t *testing.T, res mcptest.ToolResult, n int) bo
 	return addr != "" && n >= 1
 }
 
-// pickFreePort acquires an ephemeral loopback port, releases it, and
-// returns the port number for re-use as a fixed listen address. This
-// is the canonical "find a free port" idiom used elsewhere in the
-// harness; the brief window between Close and the next bind is the
-// same the OS provides to any caller.
+// pickFreePort returns a free loopback port for use as a fixed listen
+// address or a tcp_forwards key. The port stays reserved until the test
+// ends, so no other test can take it before the proxy binds it (USK-1515).
 func pickFreePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("acquire ephemeral port: %v", err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return testutil.ReservePort(t)
 }
