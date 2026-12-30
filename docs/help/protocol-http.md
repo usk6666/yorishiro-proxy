@@ -1,20 +1,20 @@
 # HTTP/1.x
 
-yorishiro-proxy operates as a forward proxy for plaintext HTTP/1.x traffic. The HTTP/1.x Layer (`internal/layer/http1/`) parses HTTP/1.x wire bytes into `HTTPMessage` Envelopes for each request and response, preserving wire fidelity (header case, order, OWS, anomalies).
+yorishiro-proxy parses HTTP/1.x wire bytes into one structured message per request and per response, preserving wire fidelity (header case, order, whitespace, anomalies).
 
-L7 structured view: yes. L4 raw bytes: yes. The Layer uses a custom parser; `net/http` is not used in the data path.
+L7 structured view: yes. L4 raw bytes: yes. The proxy uses its own HTTP/1.x parser.
 
 ## How detection works
 
-When a new TCP connection arrives, the connector peeks at the first bytes and checks for known HTTP method prefixes:
+When a new TCP connection arrives on the listener, the proxy peeks at the first bytes. A connection that starts with one of these methods (each followed by a space) is handled as a plain-HTTP forward proxy request:
 
-- `GET `, `POST `, `PUT `, `DELETE `, `HEAD `, `OPTIONS `, `PATCH `, `CONNECT `
+- `GET `, `POST `, `PUT `, `DELETE `, `HEAD `, `OPTIONS `, `PATCH `, `TRACE `
 
-If the peeked bytes match any of these prefixes, the ConnectionStack is built around the HTTP/1.x Layer. The `CONNECT` method triggers the [HTTPS MITM](protocol-https-mitm.md) path instead.
+A connection that starts with `CONNECT ` opens a tunnel instead. The first bytes the client sends inside the tunnel decide what happens next: a TLS ClientHello is intercepted as [HTTPS MITM](protocol-https-mitm.md), an HTTP/1.x request is proxied as plain HTTP, the HTTP/2 connection preface is proxied as [h2c](protocol-http2.md#h2c-cleartext-http2), and anything else is relayed as raw bytes ([raw TCP](protocol-raw-tcp.md)). See [HTTPS MITM](protocol-https-mitm.md#connect-tunnel-flow) for the order of the checks.
 
 ## Forward proxy mode
 
-yorishiro-proxy functions as a standard HTTP forward proxy. Clients send requests with absolute-form URLs (e.g., `GET http://example.com/path HTTP/1.1`), and the proxy forwards them to the upstream server.
+yorishiro-proxy functions as a standard HTTP forward proxy. Each request on the connection names its own upstream: an absolute-form `http://` URL (`GET http://example.com/path HTTP/1.1`) wins; otherwise an origin-form request (`GET /path HTTP/1.1`) is routed by its `Host` header. The default port is 80. Every request on a keep-alive connection is routed this way, so consecutive requests may go to different upstreams. A request whose target cannot be resolved (no `Host` header in origin-form, an unusable port) is answered `400 Bad Request` and recorded with `failure_reason: "forward_target_invalid"`.
 
 ```
 Client  ──HTTP Request──>  yorishiro-proxy  ──HTTP Request──>  Upstream Server
@@ -30,12 +30,12 @@ curl http://httpbin.org/get
 
 ## Request/response recording
 
-Every request and response flowing through the proxy is recorded as a **flow** in the flow store. Each flow message carries an `HTTPMessage` Envelope with:
+Every request and response flowing through the proxy is recorded as a **flow** in the flow store. Each flow message carries:
 
 - **Request** (direction: `send`): method, URL, headers, body, raw wire bytes
 - **Response** (direction: `receive`): status code, headers, body, raw wire bytes
 
-The Layer preserves the raw wire-format bytes verbatim on `Envelope.Raw` before any normalization, which is useful for detecting [HTTP request smuggling](https://portswigger.net/web-security/request-smuggling) patterns.
+The raw wire-format bytes are recorded verbatim, before any parsing, which is useful for detecting [HTTP request smuggling](https://portswigger.net/web-security/request-smuggling) patterns.
 
 ### Wire-form request path
 
@@ -43,30 +43,39 @@ The recorded request path is kept exactly as it appeared on the wire: percent-en
 
 Security checks match either form: a target scope `path_prefix` or SafetyFilter `url` rule matches the wire path or its percent-decoded form, so `/%61dmin` does not slip past a `/admin` deny.
 
-### Body size limits
-
-Request and response bodies are recorded up to a configurable maximum size. The Layer's parser surfaces oversize bodies as `*layer.StreamError`.
-
 ### Keep-alive support
 
-The HTTP/1.x Layer processes multiple requests on the same connection in a loop, supporting HTTP/1.1 keep-alive. When the client sends `Connection: close`, the loop terminates after that request.
+The proxy processes multiple requests on the same connection, supporting HTTP/1.1 keep-alive. The next request is read only after the current request's body has ended. When the client sends `Connection: close`, the loop terminates after that request.
 
-## Hop-by-hop headers
+## Body streaming
 
-The proxy removes hop-by-hop headers before forwarding requests upstream, as specified by HTTP/1.1:
+This section applies to HTTP/1.x and [HTTP/2](protocol-http2.md). By default a request or response body is **streamed**: the head is forwarded first and the body is forwarded as it arrives, so long downloads, chunked or NDJSON streams, long-poll responses, large uploads and slow POSTs reach the other side as they are sent. On HTTP/1.x the body's wire bytes (chunk framing and trailers included) are forwarded verbatim. The flow is recorded when the body ends; until then the stream stays `active`.
 
-- `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`
-- `Proxy-Connection`, `Te`, `Trailer`, `Transfer-Encoding`, `Upgrade`
+A body is instead **read whole** before anything is forwarded when something needs it complete:
+
+- an [intercept](intercept.md) rule matches the request or response;
+- a `replace_body` transform rule matches it;
+- for requests, the Safety input filter has any rule that targets the body (for example the `destructive-sql` preset), so streaming never bypasses the filter;
+- a plugin registered an `http` `on_request` (requests) or `on_response` (responses) hook: a body up to `plugin_max_body_size` (default 1 MiB) is read whole and handed to the hook, and a larger one is streamed without calling the hook (see [plugin-hooks](plugin-hooks.md));
+- the message is gRPC-Web.
+
+A body that is read whole is limited by `max_body_size` (default 254 MiB); a streamed body is not. A buffered HTTP/1.x request over the limit is answered `413 Content Too Large` with `Connection: close`, is not forwarded, and is recorded as an `error` stream with `failure_reason: "request_body_too_large"`. A buffered response over the limit is not delivered to the client, the client connection is closed, and the flow keeps the leading bytes with `metadata.http_anomaly_body_too_large` and ends in `state: "error"`. Whatever is forwarded, the recorded copy is cut at `max_record_body_size` (`body_truncated: true`). The full matrix — truncated bodies, early upstream answers, `Expect: 100-continue`, spill to disk — is in [query](query.md#body-limits).
+
+For the internal design see [RFC-001 §3.2.1 "HTTP body streaming"](https://github.com/usk6666/yorishiro-proxy/blob/main/docs/rfc/envelope.md#http-body-streaming-usk-1409-usk-1414-usk-1401).
+
+## Headers sent upstream
+
+Headers are relayed byte-for-byte: name casing, order, duplicates and whitespace are kept as the client sent them. The one exception is the plain-HTTP forward proxy: the upstream receives the request as a client talking to the origin directly would send it — origin-form request-target and no `Proxy-Connection` / `Proxy-Authorization` headers. The recording always keeps the request as received. Set [`forward_as_received`](proxy_start.md#forward_as_received-boolean-optional) to relay the request exactly as received. Inside a CONNECT / SOCKS5 tunnel, in transparent mode and on `tcp_forwards` the request is always relayed as received.
 
 ## WebSocket upgrade
 
-When the proxy detects a WebSocket upgrade request (`Connection: Upgrade` + `Upgrade: websocket`), the HTTP/1.x Layer detaches the underlying stream and the [WebSocket Layer](protocol-websocket.md) (`internal/layer/ws/`) takes over for frame-level recording. See the WebSocket page for details.
+When the proxy detects a WebSocket upgrade request (`Connection: Upgrade` + `Upgrade: websocket`), the connection switches to [WebSocket](protocol-websocket.md) after the `101` response and is recorded frame by frame. See the WebSocket page for details.
 
 ## Request timeout
 
 `request_timeout_ms` (default `60000`) bounds how long a client may take to send each request **head** — the request line and headers. The same bound applies to the CONNECT request and to the client-side TLS MITM handshake, on the forward proxy, CONNECT, and `tcp_forwards` paths. This protects against Slowloris-style attacks where a client trickles bytes to hold a connection slot. The request body is not covered.
 
-On a keep-alive connection, the proxy waits up to `max(120s, request_timeout_ms)` for the first byte of the next request, then applies `request_timeout_ms` to the rest of the head. An idle keep-alive connection is closed after that wait.
+On a keep-alive connection, the proxy waits for the first byte of the next request for the longer of [`client_idle_timeout_ms`](proxy_start.md#client_idle_timeout_ms-integer-optional) (default `120000`) and `request_timeout_ms`, then applies `request_timeout_ms` to the rest of the head. An idle keep-alive connection is closed after that wait. `request_timeout_ms: 0` disables the head deadline; see [proxy_start](proxy_start.md#request_timeout_ms-integer-optional).
 
 ## Request size limits
 
@@ -79,7 +88,18 @@ Limits are set at browser parity, so real-world requests with very long URLs (fo
 
 ### Recording of rejected request heads
 
-When the proxy itself closes a connection while reading a request head — a `request_timeout_ms` expiry after some bytes arrived, a `414`, or a `431` — it records a stream with state `error` so you can see why the client failed. The stream carries a failure reason (`request_head_timeout`, `request_line_too_long`, or `request_header_too_large`), a `closed_by=proxy` tag, the received raw bytes as a send flow, and the generated `414` / `431` as a receive flow. `capture_scope` applies.
+When the proxy itself refuses or closes a connection while reading a request, it records a stream with state `error` so you can see why the client failed. The stream carries a `failure_reason`:
+
+| `failure_reason` | When |
+|------------------|------|
+| `request_head_timeout` | `request_timeout_ms` expired after some bytes of the request head arrived |
+| `request_line_too_long` | the request line exceeded the limit (`414`) |
+| `request_header_too_large` | the header section exceeded the limit (`431`) |
+| `forward_target_invalid` | a forward proxy request named no routable target (`400`) |
+| `request_body_too_large` | a body that had to be read whole exceeded `max_body_size` (`413`) |
+| `connect_request_timeout` | `request_timeout_ms` expired while reading a `CONNECT` request |
+
+The stream also carries a `closed_by=proxy` tag, the received raw bytes as a send flow, and the generated response (when one was sent) as a receive flow. `capture_scope` applies.
 
 ## Connection limit
 
@@ -87,24 +107,27 @@ Each listener accepts up to `max_connections` concurrent connections (default `5
 
 ## HTTP request smuggling detection
 
-The HTTP/1.x Layer's parser inspects the raw header bytes for smuggling patterns such as:
+The parser inspects the raw header bytes for smuggling patterns such as:
 
 - Conflicting `Content-Length` and `Transfer-Encoding` headers
 - Duplicate `Content-Length` headers with different values
 - Obfuscated `Transfer-Encoding` values
 
-Detected patterns are surfaced as anomalies on the resulting `HTTPMessage` envelope and tagged on the recorded flow for review. The original wire bytes remain intact on `Envelope.Raw` so a downstream analyst can inspect the exact byte sequence.
+Detected patterns are recorded in the message's `metadata` as `http_anomaly_*` keys (for example `http_anomaly_cl_te`, `http_anomaly_duplicate_cl`, `http_anomaly_invalid_te`). The original wire bytes stay intact in the recorded raw bytes so you can inspect the exact byte sequence.
 
 ## Plugin hooks
 
-HTTP/1.x envelopes dispatch the `http` plugin hooks:
+HTTP/1.x requests and responses fire the `http` `on_request` and `on_response` hooks, in both the `pre_pipeline` and `post_pipeline` phases. See [Hook reference](plugin-hooks.md) for the actions each hook supports.
 
-| Hook | Phases | Supported actions |
-|------|--------|-------------------|
-| `("http", "on_request")` | `pre_pipeline`, `post_pipeline` | CONTINUE, DROP, RESPOND |
-| `("http", "on_response")` | `pre_pipeline`, `post_pipeline` | CONTINUE, RESPOND |
+## CONNECT relayed to another proxy
 
-See [Hook reference](plugin-hooks.md) for the full surface.
+Where yorishiro-proxy relays HTTP/1.x itself — transparent-mode plain HTTP, plain HTTP inside a CONNECT + TLS MITM tunnel (a client talking to an HTTPS proxy through yorishiro-proxy), and `tcp_forwards` with `protocol: "http"` — a client may send its own `CONNECT` to a further proxy:
+
+- The CONNECT's target is checked against the target scope before the request is forwarded; a denied target is answered `403` with `blocked_by: target_scope` and never reaches the other proxy.
+- A `2xx` answer turns the connection into a raw byte tunnel. The tunnel is recorded on the same Stream as the CONNECT: the Stream's protocol changes from `http` to `raw`, the tunnel bytes are recorded as raw flows after the CONNECT and its `2xx`, and the `raw` `on_chunk` plugin hooks fire. TLS inside the tunnel is not decrypted.
+- A non-2xx answer (for example `407 Proxy Authentication Required`) keeps the connection HTTP/1.x, so the client can retry with `Proxy-Authorization` on the same connection.
+
+For the internal design see [RFC-001 §4.3.1](https://github.com/usk6666/yorishiro-proxy/blob/main/docs/rfc/envelope.md#431-http1x-connect-to-an-upstream-proxy-usk-1504).
 
 ## Starting an HTTP listener
 
@@ -115,18 +138,22 @@ See [Hook reference](plugin-hooks.md) for the full surface.
 }
 ```
 
-The default listener accepts both HTTP and HTTPS (via CONNECT) traffic on the same port. Protocol detection is automatic.
+The default listener accepts both HTTP and HTTPS (via CONNECT) traffic on the same port, as well as SOCKS5. Protocol detection is automatic.
+
+## Other ways HTTP/1.x reaches the proxy
+
+- **`tcp_forwards`** with `protocol: "http"` (or `"auto"`) proxies HTTP/1.x from a local port to a fixed upstream, with optional TLS on either side. See [proxy_start](proxy_start.md#tcp_forwards-object-optional).
+- **Transparent mode** (`transparent_mode: "redirect"`, Linux) proxies plain HTTP/1.x to the connection's original destination, never to the `Host` header, and intercepts TLS that offers `h2` / `http/1.1` (see [HTTPS MITM](protocol-https-mitm.md#transparent-mode)). Server-first traffic, TLS that offers only non-HTTP ALPN values, and other opaque traffic are relayed with metadata only — no payload bytes are recorded. See [proxy_start](proxy_start.md#transparent-mode-egress-gateway).
 
 ## Limitations
 
-- **Forward proxy only** -- yorishiro-proxy does not support reverse proxy mode for HTTP/1.x
 - **No HTTP/0.9** -- only HTTP/1.0 and HTTP/1.1 are supported
-- **Absolute-form URLs required** -- clients must use proxy-style requests (most HTTP clients do this automatically when configured with `http_proxy`)
 
 ## Related pages
 
 - [protocol-https-mitm](protocol-https-mitm.md) -- how CONNECT tunnels and TLS interception work
 - [protocol-websocket](protocol-websocket.md) -- WebSocket upgrade handling within HTTP connections
 - [protocol-http2](protocol-http2.md) -- differences between HTTP/1.x and HTTP/2 handling
+- [query](query.md#body-limits) -- body size limits in detail
 - [security](security.md) -- restricting which hosts the proxy can access
 - [intercept](intercept.md) -- pausing and modifying requests in flight
