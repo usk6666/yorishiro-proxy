@@ -434,6 +434,13 @@ func TestDispatchInnerProtocol_ClientFirstDialsOnce(t *testing.T) {
 			if tc.wantTLS {
 				want = 0 // the MITM path dials, not the dispatcher
 			}
+			// The dial has returned; give the accept goroutine a moment to
+			// count it (and a stray second dial the same moment to show).
+			settle := time.Now().Add(time.Second)
+			for up.accepts.Load() < want && time.Now().Before(settle) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(50 * time.Millisecond)
 			if n := up.accepts.Load(); n != want {
 				t.Errorf("upstream accepted %d connections, want %d", n, want)
 			}

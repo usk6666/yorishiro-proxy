@@ -36,9 +36,12 @@ import (
 // byte stream is cut into chunks (TCP keeps no boundaries), so nothing
 // compares chunk sizes or counts.
 //
-// The entry is pinned to "raw": the default ("auto") peeks the first
-// bytes and routes HTTP-looking input to the HTTP/1.x layer, which is
-// not the path under test. Recorded chunks are read from
+// The tcp_forwards entry is pinned to "raw": the default ("auto") peeks
+// the first bytes and routes HTTP-looking input to the HTTP/1.x layer,
+// which is not the path under test. DifferentialRawSpec.Entry instead
+// runs the exchange through a CONNECT or SOCKS5 tunnel of the main
+// listener, optionally inside TLS (InnerTLS, USK-1533); the script must
+// then not start with HTTP- or TLS-looking client bytes. Recorded chunks are read from
 // query(messages) `body` with offset paging (the L7 projection,
 // Flow.Body), and each chunk's separately stored L4 projection
 // (Flow.RawBytes) from manage export_flows: query(messages) emits
