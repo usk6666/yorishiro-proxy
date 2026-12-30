@@ -10,7 +10,7 @@ A flow captures the complete lifecycle of a proxied exchange:
 - **Protocol information** -- the protocol family (`http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls-handshake`) and the transport `scheme`
 - **Messages** -- the actual request and response data, including headers, bodies, and raw bytes
 - **Timing** -- per-phase timing (send, wait/TTFB, receive) and total duration
-- **Tags** -- key-value metadata such as error details or SOCKS5 tunnel info
+- **Tags** -- key-value metadata such as error details or how the proxy closed the connection
 
 Every flow has a unique ID and belongs to a connection identified by `conn_id`. You can query flows by protocol, method, URL pattern, status code, host, state, connection, listener, and more using the [`query`](query.md) MCP tool.
 
@@ -215,9 +215,6 @@ Tags are key-value string pairs attached to a flow. They carry contextual inform
 | `error` | Error recording | Upstream failure details |
 | `closed_by` | Request-head recorder | `proxy` when the proxy itself closed the connection while reading a request head (with `phase`, `request_timeout_ms`, and `target` tags) |
 | `terminated_by` | Layer (SSE/WS/H2) | Side that closed the stream (`"client"`, `"upstream"`) -- e.g. SSE-over-H2 mid-stream cancels record `terminated_by=client` (USK-903) |
-| `socks5_target` | SOCKS5 handler | Original target address from SOCKS5 request |
-| `socks5_auth_method` | SOCKS5 handler | Authentication method used |
-| `socks5_auth_user` | SOCKS5 handler | Authenticated username |
 | `original_dst` | Transparent listener | Original destination `ip:port` of a redirected connection |
 
 `failure_reason` is a field of the flow, not a tag: a coarse classification of an `error` flow, such as `client_tls_error` (the client rejected the proxy's MITM certificate, e.g. CA not installed or pinned), `upstream_tls_error` (the proxy -> upstream handshake failed), `upstream_dial_failed`, or the request-head rejections `request_head_timeout`, `request_line_too_long`, `request_header_too_large`. See [query](query.md) for the full list.

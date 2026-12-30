@@ -14,7 +14,7 @@ Tool (nmap, curl, etc.)
         -> Target server
 ```
 
-HTTPS traffic intercepted through SOCKS5 is recorded with the `SOCKS5+HTTPS` protocol identifier. Plaintext HTTP traffic is recorded as `SOCKS5+HTTP`.
+SOCKS5 itself is a transport, not a recorded protocol: each flow is recorded under the protocol carried inside the tunnel (`http` with `scheme: "https"` for HTTPS, `http` with `scheme: "http"` for plaintext HTTP, `raw` for other TCP). The flow carries no SOCKS5-specific field or tag; `listener_name` tells you which listener accepted it.
 
 ## Step 1: Start the SOCKS5 listener
 
@@ -27,24 +27,17 @@ Start a listener on port 1080:
 }
 ```
 
-Every listener detects SOCKS5 from the client's first byte, so the same port also accepts HTTP proxy clients. To keep a separate HTTP proxy port as well, start a second listener under its own `name` (a call without `name` targets the `default` listener, and starting it twice fails):
+Every listener detects SOCKS5 from the client's first byte, so this port also accepts HTTP proxy clients. To keep a separate HTTP proxy port as well, start the second listener under its own `name`. A call without `name` targets the `default` listener, and starting a running listener again fails:
 
 ```json
 // proxy_start
 {
+  "name": "http",
   "listen_addr": "127.0.0.1:8080"
 }
 ```
 
-```json
-// proxy_start
-{
-  "name": "socks5",
-  "listen_addr": "127.0.0.1:1080"
-}
-```
-
-Now you have listeners on ports 8080 and 1080, both feeding into the same flow store.
+Now you have listeners on ports 1080 and 8080, both feeding into the same flow store.
 
 ### With capture scope
 
@@ -106,15 +99,17 @@ proxychains python3 my-scanner.py
 
 ## Step 4: Query SOCKS5 flows
 
-### List all SOCKS5 flows
+### List the flows from the SOCKS5 listener
 
 ```json
 // query
 {
   "resource": "flows",
-  "filter": {"protocol": "SOCKS5+HTTPS"}
+  "filter": {"listener_name": "default"}
 }
 ```
+
+This lists everything the 1080 listener (the `default` one in Step 1) accepted, so it holds only SOCKS5 traffic while proxychains is its only client. Add `"protocol": "http", "scheme": "https"` to narrow it to HTTPS.
 
 ### Filter by host
 
@@ -133,13 +128,15 @@ proxychains python3 my-scanner.py
 {"resource": "flow", "id": "<flow-id>"}
 ```
 
-The flow details include the full request/response as well as SOCKS5 metadata.
+The flow details include the full request and response, recorded as if they had come through the HTTP proxy.
 
 ## SOCKS5 authentication
 
 For environments where you want to restrict who can use the proxy, enable SOCKS5 username/password authentication (RFC 1929).
 
 ### Enable authentication
+
+`configure` changes the `default` listener unless `socks5_auth.listener_name` names another one (e.g. `"listener_name": "http"` for the second listener above).
 
 ```json
 // configure
@@ -186,7 +183,7 @@ To remove authentication:
 }
 ```
 
-## Verifying the SOCKS5+HTTPS flow
+## Verifying a SOCKS5 HTTPS flow
 
 To confirm that traffic is being intercepted and recorded correctly, run a simple test:
 
@@ -216,7 +213,7 @@ proxychains curl -s https://httpbin.org/get
 }
 ```
 
-You should see a flow with protocol `SOCKS5+HTTPS` containing the full request and response.
+You should see a flow with protocol `http` and scheme `https`, containing the full request and response.
 
 ### 4. Inspect the details
 
