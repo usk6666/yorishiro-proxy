@@ -1,6 +1,7 @@
 package mcptest
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,9 @@ type differentialRawUpstream struct {
 	steps       []DifferentialRawStep
 	maxWrite    int
 	stepTimeout time.Duration
+	// tlsCfg, when non-nil, makes every accepted connection a crypto/tls
+	// server connection (differentialRawTLSUpstream).
+	tlsCfg *tls.Config
 
 	mu       sync.Mutex
 	accepts  int
@@ -42,6 +46,14 @@ type differentialRawUpstream struct {
 // splits each UpstreamSends into writes of at most maxWrite bytes.
 func startDifferentialRawUpstream(t *testing.T, steps []DifferentialRawStep, maxWrite int, stepTimeout time.Duration) *differentialRawUpstream {
 	t.Helper()
+	return startDifferentialRawUpstreamTLS(t, steps, maxWrite, stepTimeout, nil)
+}
+
+// startDifferentialRawUpstreamTLS is startDifferentialRawUpstream whose
+// connections are served over TLS with tlsCfg when it is non-nil; the
+// script then plays on the decrypted bytes.
+func startDifferentialRawUpstreamTLS(t *testing.T, steps []DifferentialRawStep, maxWrite int, stepTimeout time.Duration, tlsCfg *tls.Config) *differentialRawUpstream {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("mcptest: differential raw upstream listen: %v", err)
@@ -51,6 +63,7 @@ func startDifferentialRawUpstream(t *testing.T, steps []DifferentialRawStep, max
 		steps:       steps,
 		maxWrite:    maxWrite,
 		stepTimeout: stepTimeout,
+		tlsCfg:      tlsCfg,
 		done:        make(chan struct{}),
 	}
 	t.Cleanup(u.close)
@@ -80,6 +93,9 @@ func (u *differentialRawUpstream) acceptLoop() {
 			u.mu.Unlock()
 			_ = c.Close()
 			continue
+		}
+		if u.tlsCfg != nil {
+			c = tls.Server(c, u.tlsCfg)
 		}
 		u.conns = append(u.conns, c)
 		u.wg.Add(1)

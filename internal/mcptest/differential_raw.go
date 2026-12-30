@@ -1,8 +1,11 @@
 package mcptest
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -33,9 +36,12 @@ import (
 // byte stream is cut into chunks (TCP keeps no boundaries), so nothing
 // compares chunk sizes or counts.
 //
-// The entry is pinned to "raw": the default ("auto") peeks the first
-// bytes and routes HTTP-looking input to the HTTP/1.x layer, which is
-// not the path under test. Recorded chunks are read from
+// The tcp_forwards entry is pinned to "raw": the default ("auto") peeks
+// the first bytes and routes HTTP-looking input to the HTTP/1.x layer,
+// which is not the path under test. DifferentialRawSpec.Entry instead
+// runs the exchange through a CONNECT or SOCKS5 tunnel of the main
+// listener, optionally inside TLS (InnerTLS, USK-1533); the script must
+// then not start with HTTP- or TLS-looking client bytes. Recorded chunks are read from
 // query(messages) `body` with offset paging (the L7 projection,
 // Flow.Body), and each chunk's separately stored L4 projection
 // (Flow.RawBytes) from manage export_flows: query(messages) emits
@@ -60,11 +66,32 @@ type DifferentialRawStep struct {
 // DifferentialRawSpec describes one exchange for AssertDifferentialRaw.
 type DifferentialRawSpec struct {
 	Steps []DifferentialRawStep
+	// Entry selects how the client reaches the upstream:
+	// DifferentialRawEntryTCPForward (the zero value), or a tunnel on the
+	// proxy listener started with no further config —
+	// DifferentialRawEntryCONNECT or DifferentialRawEntrySOCKS5 (NO_AUTH,
+	// IPv4 destination). A tunnel leaves the route to the proxy's inner
+	// detection, so a script whose first step is server-first exercises
+	// the silent-client path (USK-1533).
+	Entry string
+	// InnerTLS runs the script inside TLS on both legs of a tunnel
+	// Entry: the upstream is a crypto/tls server with no ALPN
+	// (NextProtos nil, default curves) and the client a crypto/tls
+	// client offering no ALPN that verifies the proxy's CA. The bytes
+	// compared and recorded are the decrypted ones.
+	InnerTLS bool
 	// MaxClientWrite / MaxUpstreamWrite, when > 0, split each step's
 	// bytes into writes of at most that many bytes.
 	MaxClientWrite   int
 	MaxUpstreamWrite int
 }
+
+// DifferentialRawSpec.Entry values.
+const (
+	DifferentialRawEntryTCPForward = ""
+	DifferentialRawEntryCONNECT    = "connect"
+	DifferentialRawEntrySOCKS5     = "socks5"
+)
 
 // DifferentialRawResult carries every byte sequence the oracle observed,
 // so follow-up tests can make further assertions.
@@ -97,8 +124,9 @@ type DifferentialRawResult struct {
 
 // AssertDifferentialRaw runs the raw TCP differential oracle for spec
 // and reports every violated invariant with t.Errorf. It starts its own
-// scripted upstream and calls proxy_start with one tcp_forwards entry
-// {"target": upstream, "protocol": "raw"}, so h must be a Harness whose
+// scripted upstream and calls proxy_start — by default with one
+// tcp_forwards entry {"target": upstream, "protocol": "raw"}, or with only
+// a listener for a tunnel spec.Entry — so h must be a Harness whose
 // proxy is not started yet. A leg that stalls (a dropped byte) is
 // reported as a mismatch with the bytes read so far; setup failures are
 // t.Fatalf.
@@ -109,15 +137,15 @@ func (h *Harness) AssertDifferentialRaw(t *testing.T, spec DifferentialRawSpec) 
 	if err := validateDifferentialRawSpec(spec); err != nil {
 		t.Fatalf("mcptest: unsupported DifferentialRawSpec: %v", err)
 	}
-	up := startDifferentialRawUpstream(t, spec.Steps, spec.MaxUpstreamWrite, differentialRawStepTimeout)
-	fwd := differentialRawFreeAddr(t)
-	_, port, _ := net.SplitHostPort(fwd)
-	h.MustOK(t, "proxy_start", map[string]any{
-		"listen_addr": "127.0.0.1:0",
-		"tcp_forwards": map[string]any{
-			port: map[string]any{"target": up.addr(), "protocol": "raw"},
-		},
-	})
+	var upTLS *tls.Config
+	if spec.InnerTLS {
+		leaf, err := newSelfSignedLeaf("localhost", "127.0.0.1")
+		if err != nil {
+			t.Fatalf("mcptest: differential raw upstream cert: %v", err)
+		}
+		upTLS = &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
+	}
+	up := startDifferentialRawUpstreamTLS(t, spec.Steps, spec.MaxUpstreamWrite, differentialRawStepTimeout, upTLS)
 
 	var res DifferentialRawResult
 	for _, s := range spec.Steps {
@@ -126,10 +154,8 @@ func (h *Harness) AssertDifferentialRaw(t *testing.T, spec DifferentialRawSpec) 
 	}
 
 	seen := h.differentialFlowIDs(t)
-	conn, err := net.DialTimeout("tcp", fwd, differentialRawStepTimeout)
-	if err != nil {
-		t.Fatalf("mcptest: dial tcp_forwards listener %s: %v", fwd, err)
-	}
+	conn := h.dialDifferentialRawEntry(t, spec, up.addr())
+	var err error
 	obs := differentialRawObservation{ClientSent: res.ClientSent, UpstreamSent: res.UpstreamSent}
 	res.ClientReceived, err = runDifferentialRawClient(conn, spec.Steps, spec.MaxClientWrite, differentialRawStepTimeout)
 	if err != nil {
@@ -171,6 +197,123 @@ func (h *Harness) AssertDifferentialRaw(t *testing.T, spec DifferentialRawSpec) 
 	}
 	reportDifferentialMismatches(t, compareDifferentialRaw(obs))
 	return res
+}
+
+// dialDifferentialRawEntry starts the proxy for spec.Entry and returns
+// the client's connection to target through it, already inside TLS when
+// spec.InnerTLS is set. Every byte the caller writes next is the script's.
+func (h *Harness) dialDifferentialRawEntry(t *testing.T, spec DifferentialRawSpec, target string) net.Conn {
+	t.Helper()
+	if spec.Entry == DifferentialRawEntryTCPForward {
+		fwd := differentialRawFreeAddr(t)
+		_, port, _ := net.SplitHostPort(fwd)
+		h.MustOK(t, "proxy_start", map[string]any{
+			"listen_addr": "127.0.0.1:0",
+			"tcp_forwards": map[string]any{
+				port: map[string]any{"target": target, "protocol": "raw"},
+			},
+		})
+		conn, err := net.DialTimeout("tcp", fwd, differentialRawStepTimeout)
+		if err != nil {
+			t.Fatalf("mcptest: dial tcp_forwards listener %s: %v", fwd, err)
+		}
+		return conn
+	}
+	started := h.MustOK(t, "proxy_start", map[string]any{"listen_addr": "127.0.0.1:0"})
+	proxyAddr, _ := started.Decoded["listen_addr"].(string)
+	if proxyAddr == "" {
+		t.Fatalf("mcptest: proxy_start returned no listen_addr: %s", started.Text)
+	}
+	var roots *x509.CertPool
+	if spec.InnerTLS {
+		roots = h.differentialProxyCAPool(t)
+	}
+	conn, err := net.DialTimeout("tcp", proxyAddr, differentialRawStepTimeout)
+	if err != nil {
+		t.Fatalf("mcptest: dial proxy listener %s: %v", proxyAddr, err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(differentialRawStepTimeout))
+	switch spec.Entry {
+	case DifferentialRawEntryCONNECT:
+		err = differentialCONNECT(conn, target)
+	default:
+		err = differentialSOCKS5Connect(conn, target)
+	}
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("mcptest: open %s tunnel to %s: %v", spec.Entry, target, err)
+	}
+	if spec.InnerTLS {
+		tc := tls.Client(conn, &tls.Config{ServerName: "127.0.0.1", RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err := tc.Handshake(); err != nil {
+			_ = conn.Close()
+			t.Fatalf("mcptest: TLS handshake inside the %s tunnel: %v", spec.Entry, err)
+		}
+		conn = tc
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn
+}
+
+// differentialSOCKS5Connect runs a SOCKS5 NO_AUTH handshake and a
+// CONNECT to the IPv4 target on c and consumes the success reply.
+func differentialSOCKS5Connect(c net.Conn, target string) error {
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host).To4()
+	port, err := strconv.Atoi(portStr)
+	if ip == nil || err != nil {
+		return fmt.Errorf("SOCKS5 target %q is not IPv4 host:port", target)
+	}
+	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return fmt.Errorf("write greeting: %w", err)
+	}
+	sel := make([]byte, 2)
+	if _, err := io.ReadFull(c, sel); err != nil {
+		return fmt.Errorf("read method selection: %w", err)
+	}
+	if sel[0] != 0x05 || sel[1] != 0x00 {
+		return fmt.Errorf("method selection = %x, want NO_AUTH", sel)
+	}
+	req := append([]byte{0x05, 0x01, 0x00, 0x01}, ip...)
+	req = append(req, byte(port>>8), byte(port))
+	if _, err := c.Write(req); err != nil {
+		return fmt.Errorf("write CONNECT: %w", err)
+	}
+	return differentialSOCKS5ReadReply(c)
+}
+
+// differentialSOCKS5ReadReply consumes a SOCKS5 CONNECT reply and fails
+// unless it reports success.
+func differentialSOCKS5ReadReply(c net.Conn) error {
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(c, head); err != nil {
+		return fmt.Errorf("read CONNECT reply: %w", err)
+	}
+	if head[0] != 0x05 || head[1] != 0x00 {
+		return fmt.Errorf("CONNECT reply = %x, want success", head)
+	}
+	var rest int
+	switch head[3] {
+	case 0x01:
+		rest = 4 + 2
+	case 0x04:
+		rest = 16 + 2
+	case 0x03:
+		l := make([]byte, 1)
+		if _, err := io.ReadFull(c, l); err != nil {
+			return fmt.Errorf("read CONNECT reply: %w", err)
+		}
+		rest = int(l[0]) + 2
+	default:
+		return fmt.Errorf("CONNECT reply ATYP %#x", head[3])
+	}
+	if _, err := io.ReadFull(c, make([]byte, rest)); err != nil {
+		return fmt.Errorf("read CONNECT reply address: %w", err)
+	}
+	return nil
 }
 
 // waitDifferentialRawFlow waits until the exchange has added at least one
@@ -219,6 +362,15 @@ func validateDifferentialRawSpec(spec DifferentialRawSpec) error {
 	}
 	if spec.MaxClientWrite < 0 || spec.MaxUpstreamWrite < 0 {
 		return fmt.Errorf("negative max write size")
+	}
+	switch spec.Entry {
+	case DifferentialRawEntryTCPForward:
+		if spec.InnerTLS {
+			return fmt.Errorf("InnerTLS needs a tunnel Entry")
+		}
+	case DifferentialRawEntryCONNECT, DifferentialRawEntrySOCKS5:
+	default:
+		return fmt.Errorf("unknown Entry %q", spec.Entry)
 	}
 	return nil
 }

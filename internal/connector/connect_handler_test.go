@@ -15,17 +15,24 @@ import (
 func TestNewCONNECTHandler_SuccessfulPipeline(t *testing.T) {
 	var stackReceived atomic.Bool
 
+	// USK-1533: the client below stays silent after CONNECT, which now
+	// makes the tunnel dial its target early, so the target is a local
+	// listener that stays silent too.
+	up := startServerFirstTestUpstream(t, nil, holdUntilClosed(nil))
+	defer up.close()
+	target := up.addr()
+
 	handler := NewCONNECTHandler(CONNECTHandlerConfig{
 		Negotiator: NewCONNECTNegotiator(nil),
 		BuildCfg:   nil, // Will cause stack build to fail — that's OK for this test
 		// Short inner-peek so the test does not wait the production default
 		// (5s) for a client that sends no inner bytes.
 		InnerPeekTimeout: 50 * time.Millisecond,
-		OnStack: func(ctx context.Context, stack *ConnectionStack, clientSnap, upstreamSnap *envelope.TLSSnapshot, target string) {
+		OnStack: func(ctx context.Context, stack *ConnectionStack, clientSnap, upstreamSnap *envelope.TLSSnapshot, got string) {
 			stackReceived.Store(true)
 			defer stack.Close()
-			if target != "example.com:443" {
-				t.Errorf("target = %q, want %q", target, "example.com:443")
+			if got != target {
+				t.Errorf("target = %q, want %q", got, target)
 			}
 		},
 	})
@@ -38,7 +45,7 @@ func TestNewCONNECTHandler_SuccessfulPipeline(t *testing.T) {
 
 	go func() {
 		// Send CONNECT request
-		_, _ = clientConn.Write([]byte("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"))
+		_, _ = clientConn.Write([]byte("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"))
 		// Read 200 OK response
 		buf := make([]byte, 256)
 		_, _ = clientConn.Read(buf)

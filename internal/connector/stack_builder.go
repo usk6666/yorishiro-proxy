@@ -1310,6 +1310,9 @@ func buildALPNRoutedStack(
 		clientTLSConn.Close()
 		return nil, nil, nil, fmt.Errorf("connector: %s: %w", target, routeErr)
 	}
+	if clientALPN == "" && tunnelNoALPNRace(ctx) {
+		route, clientTLSConn, upstreamConn = raceTunnelNoALPNRoute(ctx, clientTLSConn, upstreamConn, cfg, target, connID)
+	}
 
 	slog.Debug("connector: ALPN routed",
 		"target", target, "tls_authority", ut.tlsAuthority(), "conn_id", connID,
@@ -1616,6 +1619,9 @@ func buildSniffFirstStack(
 		_ = clientTLSConn.Close()
 		return nil, nil, nil, fmt.Errorf("connector: %s: %w", target, routeErr)
 	}
+	if clientALPN == "" && tunnelNoALPNRace(ctx) {
+		route, clientTLSConn, upstreamConn = raceTunnelNoALPNRoute(ctx, clientTLSConn, upstreamConn, cfg, target, connID)
+	}
 
 	slog.Debug("connector: sniff-first ALPN routed",
 		"target", target, "tls_authority", ut.tlsAuthority(), "conn_id", connID,
@@ -1780,6 +1786,9 @@ func fallbackPoolHitToFreshDial(
 		_ = upstreamConn.Close()
 		_ = clientTLSConn.Close()
 		return nil, nil, nil, fmt.Errorf("connector: %s: %w", target, routeErr)
+	}
+	if clientALPN == "" && tunnelNoALPNRace(ctx) {
+		route, clientTLSConn, upstreamConn = raceTunnelNoALPNRoute(ctx, clientTLSConn, upstreamConn, cfg, target, connID)
 	}
 
 	slog.Debug("connector: ALPN routed (pool fallback)",
