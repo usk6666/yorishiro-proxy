@@ -8,7 +8,8 @@ the **optionalDependencies pattern** (the same approach as esbuild / Biome / swc
   the five platform packages in `optionalDependencies`. No binary, no
   postinstall.
 - `@usk6666/yorishiro-proxy-<os>-<cpu>` — five platform packages, each declaring
-  `os`/`cpu` and bundling exactly one prebuilt binary.
+  `os`/`cpu` and bundling exactly one prebuilt binary plus
+  `THIRD_PARTY_LICENSES.txt`, the licenses of what is built into it.
 
 npm installs exactly the one child whose `os`/`cpu` match the host and silently
 skips the rest. `bin/cli.js` resolves that child's binary via `require.resolve`
@@ -36,6 +37,7 @@ for t in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
   name="yorishiro-proxy-v0.16.0-${t}"; [ "$t" = "windows-amd64" ] && name="${name}.exe"
   printf '#!/bin/sh\n' > "/tmp/usk-dist/${name}"
 done
+echo dummy > /tmp/usk-dist/THIRD_PARTY_LICENSES.txt
 
 node npm/generate.mjs --version v0.16.0 --dist /tmp/usk-dist --out /tmp/usk-npm
 ls /tmp/usk-npm            # 6 package dirs
@@ -43,6 +45,10 @@ ls /tmp/usk-npm            # 6 package dirs
 
 The tag string (`v0.16.0`) is used verbatim to locate the binary files; the
 leading `v` is stripped only for the npm `version` field (`0.16.0`).
+
+In a release, `THIRD_PARTY_LICENSES.txt` comes from
+`go run ./tools/licenses write -o dist/THIRD_PARTY_LICENSES.txt`. The generator
+stops if it is missing, so a platform package cannot be published without it.
 
 ## Publish order
 

@@ -181,6 +181,7 @@ make vet            # ensure-ui → go vet ./...
 make fmt            # Format all files with gofmt -w .
 make lint           # gofmt check + golangci-lint (govet/staticcheck/unused/ineffassign/gocyclo)
 make lint-ui        # web/ only: eslint with --max-warnings 0 (`make lint` stays Go-only)
+make check-licenses # licenses of the Go modules + bundled npm packages vs. tools/licenses' tables (installs web/ deps)
 make lint-workflows # .github/ checks: status-check needs + job permissions guards (yq), pinact, ghalint, actionlint+shellcheck
                     #   (needs network; tools pinned + sha256-verified in .workflow-lint-tools)
 make secrets-scan   # gitleaks over the commits this branch adds (GITLEAKS_RANGE, default origin/main..HEAD)
@@ -392,6 +393,12 @@ above — confirm a package really does not reach `dist/` before relying on that
 
 When adding a new module to `go.mod` or to `web/package.json`'s `dependencies`, verify the license
 with the `/license-check` skill, and add a row here for a direct Go dependency.
+
+What actually ships is gated by `make check-licenses` (`ci.yml`'s `licenses` job): it fails on a shipped
+module or package that has no row in `tools/licenses/{licenses,npm-licenses}.txt`, on a license file that
+changed, and on an id outside `Allowed` in `tools/licenses/check.go` (keep that list equal to the one
+above). Read the license file and update its row in the same PR. The release writes
+`THIRD_PARTY_LICENSES.txt` from the same tables and ships it with the binaries (USK-1091).
 
 ## Supply Chain Risk Policy
 

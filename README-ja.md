@@ -267,3 +267,5 @@ gitleaks の誤検知には使わず、その行に `gitleaks:allow` のコメ�
 ## ライセンス
 
 Apache License, Version 2.0 の下でライセンスされています。全文は [LICENSE](LICENSE) を参照してください。
+
+バイナリには、第三者の Go モジュールと npm パッケージも含まれています。v0.25.0 より後のリリースでは、そのライセンスを `THIRD_PARTY_LICENSES.txt` として GitHub Release に添付し、npm の OS 別パッケージにも同梱しています。

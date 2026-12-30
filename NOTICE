@@ -1,43 +1,15 @@
 yorishiro-proxy
 Copyright 2025 usk6666
 
-This product includes software developed by third parties:
+This product includes software developed by third parties.
 
----
+The released binaries contain third-party Go modules and, in the built-in Web
+UI, third-party npm packages. Their copyright notices and license texts are in
+THIRD_PARTY_LICENSES.txt, which is attached to each GitHub Release and included
+in each npm platform package (@usk6666/yorishiro-proxy-<os>-<cpu>).
 
-github.com/google/uuid
-Copyright (c) 2009,2014 Google Inc. All rights reserved.
-Licensed under the BSD 3-Clause License.
+The file is generated from what is built in, not kept in this repository. To
+write it for a source tree (needs Go and pnpm):
 
-github.com/klauspost/compress
-Copyright (c) 2012 The Go Authors. All rights reserved.
-Copyright (c) 2019 Klaus Post. All rights reserved.
-Licensed under the BSD 3-Clause License.
-
-github.com/modelcontextprotocol/go-sdk
-Copyright (c) 2025 Anthropic, PBC
-Licensed under the Apache License, Version 2.0 (transitioning from MIT).
-
-github.com/refraction-networking/utls
-Copyright (c) 2009 The Go Authors. All rights reserved.
-Licensed under the BSD 3-Clause License.
-
-go.starlark.net
-Copyright (c) 2017 The Bazel Authors. All rights reserved.
-Licensed under the BSD 3-Clause License.
-
-golang.org/x/net
-Copyright (c) 2009 The Go Authors. All rights reserved.
-Licensed under the BSD 3-Clause License.
-
-golang.org/x/sync
-Copyright (c) 2009 The Go Authors. All rights reserved.
-Licensed under the BSD 3-Clause License.
-
-golang.org/x/time
-Copyright 2009 The Go Authors.
-Licensed under the BSD 3-Clause License.
-
-modernc.org/sqlite
-Copyright (c) 2017 The Sqlite Authors. All rights reserved.
-Licensed under the BSD 3-Clause License.
+    cd web && pnpm install --frozen-lockfile && cd ..
+    go run ./tools/licenses write -o THIRD_PARTY_LICENSES.txt
