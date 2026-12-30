@@ -561,7 +561,10 @@ func runTLSMITM(
 		peeked = peekClientHelloSNIAndALPN(pc)
 	}
 
-	stack, clientSnap, upstreamSnap, err := BuildConnectionStack(ctx, pc, ut, buildCfg, peeked)
+	// USK-1533: inside a CONNECT / SOCKS5 tunnel a TLS session with no
+	// ALPN may carry a server-speaks-first protocol (IMAPS, POP3S, ...),
+	// so its route is raced on the decrypted bytes.
+	stack, clientSnap, upstreamSnap, err := BuildConnectionStack(contextWithTunnelNoALPNRace(ctx), pc, ut, buildCfg, peeked)
 	if err != nil {
 		// Upstream-side / stack-build failures land here. Clients see a
 		// closed tunnel; without a recorded Stream the failure is invisible

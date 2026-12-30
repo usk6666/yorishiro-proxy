@@ -182,11 +182,16 @@ func TestDispatchInnerProtocol_PeekTimeoutClosesQuietly(t *testing.T) {
 	defer clientConn.Close()
 	defer serverConn.Close()
 
+	// USK-1533: a silent client now makes the tunnel dial its target
+	// early, so the target is a local listener that stays silent too.
+	up := startServerFirstTestUpstream(t, nil, holdUntilClosed(nil))
+	defer up.close()
+
 	pc := NewPeekConn(serverConn)
 	var onStackCalled atomic.Bool
 
 	start := time.Now()
-	got := dispatchInnerProtocol(context.Background(), pc, "example.com:443", innerDispatchConfig{
+	got := dispatchInnerProtocol(context.Background(), pc, up.addr(), innerDispatchConfig{
 		PeekTimeout: 50 * time.Millisecond,
 		OnStack: func(_ context.Context, _ *ConnectionStack, _, _ *envelope.TLSSnapshot, _ string) {
 			onStackCalled.Store(true)
@@ -270,9 +275,14 @@ func TestDispatchInnerProtocol_RequestTimeoutProviderHotReload(t *testing.T) {
 	defer clientConn.Close()
 	defer serverConn.Close()
 
+	// USK-1533: a silent client now makes the tunnel dial its target
+	// early, so the target is a local listener that stays silent too.
+	up := startServerFirstTestUpstream(t, nil, holdUntilClosed(nil))
+	defer up.close()
+
 	pc := NewPeekConn(serverConn)
 	start := time.Now()
-	handleAsTLS := dispatchInnerProtocol(context.Background(), pc, "example.com:443", innerDispatchConfig{
+	handleAsTLS := dispatchInnerProtocol(context.Background(), pc, up.addr(), innerDispatchConfig{
 		// Static value left at the package default (5s) so we can prove
 		// the provider tier is the one that shortened the wait.
 		PeekTimeoutProvider: func() time.Duration {

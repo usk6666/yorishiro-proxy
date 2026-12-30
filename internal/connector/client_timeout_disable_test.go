@@ -18,10 +18,15 @@ func TestDispatchInnerProtocol_RequestTimeoutDisabledNoDeadline(t *testing.T) {
 	defer clientConn.Close()
 	defer serverConn.Close()
 
+	// USK-1533: a silent client now makes the tunnel dial its target
+	// early, so the target is a local listener that stays silent too.
+	up := startServerFirstTestUpstream(t, nil, holdUntilClosed(nil))
+	defer up.close()
+
 	pc := NewPeekConn(serverConn)
 	done := make(chan bool, 1)
 	go func() {
-		done <- dispatchInnerProtocol(context.Background(), pc, "example.com:443", innerDispatchConfig{
+		done <- dispatchInnerProtocol(context.Background(), pc, up.addr(), innerDispatchConfig{
 			PeekTimeout:         200 * time.Millisecond,
 			PeekTimeoutProvider: func() time.Duration { return 200 * time.Millisecond },
 			PeekTimeoutDisabled: func() bool { return true },

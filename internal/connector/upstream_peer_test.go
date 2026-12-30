@@ -320,3 +320,25 @@ func TestRedialUpstreamH2_RefreshesServerAddr(t *testing.T) {
 		t.Errorf("fresh UpstreamProxy = %q, want empty (direct redial)", tmpl.UpstreamProxy)
 	}
 }
+
+// TestUpstreamProxyOf_ThroughPeekConn: the first-speaker race wraps the
+// upstream leg in a PeekConn (USK-1533); the proxy endpoint must still be
+// found under it, also beneath TLS.
+func TestUpstreamProxyOf_ThroughPeekConn(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	proxied := &proxiedConn{Conn: a, proxy: "http://127.0.0.1:8080"}
+	for name, conn := range map[string]net.Conn{
+		"peek":          NewPeekConn(proxied),
+		"peek over tls": NewPeekConn(tls.Client(proxied, &tls.Config{InsecureSkipVerify: true})), //nolint:gosec // never handshakes
+		"peek of peek":  NewPeekConn(NewPeekConn(proxied)),
+	} {
+		if got := UpstreamProxyOf(conn); got != proxied.proxy {
+			t.Errorf("%s: UpstreamProxyOf = %q, want %q", name, got, proxied.proxy)
+		}
+	}
+	if got := UpstreamProxyOf(NewPeekConn(a)); got != "" {
+		t.Errorf("direct: UpstreamProxyOf = %q, want \"\"", got)
+	}
+}
