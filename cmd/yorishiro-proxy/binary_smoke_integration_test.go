@@ -41,6 +41,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // TestE2E_Binary_ServerClientRoundTrip exercises the production
@@ -211,18 +213,12 @@ func binaryChildEnv(home string) []string {
 	)
 }
 
-// pickFreeBinaryPort returns an ephemeral loopback port suitable for
-// passing to `-mcp-http-addr`. The brief race between Close and the
-// binary's bind is tolerated the same way pickFreePort handles it
-// elsewhere in the harness.
+// pickFreeBinaryPort returns a free loopback port suitable for passing to
+// `-mcp-http-addr`. It stays reserved until the test ends, so nothing else
+// can take it before the binary binds it.
 func pickFreeBinaryPort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("acquire ephemeral port: %v", err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return testutil.ReservePort(t)
 }
 
 // serverProcess wraps the spawned binary plus its captured stderr

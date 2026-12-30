@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -70,10 +71,23 @@ func writeFakeProtoc(t *testing.T, mode fakeProtocMode) (bin, argvLog string) {
 		"done\n" +
 		tail
 	bin = filepath.Join(dir, "protoc")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := writeExecutable(bin, []byte(script)); err != nil {
 		t.Fatalf("write fake protoc: %v", err)
 	}
 	return bin, argvLog
+}
+
+// writeExecutable writes data to path as an executable file that is safe to
+// exec at once. While the file is open for writing, a fork in a parallel
+// test copies the descriptor into its child, which keeps it until the
+// child's own exec; running the file in that window fails with ETXTBSY
+// ("text file busy", golang/go#22315). Every fork in this process holds
+// ForkLock for writing, so holding it for reading means no child can start
+// until the descriptor is closed.
+func writeExecutable(path string, data []byte) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, data, 0o755)
 }
 
 // shellQuote returns s as a single-quoted POSIX shell word, escaping any
