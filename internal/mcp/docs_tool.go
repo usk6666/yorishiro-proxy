@@ -54,6 +54,11 @@ type DocsTopic struct {
 	// Sections lists the document's H2 heading texts in document order. Any
 	// entry is a valid section= argument.
 	Sections []string
+	// CompactIndex lists the topic in the rendered index by name and
+	// description only, without its sections: line, to keep the index
+	// within its token budget. Sections is populated either way, and the
+	// unknown-section error still lists the outline.
+	CompactIndex bool
 }
 
 // docsRegistry is the immutable, lazily-built view of helpResources used by
@@ -101,10 +106,11 @@ func buildDocsRegistry() *docsRegistry {
 		reg.order = append(reg.order, rd.topic)
 		reg.files[rd.topic] = rd.filename
 		reg.topics[rd.topic] = DocsTopic{
-			Name:        rd.topic,
-			Description: rd.description,
-			EstTokens:   len(doc) / docsTokenCharsPerToken,
-			Sections:    docsH2Sections(doc),
+			Name:         rd.topic,
+			Description:  rd.description,
+			EstTokens:    len(doc) / docsTokenCharsPerToken,
+			Sections:     docsH2Sections(doc),
+			CompactIndex: rd.compactIndex,
 		}
 	}
 	return reg
@@ -177,17 +183,26 @@ case-insensitive. Requesting a section also returns its sub-sections.
 
 To find a word that is not in this index, search every document's body with
 docs(search="<term>"); add topic to search one document (section cannot be combined).
+A topic listed without a sections: line still has sections: an unknown section returns its headings.
 
 est_tokens is a chars/4 heuristic, not a tokenizer count.
 `
 
 // renderDocsIndex formats the topic index as markdown for the tool response.
 func renderDocsIndex() string {
+	return docsIndexHeader + RenderDocsIndexEntries(DocsIndex())
+}
+
+// RenderDocsIndexEntries formats index entries, one bullet per topic: name,
+// estimated tokens and description, then a sections: line unless the topic
+// is CompactIndex. It is shared by the MCP index and the CLI index
+// (cmd/yorishiro-proxy), which differ only in their header, so the two
+// cannot drift.
+func RenderDocsIndexEntries(topics []DocsTopic) string {
 	var b strings.Builder
-	b.WriteString(docsIndexHeader)
-	for _, t := range DocsIndex() {
+	for _, t := range topics {
 		fmt.Fprintf(&b, "\n- **%s** (~%d tok) — %s\n", t.Name, t.EstTokens, t.Description)
-		if len(t.Sections) > 0 {
+		if !t.CompactIndex && len(t.Sections) > 0 {
 			fmt.Fprintf(&b, "  sections: %s\n", strings.Join(t.Sections, " | "))
 		}
 	}
@@ -197,7 +212,7 @@ func renderDocsIndex() string {
 // docsInput is the typed input for the docs tool.
 type docsInput struct {
 	// Topic selects the document. Omit it to receive the topic index.
-	Topic string `json:"topic,omitempty" jsonschema:"documentation topic to return; omit to receive the index of every topic. Every MCP tool name is a topic (proxy_start, query, macro, fuzz_http, ...), plus the concept topics getting-started, examples, template-syntax, cli and docs"`
+	Topic string `json:"topic,omitempty" jsonschema:"documentation topic to return; omit to receive the index of every topic. Every MCP tool name is a topic (proxy_start, query, macro, fuzz_http, ...), plus the concept topics getting-started, examples, template-syntax, cli and docs, and the guides config-file, tls, plugins, protocol-http and the other protocol-* topics"`
 
 	// Section narrows a large document to one heading-anchored section.
 	Section string `json:"section,omitempty" jsonschema:"return only this section of the topic instead of the whole document; accepts the heading text or its slug, case-insensitively (e.g. \"Variable substitution syntax\" or \"variable-substitution-syntax\"). Sub-sections of the match are included. Requires topic"`
@@ -223,6 +238,9 @@ const docsToolDescription = "Self-service documentation, reference and help manu
 	"(proxy_start, proxy_stop, query, manage, macro, intercept, configure, security, " +
 	"resend_http, resend_ws, resend_grpc, resend_raw, fuzz_http, fuzz_ws, fuzz_grpc, fuzz_raw, " +
 	"plugin_introspect, grpc_schema), plus the concept topics getting-started, examples, template-syntax, cli and docs. " +
+	"Guides cover configuration and setup (config-file, tls, upstream-proxy, codecs, flows, ca-certificate, multi-agent, proxychains, mcp-prompts), " +
+	"plugins (plugins, plugin-writing, plugin-hooks, plugin-data, plugin-examples) and each protocol " +
+	"(protocol-http, protocol-https-mitm, protocol-http2, protocol-grpc, protocol-grpc-web, protocol-websocket, protocol-sse, protocol-raw-tcp, protocol-socks5). " +
 	"Add section=\"<heading>\" to return one section of a large document instead of the whole thing; " +
 	"the heading text or its slug both work, case-insensitively, and sub-sections come with the match. " +
 	"An unknown topic or section returns the list of valid ones. " +
@@ -248,11 +266,11 @@ func (s *Server) registerDocs() {
 // StructuredContent branch entirely (mcp/server.go leaves elemZero nil when
 // Out is any and no OutputSchema is set, and only populates
 // StructuredContent for a non-nil out). Returning a struct instead would ship
-// a 20 KB markdown document twice — once JSON-escaped into
+// a large markdown document twice — once JSON-escaped into
 // StructuredContent, once duplicated into a TextContent block by the SDK.
 //
 // No output size cap is applied. The corpus is compile-time-bounded and the
-// largest document is under 20 KB (~5k est tokens), well below the project's
+// largest document is under 60 KB (~15k est tokens), well below the project's
 // own 256 KiB oversize advisory threshold; truncating a reference mid-
 // sentence produces worse agent behaviour than the token cost. section= and
 // the index's est_tokens are the mitigation.

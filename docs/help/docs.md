@@ -7,7 +7,7 @@ Self-service documentation for this MCP server. Every help document that ships w
 ### topic (string, optional)
 The document to return. Omit it to receive the topic index.
 
-Every MCP tool name is a topic — `proxy_start`, `proxy_stop`, `query`, `manage`, `macro`, `intercept`, `configure`, `security`, `resend_http`, `resend_ws`, `resend_grpc`, `resend_raw`, `fuzz_http`, `fuzz_ws`, `fuzz_grpc`, `fuzz_raw`, `plugin_introspect`, `grpc_schema` — plus the concept topics `getting-started`, `examples`, `template-syntax`, `cli` (every command-line flag) and `docs` (this document).
+Every MCP tool name is a topic — `proxy_start`, `proxy_stop`, `query`, `manage`, `macro`, `intercept`, `configure`, `security`, `resend_http`, `resend_ws`, `resend_grpc`, `resend_raw`, `fuzz_http`, `fuzz_ws`, `fuzz_grpc`, `fuzz_raw`, `plugin_introspect`, `grpc_schema` — plus the concept topics `getting-started`, `examples`, `template-syntax`, `cli` (every command-line flag) and `docs` (this document). The guides cover configuration and setup (`config-file`, `tls`, `upstream-proxy`, `codecs`, `flows`, `ca-certificate`, `multi-agent`, `proxychains`, `mcp-prompts`), plugins (`plugins`, `plugin-writing`, `plugin-hooks`, `plugin-data`, `plugin-examples`) and each protocol (`protocol-http`, `protocol-https-mitm`, `protocol-http2`, `protocol-grpc`, `protocol-grpc-web`, `protocol-websocket`, `protocol-sse`, `protocol-raw-tcp`, `protocol-socks5`).
 
 An unknown topic returns an error listing every valid topic.
 
@@ -34,7 +34,7 @@ Search the body of every document for a word instead of browsing the index. Use 
 
 ## The index
 
-`docs()` with no arguments lists every topic with its one-line summary, an estimated token cost, and its `##` section names. Use it to decide between a full document and a section fetch.
+`docs()` with no arguments lists every topic with its one-line summary, an estimated token cost, and its `##` section names. Use it to decide between a full document and a section fetch. The guides (`config-file`, `plugins`, the `protocol-*` topics and the others listed under `topic`) are listed without their section names to keep the index small; they have sections all the same, and an unknown `section=` returns a guide's outline.
 
 `est_tokens` is a `chars/4` heuristic, not a tokenizer count. Treat it as an order-of-magnitude hint.
 

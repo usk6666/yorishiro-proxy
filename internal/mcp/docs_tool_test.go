@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,11 +77,148 @@ func TestDocsTool_RegisteredInToolsList(t *testing.T) {
 	}
 
 	// Every topic name must be discoverable from the Description alone, so
-	// an agent never needs a second round trip to learn they exist.
+	// an agent never needs a second round trip to learn they exist. The
+	// name must stand as a word of its own: protocol-http inside
+	// protocol-http2 does not count.
 	for _, topic := range DocsIndex() {
-		if !strings.Contains(tool.Description, topic.Name) {
+		if !docsTopicNamed(tool.Description, topic.Name) {
 			t.Errorf("docs Description does not name topic %q", topic.Name)
 		}
+	}
+}
+
+// docsTopicNamed reports whether s names topic as a whole word: not
+// preceded or followed by a letter, digit, "_" or "-".
+func docsTopicNamed(s, topic string) bool {
+	re := regexp.MustCompile(`(^|[^\w-])` + regexp.QuoteMeta(topic) + `([^\w-]|$)`)
+	return re.MatchString(s)
+}
+
+func TestDocsTopicNamed(t *testing.T) {
+	for _, tc := range []struct {
+		s, topic string
+		want     bool
+	}{
+		{"topics protocol-http, protocol-http2", "protocol-http", true},
+		{"topics protocol-http2 and sse", "protocol-http", false},
+		{"plugin-hooks", "plugins", false},
+		{"(proxy_start, query)", "proxy_start", true},
+		{"proxy_start_x", "proxy_start", false},
+		{"call docs()", "docs", true},
+	} {
+		if got := docsTopicNamed(tc.s, tc.topic); got != tc.want {
+			t.Errorf("docsTopicNamed(%q, %q) = %v, want %v", tc.s, tc.topic, got, tc.want)
+		}
+	}
+}
+
+// docsSiteTopics are the topics moved in from the former documentation
+// site (USK-1101), in index order. They are listed in the index by name and
+// description only (CompactIndex), so the index stays within budget.
+var docsSiteTopics = []string{
+	"config-file", "tls", "upstream-proxy", "codecs", "flows", "ca-certificate",
+	"multi-agent", "proxychains", "mcp-prompts",
+	"plugins", "plugin-writing", "plugin-hooks", "plugin-data", "plugin-examples",
+	"protocol-http", "protocol-https-mitm", "protocol-http2", "protocol-grpc",
+	"protocol-grpc-web", "protocol-websocket", "protocol-sse", "protocol-raw-tcp", "protocol-socks5",
+}
+
+// docsIndexTokenBudget is the most the rendered docs() index may cost, in
+// chars/4 tokens. The index is what an agent reads first; past this size it
+// costs more than the document it is looking for.
+const docsIndexTokenBudget = 4500
+
+// docsIndexEntries splits a rendered index into its topic entries, keyed by
+// topic name. Each value is the entry text from "- **name**" up to the next
+// entry.
+func docsIndexEntries(t *testing.T, body string) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	parts := strings.Split(body, "\n- **")
+	for _, p := range parts[1:] {
+		name, _, ok := strings.Cut(p, "**")
+		if !ok {
+			t.Fatalf("malformed index entry %q", p)
+		}
+		out[name] = p
+	}
+	return out
+}
+
+// TestDocsIndex_SiteTopicsAreCompact: the 23 topics moved from the former
+// documentation site are registered after docs, in order, and each one's
+// index entry is its name and description with no sections: line. The
+// topics that were there before keep their sections.
+func TestDocsIndex_SiteTopicsAreCompact(t *testing.T) {
+	topics := DocsIndex()
+	if len(topics) != 46 {
+		t.Fatalf("DocsIndex has %d topics, want 46", len(topics))
+	}
+	var names []string
+	for _, tp := range topics {
+		names = append(names, tp.Name)
+	}
+	docsAt := -1
+	for i, n := range names {
+		if n == "docs" {
+			docsAt = i
+		}
+	}
+	if docsAt < 0 {
+		t.Fatal("docs topic missing from the index")
+	}
+	if got, want := strings.Join(names[docsAt+1:], ","), strings.Join(docsSiteTopics, ","); got != want {
+		t.Errorf("topics after docs = %s\nwant %s", got, want)
+	}
+
+	site := make(map[string]bool, len(docsSiteTopics))
+	for _, n := range docsSiteTopics {
+		site[n] = true
+	}
+	entries := docsIndexEntries(t, renderDocsIndex())
+	for _, tp := range topics {
+		entry, ok := entries[tp.Name]
+		if !ok {
+			t.Errorf("index has no entry for %q", tp.Name)
+			continue
+		}
+		if tp.CompactIndex != site[tp.Name] {
+			t.Errorf("topic %q: CompactIndex = %v, want %v", tp.Name, tp.CompactIndex, site[tp.Name])
+		}
+		if len(tp.Sections) == 0 {
+			t.Errorf("topic %q has no H2 sections; DocsTopic.Sections is populated for every topic", tp.Name)
+		}
+		hasSections := strings.Contains(entry, "  sections: ")
+		if site[tp.Name] && hasSections {
+			t.Errorf("compact topic %q has a sections: line in the index:\n%s", tp.Name, entry)
+		}
+		if !site[tp.Name] && !hasSections {
+			t.Errorf("topic %q lost its sections: line in the index:\n%s", tp.Name, entry)
+		}
+	}
+}
+
+// TestDocsIndex_WithinTokenBudget: the rendered index stays within
+// docsIndexTokenBudget chars/4 tokens.
+func TestDocsIndex_WithinTokenBudget(t *testing.T) {
+	body := renderDocsIndex()
+	if got := len(body) / docsTokenCharsPerToken; got > docsIndexTokenBudget {
+		t.Errorf("docs() index is ~%d tokens (%d chars / %d), budget %d", got, len(body), docsTokenCharsPerToken, docsIndexTokenBudget)
+	}
+}
+
+// TestRenderDocsIndexEntries_Compact pins the shared entry renderer on
+// synthetic topics: a compact topic gets no sections: line even when it has
+// sections, a full one does.
+func TestRenderDocsIndexEntries_Compact(t *testing.T) {
+	got := RenderDocsIndexEntries([]DocsTopic{
+		{Name: "full", Description: "Full one.", EstTokens: 10, Sections: []string{"A", "B"}},
+		{Name: "small", Description: "Small one.", EstTokens: 20, Sections: []string{"C"}, CompactIndex: true},
+	})
+	want := "\n- **full** (~10 tok) — Full one.\n  sections: A | B\n" +
+		"\n- **small** (~20 tok) — Small one.\n"
+	if got != want {
+		t.Errorf("RenderDocsIndexEntries =\n%q\nwant\n%q", got, want)
 	}
 }
 
@@ -106,10 +244,14 @@ func TestDocsTool_IndexListsEveryTopic(t *testing.T) {
 		if topic.EstTokens <= 0 {
 			t.Errorf("topic %q has est_tokens = %d, want > 0", topic.Name, topic.EstTokens)
 		}
-		// Every help document has at least one H2, so every index entry
-		// must carry a section list.
+		// Every help document has at least one H2, so every topic has a
+		// section list. A CompactIndex topic is listed by name and
+		// description only, so only the others must show theirs.
 		if len(topic.Sections) == 0 {
 			t.Errorf("topic %q has no H2 sections", topic.Name)
+		}
+		if topic.CompactIndex {
+			continue
 		}
 		for _, sec := range topic.Sections {
 			if !strings.Contains(body, sec) {

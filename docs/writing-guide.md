@@ -8,11 +8,13 @@ This guide is for contributors. It lives outside `docs/help/`, so it is not embe
 
 | Document | Location | Read by |
 |----------|----------|---------|
-| Help for an MCP tool or a cross-cutting concept | `docs/help/<topic>.md` | Agents, through `docs` (MCP tool and CLI) and the `yorishiro://help/<topic>` resources |
+| Help for an MCP tool, a cross-cutting concept, or a configuration, plugin or protocol guide | `docs/help/<topic>.md` | Agents, through `docs` (MCP tool and CLI) and the `yorishiro://help/<topic>` resources |
 | Web UI guides that need screenshots | `docs/webui/` | People, on GitHub |
 | Design and its rationale | `docs/rfc/` | Contributors |
 
-A help topic is a file plus an entry in `helpResources` (`internal/mcp/resources.go`). The entry carries the topic's one-line `description`, which is what the `docs()` index shows. A file without an entry is not served.
+A help topic is a file plus an entry in `helpResources` (`internal/mcp/resources.go`). The entry carries the topic's one-line `description`, which is what the `docs()` index shows. A file without an entry is not served. The `docs()` index must stay within 4,500 tokens (characters ÷ 4), so the configuration, plugin and protocol guides set `compactIndex` and are listed without their section names.
+
+Every document under `docs/` is linked from the table of contents, [`docs/README.md`](README.md). `TestDocsLinks_*` (`internal/mcp/docs_links_test.go`) fails when a relative link or its anchor is broken, when a link in `docs/help/` leaves `docs/help/`, or when a document cannot be reached from the table of contents.
 
 Images do not belong in `docs/help/`: an agent reading the topic as text cannot see them. Put anything that depends on a screenshot under `docs/webui/`.
 

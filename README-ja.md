@@ -244,7 +244,7 @@ Layer 4 TCP リスナ
 
 ## ドキュメント
 
-ドキュメントは **[usk6666.github.io/yorishiro-proxy-docs](https://usk6666.github.io/yorishiro-proxy-docs/)** で公開しています。
+ドキュメントはこのリポジトリにあります。目次の [`docs/README.md`](docs/README.md) から読んでください。ヘルプのトピックはバイナリにも入っているので、`yorishiro-proxy docs` で一覧を、`yorishiro-proxy docs <topic>` で各トピックを、サーバを起動せずに読めます。エージェントは同じトピックを MCP の `docs` ツールで読みます。
 
 ## コントリビューション
 

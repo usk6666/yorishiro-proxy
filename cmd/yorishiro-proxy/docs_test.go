@@ -296,6 +296,10 @@ func TestRunDocs_IndexIsCLIIdiom(t *testing.T) {
 		if !strings.Contains(body, topic.Description) {
 			t.Errorf("index is missing the description for topic %q", topic.Name)
 		}
+		// A CompactIndex topic is listed by name and description only.
+		if topic.CompactIndex {
+			continue
+		}
 		for _, sec := range topic.Sections {
 			if !strings.Contains(body, sec) {
 				t.Errorf("index is missing section %q of topic %q", sec, topic.Name)
@@ -316,6 +320,48 @@ func TestRunDocs_IndexIsCLIIdiom(t *testing.T) {
 	// The MCP-idiom header must not leak into CLI output.
 	if strings.Contains(body, `Call docs(topic=`) {
 		t.Error("CLI index carries the MCP-idiom header; an offline user cannot make that call")
+	}
+}
+
+// cliSiteTopics are the topics moved in from the former documentation site
+// (USK-1101). The CLI must serve every one of them with no server running.
+var cliSiteTopics = []string{
+	"config-file", "tls", "upstream-proxy", "codecs", "flows", "ca-certificate",
+	"multi-agent", "proxychains", "mcp-prompts",
+	"plugins", "plugin-writing", "plugin-hooks", "plugin-data", "plugin-examples",
+	"protocol-http", "protocol-https-mitm", "protocol-http2", "protocol-grpc",
+	"protocol-grpc-web", "protocol-websocket", "protocol-sse", "protocol-raw-tcp", "protocol-socks5",
+}
+
+// TestRunDocs_SiteTopicsReadableOffline: `yorishiro-proxy docs` lists 46
+// topics, and each topic moved from the former documentation site prints
+// its document with no server running.
+func TestRunDocs_SiteTopicsReadableOffline(t *testing.T) {
+	index := runDocsOK(t)
+	if n := strings.Count(index, "\n- **"); n != 46 {
+		t.Errorf("'yorishiro-proxy docs' lists %d topics, want 46", n)
+	}
+	for _, topic := range cliSiteTopics {
+		if !strings.Contains(index, "\n- **"+topic+"** ") {
+			t.Errorf("'yorishiro-proxy docs' does not list %q", topic)
+		}
+		var buf bytes.Buffer
+		if err := runDocs(&buf, []string{topic}); err != nil {
+			t.Errorf("'yorishiro-proxy docs %s': %v", topic, err)
+			continue
+		}
+		if !strings.HasPrefix(buf.String(), "# ") {
+			t.Errorf("'yorishiro-proxy docs %s' does not print a document:\n%.80s", topic, buf.String())
+		}
+	}
+}
+
+// TestRunDocs_IndexWithinTokenBudget: the CLI index, like the MCP one,
+// stays within 4,500 chars/4 tokens.
+func TestRunDocs_IndexWithinTokenBudget(t *testing.T) {
+	body := runDocsOK(t)
+	if got := len(body) / 4; got > 4500 {
+		t.Errorf("'yorishiro-proxy docs' index is ~%d tokens (%d chars / 4), budget 4500", got, len(body))
 	}
 }
 
