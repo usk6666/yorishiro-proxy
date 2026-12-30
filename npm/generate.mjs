@@ -13,13 +13,15 @@
 //               Used verbatim to locate the binary files; the leading `v` is
 //               stripped ONLY for the npm `version` field.
 //   --dist      directory containing the release binaries named exactly
-//               `yorishiro-proxy-<version>-<goos>-<goarch>[.exe]`.
+//               `yorishiro-proxy-<version>-<goos>-<goarch>[.exe]`, and
+//               THIRD_PARTY_LICENSES.txt (`go run ./tools/licenses write`).
+//               A missing file is an error.
 //   --out       output directory; 6 package dirs (1 parent + 5 children) are
 //               written under it, each ready for `npm publish`.
 //
 // Outputs (relative to --out):
 //   yorishiro-proxy/                 parent (bin/cli.js + optionalDependencies)
-//   yorishiro-proxy-linux-x64/       child (bundled binary, os/cpu)
+//   yorishiro-proxy-linux-x64/       child (bundled binary, os/cpu, licenses)
 //   yorishiro-proxy-linux-arm64/
 //   yorishiro-proxy-darwin-x64/
 //   yorishiro-proxy-darwin-arm64/
@@ -46,6 +48,10 @@ const PLATFORMS = [
 
 const SCOPE = '@usk6666';
 const PARENT_NAME = `${SCOPE}/yorishiro-proxy`;
+
+// License texts of what is built into the binaries. Children only: the parent
+// ships no third-party code.
+const LICENSES_FILE = 'THIRD_PARTY_LICENSES.txt';
 
 function parseArgs(argv) {
   const out = {};
@@ -109,6 +115,7 @@ function main() {
     copyFileSync(srcPath, destPath);
     // Ensure the binary is executable (npm preserves file mode on publish).
     if (!isWin) chmodSync(destPath, 0o755);
+    copyFileSync(join(distDir, LICENSES_FILE), join(pkgDir, LICENSES_FILE));
 
     writeJSON(join(pkgDir, 'package.json'), {
       name: pkgName,
@@ -126,7 +133,7 @@ function main() {
       bin: {
         'yorishiro-proxy': `bin/${binFile}`,
       },
-      files: ['bin'],
+      files: ['bin', LICENSES_FILE],
       publishConfig: {
         access: 'public',
       },

@@ -14,3 +14,5 @@ npm i -g @usk6666/yorishiro-proxy
 ## License
 
 Apache-2.0. See the [repository](https://github.com/usk6666/yorishiro-proxy) for details.
+The licenses of the third-party code built into the binary are in
+`THIRD_PARTY_LICENSES.txt` in this package.

@@ -410,6 +410,44 @@ jobs:
       - name: Lint (web UI)
         run: make lint-ui
 
+  # The licenses of what ships -- the Go modules linked into the binary and the
+  # npm packages bundled into the Web UI -- against tools/licenses' two tables
+  # and its Allowed list. The `test` job covers only the Go half: it has no
+  # web/node_modules, so the npm test skips there, and a vite bump that changed
+  # its LICENSE.md merged green and failed the next nightly (USK-1524). The
+  # release writes THIRD_PARTY_LICENSES.txt from the same tables and stops when
+  # they are out of date, so this is where that has to surface.
+  #
+  # A separate job, not a step in `lint` or `setup`: `lint` installs no pnpm, and
+  # a stale row must not skip every job that needs `setup`. No `needs:` -- the
+  # check does not read internal/mcp/webui/dist/.
+  licenses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: "1.25.x"
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 10 # >= 10.16 honors web/.npmrc minimum-release-age
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Check licenses
+        run: make check-licenses
+
   # tools/depsec is a separate Go module (stdlib only, not shipped in the binary)
   # that drives the weekly Dependabot security-update workflow. Gate its
   # supply-chain-critical decision logic on every PR that touches it.
@@ -525,6 +563,7 @@ jobs:
       - test-e2e-full
       - test-ui
       - lint-ui
+      - licenses
       - depsec-tool
       - lint-workflows
       - secrets-scan
