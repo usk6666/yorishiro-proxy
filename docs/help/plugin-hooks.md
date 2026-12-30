@@ -10,15 +10,15 @@ Every `register_hook(protocol, event, fn, phase=...)` call must target one of th
 |--------------|------------------|---------------------------------|--------------------------------|--------------------------|
 | `http`       | `on_request`     | `pre_pipeline`, `post_pipeline` | `CONTINUE`, `DROP`, `RESPOND`  | `HTTPMessage` (request)  |
 | `http`       | `on_response`    | `pre_pipeline`, `post_pipeline` | `CONTINUE`, `RESPOND`          | `HTTPMessage` (response) |
-| `ws`         | `on_upgrade`     | `pre_pipeline`, `post_pipeline` | `CONTINUE`, `DROP`, `RESPOND`  | `HTTPMessage` (request)  |
+| `ws`         | `on_upgrade`     | `pre_pipeline`, `post_pipeline` | `CONTINUE`, `DROP`, `RESPOND`  | `HTTPMessage` (request and `101` response) |
 | `ws`         | `on_message`     | `pre_pipeline`, `post_pipeline` | `CONTINUE`                     | `WSMessage`              |
 | `ws`         | `on_close`       | `none` (lifecycle)              | `CONTINUE`                     | WS close dict            |
 | `grpc`       | `on_start`       | `pre_pipeline`, `post_pipeline` | `CONTINUE`, `DROP`, `RESPOND`  | `GRPCStartMessage`       |
 | `grpc`       | `on_data`        | `pre_pipeline`, `post_pipeline` | `CONTINUE`                     | `GRPCDataMessage`        |
-| `grpc`       | `on_end`         | `none` (lifecycle)              | `CONTINUE`                     | `GRPCEndMessage` dict    |
+| `grpc`       | `on_end`         | `none` (lifecycle)              | `CONTINUE`                     | gRPC end dict            |
 | `grpc-web`   | `on_start`       | `pre_pipeline`, `post_pipeline` | `CONTINUE`, `DROP`, `RESPOND`  | `GRPCStartMessage`       |
 | `grpc-web`   | `on_data`        | `pre_pipeline`, `post_pipeline` | `CONTINUE`                     | `GRPCDataMessage`        |
-| `grpc-web`   | `on_end`         | `none` (lifecycle)              | `CONTINUE`                     | `GRPCEndMessage` dict    |
+| `grpc-web`   | `on_end`         | `none` (lifecycle)              | `CONTINUE`                     | gRPC end dict            |
 | `sse`        | `on_event`       | `pre_pipeline`, `post_pipeline` | `CONTINUE`                     | `SSEMessage`             |
 | `raw`        | `on_chunk`       | `pre_pipeline`, `post_pipeline` | `CONTINUE`                     | `RawMessage`             |
 | `tls`        | `on_handshake`   | `none` (lifecycle)              | `CONTINUE`                     | TLS handshake dict       |
@@ -33,11 +33,13 @@ The `Message` column links the `msg` argument shape — see [Data map reference]
 `CONTINUE` is always permitted. The other actions are only available where listed:
 
 - `DROP` — drop the connection or envelope. Available on transaction-start events (`http.on_request`, `ws.on_upgrade`, `grpc.on_start`, `grpc-web.on_start`) and connection-level events (`connection.on_connect`, `socks5.on_connect`).
-- `RESPOND` — short-circuit with a synthesized response via `action.RESPOND(...)` (HTTP) or `action.RESPOND_GRPC(...)` (gRPC). Available on `http.on_request` and `http.on_response` (replacement of the upstream response — dropping a response would hang the client, so only replacement is allowed), and on the four transaction-start request events.
+- `RESPOND` — short-circuit with a synthesized response via `action.RESPOND(...)` (HTTP, `ws.on_upgrade`) or `action.RESPOND_GRPC(...)` (`grpc` / `grpc-web` `on_start`); the other builder is refused there. Available on the four transaction-start events and on `http.on_response`. On a request the synthesized response is sent to the client instead of contacting the upstream, and is recorded as its own receive flow marked `synthetic`. On a response (`http.on_response`, or `ws.on_upgrade` on the `101`) it replaces the upstream response — dropping a response would hang the client, so only replacement is allowed — and both the original and the modified variant are recorded. A `RESPOND` on an informational `1xx` response (other than `101`) is refused.
 
 Mid-stream events (`on_data`, `on_message`, `on_event`, `on_chunk`) accept `CONTINUE` only — terminating a stateful stream uses native termination (gRPC `RST_STREAM`, WS close frame), not an action enum.
 
-A return of `DROP` or `RESPOND` from an event whose surface forbids it is logged and demoted to `CONTINUE` (fail-soft: a misbehaving plugin must not break wire traffic).
+A `DROP` is recorded on the flow as blocked by the plugin, with the hook and phase in its tags.
+
+A return of `DROP` or `RESPOND` from an event whose surface forbids it is logged and demoted to `CONTINUE` (fail-soft: a misbehaving plugin must not break wire traffic). The refusal is counted in `plugin_introspect` (`action_not_allowed`, `respond_shape_mismatch`, `respond_on_informational`).
 
 ## Phases
 
@@ -52,11 +54,13 @@ register_hook("ws", "on_close", on_close, phase="post_pipeline")
 
 ## Lifecycle events in detail
 
-The seven lifecycle events do not run through the Pipeline Step chain. They fire from the producing Layer with a frozen dict shaped for that specific event. Mutations to the dict are ignored — there is no Envelope to commit changes to.
+The seven lifecycle events do not run through the Pipeline Step chain. They fire from the producing Layer with a frozen dict shaped for that specific event. Assigning to a key raises an error, which is counted as `hook_error` and treated as `CONTINUE` — there is no Envelope to commit changes to.
+
+`ws.on_close`, `grpc.on_end`, and `grpc-web.on_end` receive the stream's `ctx` (`client_addr`, `tls`, and the scoped state dicts work as on the stream's other events). On `connection.*`, `socks5.on_connect`, and `tls.on_handshake`, `ctx.client_addr` and `ctx.tls` are `None` and the scoped state dicts are inert (`get` returns `None`, `set` is ignored); read the values from `msg`. The `connection.*` and `socks5.on_connect` hooks run under a 5-second deadline; a hook that overruns it is counted as `hook_timeout` and treated as `CONTINUE`.
 
 ### `connection.on_connect`
 
-Fires when a new TCP connection is accepted, before any Layer is constructed. Returning `DROP` closes the accepting connection without further setup.
+Fires when a new TCP connection is accepted, before any Layer is constructed. Returning `DROP` closes the accepted connection without further setup; `connection.on_disconnect` still fires for it.
 
 `msg` keys: `conn_id`, `client_addr`, `listener_name`.
 
@@ -76,13 +80,13 @@ Fires after a TLS handshake completes. Fires once for the proxy's MITM-server si
 
 ### `socks5.on_connect`
 
-Fires after SOCKS5 CONNECT negotiation succeeds. Returning `DROP` aborts the tunnel before any upstream connection is made.
+Fires after SOCKS5 CONNECT negotiation succeeds, before the tunneled connection is passed through or its protocol stack is built. Returning `DROP` closes the tunnel at that point.
 
 `msg` keys: `conn_id`, `client_addr`, `target_addr`.
 
 ### `ws.on_close`
 
-Fires when the WebSocket channel closes. The `msg` mirrors the close-frame `WSMessage` shape so the same handler can read `msg["close_code"]` regardless of normal vs abnormal closure.
+Fires when the WebSocket channel closes. The `msg` mirrors the close-frame `WSMessage` shape so the same handler can read `msg["close_code"]` regardless of normal vs abnormal closure: when the channel ended without a Close frame, `close_code` is `1006` (abnormal closure).
 
 `msg` keys: `opcode`, `fin`, `masked`, `payload`, `close_code`, `close_reason`, `compressed`.
 
@@ -90,7 +94,7 @@ Fires when the WebSocket channel closes. The `msg` mirrors the close-frame `WSMe
 
 Fires when the gRPC RPC terminates. `msg` may be a wire-observed end or a synthesized end (e.g. `Status=2 UNKNOWN` for an abnormal termination).
 
-`msg` keys: `status`, `message`, `status_details`, `trailers` (sequence of `(name, value)` 2-tuples).
+`msg` keys: `status`, `message`, `status_details`, `trailers` (a list of `(name, value)` 2-tuples).
 
 ## Plugin chain behavior
 
@@ -98,7 +102,7 @@ When multiple plugins register hooks for the same `(protocol, event, phase)`, th
 
 1. Each hook's mutations to `msg` are visible to subsequent hooks.
 2. The first hook that returns `DROP` or `RESPOND` short-circuits the chain.
-3. A hook that errors is handled per `on_error`: `"skip"` logs and continues; `"abort"` stops the chain.
+3. A hook that errors, times out, or returns a refused action fails open: a warning is logged, the outcome is counted in `plugin_introspect`, and the next hook still runs. (`on_error` applies only to load failures at boot; see [plugins](plugins.md#configuration).)
 4. Lifecycle `connection.on_connect` and `socks5.on_connect` short-circuit on the first `DROP`; the others always run every hook.
 
 ## Related pages
