@@ -14,7 +14,7 @@ When connecting to upstream HTTPS servers, yorishiro-proxy uses [uTLS](https://g
 | `chrome` | Mimics Google Chrome's TLS fingerprint |
 | `safari` | Mimics Apple Safari's TLS fingerprint |
 | `edge` | Mimics Microsoft Edge's TLS fingerprint |
-| `random` | Randomly selects a profile for each connection |
+| `random` | Sends a randomized ClientHello (uTLS `HelloRandomized`) that does not imitate a particular browser |
 | `none` | Uses Go's standard `crypto/tls` stack (no fingerprint spoofing) |
 
 ### Setting the fingerprint profile
