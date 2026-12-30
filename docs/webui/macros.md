@@ -47,7 +47,7 @@ Click **Save Macro** to save, or **Cancel** to return to the macro list.
 
 ### Defining steps
 
-Each step is a card titled "Step #N" with **Move up** / **Move down** buttons, **Collapse** / **Expand**, and **Remove**. Each step specifies:
+Each step is a card titled "Step #N" with **Move up** / **Move down** buttons, **Collapse** / **Expand**, and **Remove** (shown when there is more than one step). Each step specifies:
 
 - **Step ID** -- Unique identifier within the macro
 - **Flow ID** -- The captured flow to use as the base request
@@ -63,9 +63,9 @@ Each step is a card titled "Step #N" with **Move up** / **Move down** buttons, *
 
 ### Template warnings
 
-When you save a macro, the server statically checks its `§var§` templates. A variable is reported when it is defined by neither the initial variables, a preceding step's extraction rule, nor a reserved `__` key -- typically a typo such as `§sesion_cookie§`. The macro is still saved; the warnings are shown as toasts (up to three, followed by an "...and N more template warning(s)" summary).
+When you save a macro, any warnings from the server's define-time template checks (see [macro](../help/macro.md)) are shown as toasts (up to three, followed by an "...and N more template warning(s)" summary). The macro is still saved.
 
-Ignore the warning if you plan to supply the value at run time. Otherwise fix the name: at run time an unresolved `§var§` is sent on the wire literally. See [macro](../help/macro.md) for how a run reports it.
+If a warning names an undefined `§var§` (often a typo such as `§sesion_cookie§`), ignore it when you plan to supply the value at run time, and otherwise fix the name: at run time an unresolved `§var§` is sent on the wire literally. See [macro](../help/macro.md) for how a run reports it.
 
 ### Extraction Rules
 
@@ -74,11 +74,11 @@ Each step can define extraction rules to capture values for use in subsequent st
 - **Variable Name** -- Name to store the extracted value (referenced as `§variable_name§` in later steps)
 - **From** -- **Request** or **Response**
 - **Source** -- Where to find the value:
-    - **Header** -- Extract from the header given in **Header Name**
+    - **Header** -- Extract from the header given in **Header Name**, plus an optional **Regex** / **Group** applied to its value
     - **Body (regex)** -- Extract with the **Regex** and its capture **Group**
     - **Body (JSON Path)** -- Extract with the **JSON Path** expression
     - **Status Code** -- Capture the response status code
-    - **URL** -- Capture the request URL
+    - **URL** -- Capture the request URL, optionally narrowed with **Regex** / **Group**
 - **Default** -- Fallback value if extraction fails
 - **Required** -- Whether the macro should fail if extraction fails
 

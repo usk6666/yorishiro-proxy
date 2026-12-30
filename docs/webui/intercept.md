@@ -70,7 +70,7 @@ When the selected item is a **response**, the detail panel shows:
 
 When the selected item is a **WS Frame**, the detail panel shows read-only metadata and an editable payload:
 
-- **Opcode** -- Frame opcode badge (e.g., `Text`, `Binary`)
+- **Opcode** -- Frame opcode badge (e.g., `text`, `binary`)
 - **FIN** -- `1` or `0`
 - **Direction** -- `Client → Server` or `Server → Client`
 - **Flow** -- The WebSocket flow this frame belongs to

@@ -59,11 +59,11 @@ The section depends on the target protocol:
 - **HTTP Base** -- Method, Scheme, Authority, Path, Raw Query; **Headers**; **Body** with **Body Encoding**
 - **WebSocket Base** -- Target Addr, Scheme, Path, Raw Query; **Frame** with Opcode, Payload Encoding, Payload, Close Code and Close Reason
 - **gRPC Base** -- Target Addr, Scheme, Service, Method, grpc-encoding; **Metadata**; **Request Message (messages[0])** with Encoding and payload
-- **Raw TCP Base** -- Target Addr, TLS checkbox, SNI; **Override Bytes** with Encoding
+- **Raw TCP Base** -- Target Addr, SNI, **Use TLS**; **Override Bytes** with Encoding
 
 ### Payload Positions
 
-Each position says where to inject payloads and which payloads to use. Click **Add Position** to add more, and the remove button on a position to delete it. Above the list, a help line gives the path syntax for the selected protocol (for example `method | scheme | authority | path | raw_query | body | headers[N].name | headers[N].value` for HTTP). Each position has:
+Each position says where to inject payloads and which payloads to use. Click **Add Position** to add more, and **Remove** on a position to delete it (shown when there is more than one). Above the list, a help line gives the path syntax for the selected protocol (for example `method | scheme | authority | path | raw_query | body | headers[N].name | headers[N].value` for HTTP). Each position has:
 
 - **Path** -- Where to inject (e.g., `path` or `headers[0].value`)
 - **Encoding** -- How the payloads are encoded
