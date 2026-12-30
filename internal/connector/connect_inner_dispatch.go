@@ -426,6 +426,11 @@ func resolveInnerPeekTimeout(cfg innerDispatchConfig) time.Duration {
 // pluginv2 (tls, on_handshake) hook. Plain HTTP/1.x, h2c, and bytechunk
 // are dispatched in-place.
 //
+// A client silent for innerClientFirstWait is not given up on: the
+// upstream is dialed early and the first side to speak within the request
+// timeout picks the route (dispatchSilentClient, USK-1533), so a server
+// that speaks first is relayed as bytechunk.
+//
 // dispatchInnerProtocol does NOT close pc on the TLS branch — runTLSPath
 // owns that. On every other branch, the returned stack owns pc; OnStack /
 // OnHTTP2Stack is responsible for stack.Close.
@@ -444,12 +449,16 @@ func dispatchInnerProtocol(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	timeout := resolveInnerPeekTimeout(cfg)
 
-	kind, peek := peekInnerProtocol(pc, timeout)
+	// USK-1533: give the client innerClientFirstWait to speak; a silent
+	// client may be waiting for a server that speaks first.
+	kind, peek, err := peekInnerClientFirst(pc, innerClientFirstWait)
 	if kind == InnerUnknown {
+		if isTimeout(err) {
+			return dispatchSilentClient(ctx, pc, target, cfg, logger)
+		}
 		logger.Debug("inner-byte peek failed; closing tunnel",
-			"target", target, "error", errInnerPeekFailed)
+			"target", target, "error", errInnerPeekFailed, "peek_error", err)
 		// Caller's deferred PeekConn.Close in FullListener handles teardown.
 		return false
 	}
@@ -457,35 +466,51 @@ func dispatchInnerProtocol(
 	logger.Debug("inner-byte peek classified",
 		"target", target, "inner_kind", kind.String(), "peek_len", len(peek))
 
-	switch kind {
-	case InnerTLS:
+	if kind == InnerTLS {
 		// The TLS MITM path needs Issuer + ALPN cache + plugin hooks; the
 		// caller (NewCONNECTHandler / NewSOCKS5Handler) owns that wiring
 		// because it has access to BuildConnectionStack.
 		return true
+	}
+	routeInnerKind(ctx, pc, nil, kind, target, cfg, logger)
+	return false
+}
 
+// routeInnerKind dispatches a classified plaintext inner protocol (any
+// kind but InnerTLS / InnerUnknown). upstream is the connection dialed
+// early for a silent client (USK-1533); nil dials one now.
+func routeInnerKind(
+	ctx context.Context,
+	pc *PeekConn,
+	upstream net.Conn,
+	kind InnerProtocolKind,
+	target string,
+	cfg innerDispatchConfig,
+	logger *slog.Logger,
+) {
+	run := func(proto innerStreamProtocol, dispatcher innerDispatcherFn) {
+		if upstream != nil {
+			dispatcher(ctx, pc, upstream, target, cfg, logger)
+			return
+		}
+		dispatchPlainInner(ctx, pc, target, cfg, logger, proto, dispatcher)
+	}
+	switch kind {
 	case InnerHTTP1:
-		dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolHTTP, dispatchInnerHTTP1)
-		return false
-
+		run(innerProtocolHTTP, dispatchInnerHTTP1)
 	case InnerH2C:
 		if cfg.OnHTTP2Stack == nil {
 			// No h2c handler wired — fall through to bytechunk so the
 			// connection is still observable.
 			logger.Debug("h2c inner detected but OnHTTP2Stack not wired; falling back to bytechunk",
 				"target", target)
-			dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolRaw, dispatchInnerBytechunk)
-			return false
+			run(innerProtocolRaw, dispatchInnerBytechunk)
+			return
 		}
-		dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolHTTP, dispatchInnerH2C)
-		return false
-
-	case InnerBytechunk:
-		dispatchPlainInner(ctx, pc, target, cfg, logger, innerProtocolRaw, dispatchInnerBytechunk)
-		return false
+		run(innerProtocolHTTP, dispatchInnerH2C)
+	default:
+		run(innerProtocolRaw, dispatchInnerBytechunk)
 	}
-
-	return false
 }
 
 // innerDispatcherFn is the signature shared by per-protocol inner-stack

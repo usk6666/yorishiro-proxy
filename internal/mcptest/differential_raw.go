@@ -279,6 +279,12 @@ func differentialSOCKS5Connect(c net.Conn, target string) error {
 	if _, err := c.Write(req); err != nil {
 		return fmt.Errorf("write CONNECT: %w", err)
 	}
+	return differentialSOCKS5ReadReply(c)
+}
+
+// differentialSOCKS5ReadReply consumes a SOCKS5 CONNECT reply and fails
+// unless it reports success.
+func differentialSOCKS5ReadReply(c net.Conn) error {
 	head := make([]byte, 4)
 	if _, err := io.ReadFull(c, head); err != nil {
 		return fmt.Errorf("read CONNECT reply: %w", err)
