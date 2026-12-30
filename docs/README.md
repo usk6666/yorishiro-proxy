@@ -66,12 +66,13 @@ Every document lives in this directory and is read on GitHub. The help topics in
 These pages need screenshots, so they are read on GitHub and are not embedded in the binary.
 
 - [Overview](webui/overview.md)
-- [Dashboard](webui/dashboard.md)
 - [Flows](webui/flows.md)
+- [Dashboard](webui/dashboard.md)
 - [Intercept](webui/intercept.md)
-- [Resender](webui/resender.md)
-- [Fuzzer](webui/fuzzer.md)
+- [Resend](webui/resender.md)
+- [Fuzz](webui/fuzzer.md)
 - [Macros](webui/macros.md)
+- [Plugins](webui/plugins.md)
 - [Security](webui/security.md)
 - [Settings](webui/settings.md)
 
