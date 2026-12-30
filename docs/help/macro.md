@@ -59,6 +59,7 @@ Returns: name, deleted.
 
 ### Define a macro
 ```json
+// macro
 {
   "action": "define_macro",
   "params": {
@@ -102,6 +103,7 @@ Returns: name, deleted.
 
 ### Run a macro
 ```json
+// macro
 {
   "action": "run_macro",
   "params": {
@@ -113,6 +115,7 @@ Returns: name, deleted.
 
 ### Delete a macro
 ```json
+// macro
 {
   "action": "delete_macro",
   "params": {"name": "auth-flow"}

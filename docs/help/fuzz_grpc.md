@@ -169,6 +169,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Fuzz a metadata header value
 ```json
+// fuzz_grpc
 {
   "flow_id": "grpc-abc-123",
   "metadata": [
@@ -195,6 +196,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### From-scratch unary RPC, fuzz the request body
 ```json
+// fuzz_grpc
 {
   "target_addr": "grpc.target.com:443",
   "scheme": "https",
@@ -222,6 +224,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### JSON-path fuzz on a proto-schemaless-json payload (USK-925)
 ```json
+// fuzz_grpc
 {
   "target_addr": "grpc.target.com:443",
   "scheme": "https",
@@ -249,6 +252,7 @@ Both positions target the same message — the per-variant re-encode merges both
 
 ### Two-position (method x first message payload)
 ```json
+// fuzz_grpc
 {
   "target_addr": "grpc.target.com:443",
   "scheme": "https",
@@ -273,6 +277,7 @@ Both positions target the same message — the per-variant re-encode merges both
 
 ### Mix-scope macro hooks: login once, fuzz N RPCs, summarise once
 ```json
+// fuzz_grpc
 {
   "target_addr": "grpc.target.com:443",
   "scheme": "https",
@@ -295,6 +300,7 @@ Both positions target the same message — the per-variant re-encode merges both
 
 ### Post macro gated on gRPC UNAVAILABLE (status code 14)
 ```json
+// fuzz_grpc
 {
   "target_addr": "grpc.target.com:443",
   "scheme": "https",

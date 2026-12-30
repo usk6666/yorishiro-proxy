@@ -124,6 +124,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Fuzz a text frame payload from scratch
 ```json
+// fuzz_ws
 {
   "target_addr": "ws.target.com:443",
   "scheme": "wss",
@@ -144,6 +145,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Fuzz a close frame's reason text against a recorded flow
 ```json
+// fuzz_ws
 {
   "flow_id": "ws-abc-123",
   "opcode": "close",
@@ -159,6 +161,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Two-position fuzz (payload x close_reason) on Close frames
 ```json
+// fuzz_ws
 {
   "flow_id": "ws-abc-123",
   "opcode": "close",
@@ -173,6 +176,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Binary payload fuzz (base64-encoded bytes per variant)
 ```json
+// fuzz_ws
 {
   "target_addr": "ws.target.com:443",
   "scheme": "wss",

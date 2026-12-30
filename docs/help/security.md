@@ -82,6 +82,7 @@ Replace all Agent Layer allow/deny rules. Use empty arrays to clear rules.
 Agent allow rules must fall within the Policy allow boundary. If any agent allow rule is outside the policy scope, the entire operation is rejected with an error.
 
 ```json
+// security
 {
   "action": "set_target_scope",
   "params": {
@@ -107,6 +108,7 @@ Apply incremental changes to Agent Layer rules.
 - Duplicate additions are ignored
 
 ```json
+// security
 {
   "action": "update_target_scope",
   "params": {
@@ -122,8 +124,10 @@ Apply incremental changes to Agent Layer rules.
 Returns both Policy and Agent Layer rules with their enforcement mode.
 
 ```json
+// security
 {
-  "action": "get_target_scope"
+  "action": "get_target_scope",
+  "params": {}
 }
 ```
 
@@ -151,6 +155,7 @@ Response:
 Check a URL against current rules without making a request (dry run). Reports which layer and rule decided the outcome.
 
 ```json
+// security
 {
   "action": "test_target",
   "params": {
@@ -395,6 +400,7 @@ A target scope refusal on these gates — `tcp_forwards`, CONNECT, plain HTTP fo
 Set Agent Layer rate limits. Omitted fields reset to 0 (no limit). This is full-replace semantics.
 
 ```json
+// security
 {
   "action": "set_rate_limits",
   "params": {
@@ -415,8 +421,10 @@ Returns: status, effective (merged Policy+Agent limits), agent (current Agent La
 Returns Policy and Agent Layer rate limits with the effective (merged) values.
 
 ```json
+// security
 {
-  "action": "get_rate_limits"
+  "action": "get_rate_limits",
+  "params": {}
 }
 ```
 
@@ -450,6 +458,7 @@ Diagnostic budgets limit the total number of requests and/or the session duratio
 Set Agent Layer budget limits. Omitted fields reset to 0 (no limit). This is full-replace semantics.
 
 ```json
+// security
 {
   "action": "set_budget",
   "params": {
@@ -470,8 +479,10 @@ Returns: status, effective (merged Policy+Agent limits), agent (current Agent La
 Returns Policy and Agent Layer budgets with effective values and current usage.
 
 ```json
+// security
 {
-  "action": "get_budget"
+  "action": "get_budget",
+  "params": {}
 }
 ```
 
@@ -512,8 +523,10 @@ SafetyFilter rules are **immutable at runtime** — they are defined in the conf
 Returns the current SafetyFilter configuration and compiled rules (read-only).
 
 ```json
+// security
 {
-  "action": "get_safety_filter"
+  "action": "get_safety_filter",
+  "params": {}
 }
 ```
 

@@ -112,6 +112,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Delete single flow
 ```json
+// manage
 {
   "action": "delete_flows",
   "params": {"flow_id": "abc-123"}
@@ -120,6 +121,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Delete old flows
 ```json
+// manage
 {
   "action": "delete_flows",
   "params": {"older_than_days": 30, "confirm": true}
@@ -128,6 +130,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Delete all flows
 ```json
+// manage
 {
   "action": "delete_flows",
   "params": {"confirm": true}
@@ -136,6 +139,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Delete only HTTPS flows (cleartext untouched)
 ```json
+// manage
 {
   "action": "delete_flows",
   "params": {"scheme": "https", "confirm": true}
@@ -144,6 +148,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Delete only HTTP/2 flows
 ```json
+// manage
 {
   "action": "delete_flows",
   "params": {"http_version": "h2", "confirm": true}
@@ -152,6 +157,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Delete combination (AND): HTTP family over TLS on h2
 ```json
+// manage
 {
   "action": "delete_flows",
   "params": {
@@ -165,6 +171,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Regenerate CA certificate
 ```json
+// manage
 {
   "action": "regenerate_ca_cert",
   "params": {}
@@ -173,6 +180,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Export all flows to file
 ```json
+// manage
 {
   "action": "export_flows",
   "params": {
@@ -185,6 +193,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Export flows to HAR file
 ```json
+// manage
 {
   "action": "export_flows",
   "params": {
@@ -197,6 +206,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Export filtered flows to HAR
 ```json
+// manage
 {
   "action": "export_flows",
   "params": {
@@ -212,6 +222,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Export only HTTPS flows to JSONL
 ```json
+// manage
 {
   "action": "export_flows",
   "params": {
@@ -224,6 +235,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Export only HTTP/2 flows to JSONL
 ```json
+// manage
 {
   "action": "export_flows",
   "params": {
@@ -236,6 +248,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Export filtered flows (metadata only)
 ```json
+// manage
 {
   "action": "export_flows",
   "params": {
@@ -253,6 +266,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Import flows (skip duplicates)
 ```json
+// manage
 {
   "action": "import_flows",
   "params": {
@@ -264,6 +278,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Import flows (replace duplicates)
 ```json
+// manage
 {
   "action": "import_flows",
   "params": {
@@ -275,6 +290,7 @@ The server refuses to start if the export directory contains its config file, ta
 
 ### Import a flow sink file
 ```json
+// manage
 {
   "action": "import_flows",
   "params": {

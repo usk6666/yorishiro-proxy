@@ -114,6 +114,7 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 
 ### Replay a recorded flow with a different Authorization header
 ```json
+// resend_http
 {
   "flow_id": "abc-123",
   "headers": [
@@ -126,6 +127,7 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 
 ### Replay with a JSON body patch
 ```json
+// resend_http
 {
   "flow_id": "abc-123",
   "body_patches": [
@@ -136,6 +138,7 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 
 ### From-scratch POST
 ```json
+// resend_http
 {
   "method": "POST",
   "scheme": "https",
@@ -153,6 +156,7 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 
 ### Wrong-server routing (preserve `:authority`, dial elsewhere)
 ```json
+// resend_http
 {
   "flow_id": "abc-123",
   "override_host": "internal-host:443"
@@ -161,6 +165,7 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 
 ### Replay an HTTP/2 flow over HTTP/1.1 on purpose
 ```json
+// resend_http
 {
   "flow_id": "abc-123",
   "http_version": "http/1.1"
@@ -169,12 +174,13 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 
 ### Send a binary body
 ```json
+// resend_http
 {
   "method": "POST",
   "scheme": "https",
   "authority": "upload.example.com",
   "path": "/v1/blob",
-  "body": "iVBORw0KGgoAAAANS...",
+  "body": "iVBORw0KGgo=",
   "body_encoding": "base64"
 }
 ```

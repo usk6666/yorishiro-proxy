@@ -72,6 +72,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay recorded raw bytes verbatim
 ```json
+// resend_raw
 {
   "flow_id": "raw-abc-123",
   "target_addr": "target.example.com:443",
@@ -81,6 +82,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay with full payload override (smuggling test)
 ```json
+// resend_raw
 {
   "flow_id": "raw-abc-123",
   "target_addr": "target.example.com:443",
@@ -92,6 +94,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay with offset-based patch (modify a single byte at offset 16)
 ```json
+// resend_raw
 {
   "flow_id": "raw-abc-123",
   "target_addr": "target.example.com:443",
@@ -104,6 +107,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay over plain TCP without TLS
 ```json
+// resend_raw
 {
   "flow_id": "raw-abc-123",
   "target_addr": "127.0.0.1:8080"

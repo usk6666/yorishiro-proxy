@@ -223,11 +223,13 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### List all flows
 ```json
+// query
 {"resource": "flows"}
 ```
 
 ### Filter flows by protocol
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"protocol": "ws"}
@@ -236,6 +238,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter gRPC flows
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"protocol": "grpc"}
@@ -244,6 +247,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter flows by method and URL
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"method": "POST", "url_pattern": "/api/login"},
@@ -253,6 +257,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter flows by state (e.g. active or error)
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"state": "error"}
@@ -261,6 +266,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter flows by connection ID
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"conn_id": "abc-conn-123"}
@@ -269,6 +275,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter flows by listener
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"listener_name": "worker-a"}
@@ -277,6 +284,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter flows by host
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"host": "example.com"}
@@ -285,6 +293,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter flows by scheme (TLS flows)
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"scheme": "https"}
@@ -293,6 +302,7 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Filter blocked flows
 ```json
+// query
 {
   "resource": "flows",
   "filter": {"blocked_by": "intercept_drop"}
@@ -301,16 +311,19 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Get flow details
 ```json
+// query
 {"resource": "flow", "id": "abc-123"}
 ```
 
 ### Get flow messages with pagination
 ```json
+// query
 {"resource": "messages", "id": "abc-123", "limit": 20, "offset": 0}
 ```
 
 ### Filter messages by direction (send only)
 ```json
+// query
 {
   "resource": "messages",
   "id": "abc-123",
@@ -321,26 +334,31 @@ Returns for WebSocket items: `items[]` (id, phase, protocol, opcode, direction, 
 
 ### Check proxy status
 ```json
+// query
 {"resource": "status"}
 ```
 
 ### Get current config
 ```json
+// query
 {"resource": "config"}
 ```
 
 ### Export CA certificate
 ```json
+// query
 {"resource": "ca_cert"}
 ```
 
 ### List intercepted requests
 ```json
+// query
 {"resource": "intercept_queue"}
 ```
 
 ### List intercepted requests with limit
 ```json
+// query
 {"resource": "intercept_queue", "limit": 5}
 ```
 
@@ -358,11 +376,13 @@ Returns: name, description, steps[], initial_vars, timeout_ms, created_at, updat
 
 ### List all macros
 ```json
+// query
 {"resource": "macros"}
 ```
 
 ### Get macro details
 ```json
+// query
 {"resource": "macro", "id": "auth-flow"}
 ```
 
@@ -398,16 +418,19 @@ Returns: `results[]` (id, fuzz_id, index, flow_id, payloads, status_code, respon
 
 ### List fuzz jobs
 ```json
+// query
 {"resource": "fuzz_jobs"}
 ```
 
 ### List running fuzz jobs
 ```json
+// query
 {"resource": "fuzz_jobs", "filter": {"status": "running"}}
 ```
 
 ### Get fuzz results with filtering
 ```json
+// query
 {
   "resource": "fuzz_results",
   "fuzz_id": "fuzz-789",
@@ -421,6 +444,7 @@ Returns: `results[]` (id, fuzz_id, index, flow_id, payloads, status_code, respon
 
 ### Get fuzz results with aggregate statistics and outliers
 ```json
+// query
 {
   "resource": "fuzz_results",
   "fuzz_id": "fuzz-789"
@@ -429,6 +453,7 @@ Returns: `results[]` (id, fuzz_id, index, flow_id, payloads, status_code, respon
 
 ### Get only outlier fuzz results
 ```json
+// query
 {
   "resource": "fuzz_results",
   "fuzz_id": "fuzz-789",

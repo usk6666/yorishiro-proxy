@@ -91,6 +91,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay a recorded text frame with a different payload
 ```json
+// resend_ws
 {
   "flow_id": "ws-abc-123",
   "opcode": "text",
@@ -100,6 +101,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### From-scratch ping
 ```json
+// resend_ws
 {
   "target_addr": "ws.target.com:443",
   "scheme": "wss",
@@ -111,6 +113,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Send a binary frame from scratch
 ```json
+// resend_ws
 {
   "target_addr": "ws.target.com:443",
   "scheme": "wss",
@@ -123,6 +126,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Send a close frame with reason
 ```json
+// resend_ws
 {
   "flow_id": "ws-abc-123",
   "opcode": "close",

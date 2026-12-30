@@ -54,6 +54,7 @@ Read `fail_open_by_kind`, not just the total: `body_too_large` and `unsupported_
 
 ### List all loaded plugins
 ```json
+// plugin_introspect
 {}
 ```
 

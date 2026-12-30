@@ -132,7 +132,7 @@ Write a tool call example as a `json` code block whose first line is `// <tool>`
 {"resource": "flows", "limit": 10}
 ```
 
-Why: a bare `{...}` block does not say which tool takes it, and a reader who fetched one section may not see the heading that did. `examples`, `getting-started` and `docs` follow this.
+Why: a bare `{...}` block does not say which tool takes it, and a reader who fetched one section may not see the heading that did. Tests also find the examples by it: every marked example, in any topic, is sent through the live tool schemas, and in a topic named after a tool a call without the line fails the test (`cmd/yorishiro-proxy/help_json_examples_test.go`).
 
 Responses, config file fragments and other JSON that is not a tool call do not get the `// <tool>` line. Introduce them in the text ("Response:", "In the `-config` file:").
 

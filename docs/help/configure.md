@@ -48,6 +48,7 @@ mutation. To clear all passthrough patterns, use
 
 ### Add TLS passthrough patterns
 ```json
+// configure
 {
   "tls_passthrough": {
     "add": ["*.googleapis.com", "accounts.google.com"]
@@ -57,6 +58,7 @@ mutation. To clear all passthrough patterns, use
 
 ### Replace all TLS passthrough patterns
 ```json
+// configure
 {
   "operation": "replace",
   "tls_passthrough": {
@@ -86,21 +88,38 @@ rules, use `{"operation":"replace","intercept_rules":{"rules":[]}}`.
 Each intercept rule has:
 - **id** (string): Unique rule identifier.
 - **enabled** (boolean): Whether the rule is active.
-- **direction** (string): `"request"`, `"response"`, or `"both"`.
-- **conditions** (object): Matching criteria:
+- **protocol** (string, optional): `"http"` (default), `"ws"`, `"grpc"`, or `"sse"`. Selects which conditions object below the rule needs.
+- **direction** (string): `"request"`, `"response"`, or `"both"` for HTTP rules; `"send"`, `"receive"`, or `"both"` for WebSocket and gRPC rules; `"receive"` or `"both"` for SSE rules.
+
+The conditions go in the object named after `protocol`, which is required. Fields that are set are AND-ed:
+
+- **http** (object), when `protocol` is `"http"` or omitted:
   - **host_pattern** (string): Regex for hostname matching (port excluded).
   - **path_pattern** (string): Regex for URL path matching. The path is the wire form on both HTTP/1.x and HTTP/2 — percent-encoding is not decoded (`/a%3Fb` is matched as those bytes), and the query string is excluded.
-  - **methods** (array of strings): HTTP method whitelist.
+  - **methods** (array of strings): HTTP method whitelist (case-insensitive).
   - **header_match** (object): Header name to regex mapping (AND logic).
-  - **upgrade_url_pattern** (string): Regex for WebSocket upgrade URL matching (WebSocket rules only).
-  - **flow_id** (string): WebSocket flow ID to intercept (WebSocket rules only).
-
-Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to WebSocket intercept rules and must not be combined with HTTP conditions (`host_pattern`, `path_pattern`, `methods`, `header_match`).
+- **ws** (object), when `protocol` is `"ws"`. Each WebSocket frame is matched on its own:
+  - **host_pattern** (string): Regex for the hostname of the upgrade request.
+  - **path_pattern** (string): Regex for the path of the upgrade request.
+  - **opcode_filter** (array of strings): Opcodes to match: `"text"`, `"binary"`, `"close"`, `"ping"`, `"pong"`, `"continuation"`.
+  - **payload_pattern** (string): Regex for the decompressed frame payload.
+- **grpc** (object), when `protocol` is `"grpc"`:
+  - **service_pattern** (string): Regex for the gRPC service name.
+  - **method_pattern** (string): Regex for the gRPC method name.
+  - **header_match** (object): Metadata name to regex mapping.
+  - **payload_pattern** (string): Regex for the decompressed message payload.
+- **sse** (object), when `protocol` is `"sse"`:
+  - **event_pattern** (string): Regex for the event name.
+  - **id_pattern** (string): Regex for the event ID.
+  - **data_pattern** (string): Regex for the event data (multi-line data joined with `\n`; use `(?m)` to match per line).
+  - **retry_min_ms** / **retry_max_ms** (integer): Inclusive bounds on the event's `retry` value. Events without one do not match.
+  - **anomalies** (array of strings): Anomaly types, any of which matches (e.g. `"SSETruncated"`).
 
 ## Usage Examples
 
 ### Add TLS passthrough patterns
 ```json
+// configure
 {
   "tls_passthrough": {
     "add": ["*.googleapis.com", "accounts.google.com"]
@@ -110,6 +129,7 @@ Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to W
 
 ### Replace all TLS passthrough patterns
 ```json
+// configure
 {
   "operation": "replace",
   "tls_passthrough": {
@@ -120,22 +140,25 @@ Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to W
 
 ### Add intercept rules (merge)
 ```json
+// configure
 {
   "intercept_rules": {
     "add": [
       {
         "id": "target-host",
         "enabled": true,
+        "protocol": "http",
         "direction": "request",
-        "conditions": {
+        "http": {
           "host_pattern": "httpbin\\.org"
         }
       },
       {
         "id": "admin-api",
         "enabled": true,
+        "protocol": "http",
         "direction": "request",
-        "conditions": {
+        "http": {
           "host_pattern": "api\\.target\\.com",
           "path_pattern": "/api/admin.*",
           "methods": ["POST", "PUT", "DELETE"],
@@ -149,16 +172,18 @@ Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to W
 
 ### Disable/enable intercept rules (merge)
 ```json
+// configure
 {
   "intercept_rules": {
     "disable": ["admin-api"],
-    "enable": ["other-rule"]
+    "enable": ["target-host"]
   }
 }
 ```
 
 ### Remove intercept rules (merge)
 ```json
+// configure
 {
   "intercept_rules": {
     "remove": ["admin-api"]
@@ -168,23 +193,28 @@ Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to W
 
 ### Add WebSocket intercept rules (merge)
 ```json
+// configure
 {
   "intercept_rules": {
     "add": [
       {
         "id": "ws-chat",
         "enabled": true,
+        "protocol": "ws",
         "direction": "both",
-        "conditions": {
-          "upgrade_url_pattern": "/ws/chat.*"
+        "ws": {
+          "path_pattern": "/ws/chat.*"
         }
       },
       {
-        "id": "ws-specific-flow",
+        "id": "ws-subscribe",
         "enabled": true,
-        "direction": "both",
-        "conditions": {
-          "flow_id": "abc-123-def"
+        "protocol": "ws",
+        "direction": "send",
+        "ws": {
+          "host_pattern": "ws\\.target\\.com",
+          "opcode_filter": ["text"],
+          "payload_pattern": "\"action\":\"subscribe\""
         }
       }
     ]
@@ -194,6 +224,7 @@ Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to W
 
 ### Replace all intercept rules
 ```json
+// configure
 {
   "operation": "replace",
   "intercept_rules": {
@@ -201,8 +232,9 @@ Note: WebSocket conditions (`upgrade_url_pattern`, `flow_id`) are exclusive to W
       {
         "id": "new-rule",
         "enabled": true,
+        "protocol": "http",
         "direction": "both",
-        "conditions": {
+        "http": {
           "path_pattern": "/api/.*"
         }
       }
@@ -234,18 +266,20 @@ Each auto-transform rule has:
 - **enabled** (boolean): Whether the rule is active.
 - **priority** (integer): Execution order (lower values applied first).
 - **direction** (string): `"request"`, `"response"`, or `"both"`.
-- **conditions** (object): Matching criteria (same as intercept rules):
-  - **url_pattern** (string): Regex for URL path matching.
-  - **methods** (array of strings): HTTP method whitelist.
-  - **header_match** (object): Header name to regex mapping (AND logic).
-- **action** (object): Transformation to apply:
-  - **type** (string): `"add_header"`, `"set_header"`, `"remove_header"`, or `"replace_body"`.
-  - **header** (string): Header name (for header actions).
-  - **value** (string): Header value or replacement string.
-  - **pattern** (string): Search regex (for replace_body).
+- **host_pattern** (string, optional): Regex for hostname matching.
+- **path_pattern** (string, optional): Regex for URL path matching.
+- **methods** (array of strings, optional): HTTP method whitelist (case-insensitive).
+- **action_type** (string): Transformation to apply: `"add_header"`, `"set_header"`, `"remove_header"`, or `"replace_body"`.
+- **header_name** (string): Header name (for header actions).
+- **header_value** (string): Header value (for `add_header` / `set_header`).
+- **body_pattern** (string): Search regex (for `replace_body`).
+- **body_replace** (string): Replacement (for `replace_body`; `$1`, `$2` insert capture groups).
+
+The matching fields that are set are AND-ed; a rule with none of them applies to every message in its `direction`.
 
 ### Add auto-transform rules (merge)
 ```json
+// configure
 {
   "auto_transform": {
     "add": [
@@ -254,25 +288,18 @@ Each auto-transform rule has:
         "enabled": true,
         "priority": 10,
         "direction": "request",
-        "conditions": {
-          "url_pattern": "/api/.*"
-        },
-        "action": {
-          "type": "set_header",
-          "header": "Authorization",
-          "value": "Bearer <token>"
-        }
+        "path_pattern": "/api/.*",
+        "action_type": "set_header",
+        "header_name": "Authorization",
+        "header_value": "Bearer <token>"
       },
       {
         "id": "remove-csp",
         "enabled": true,
         "priority": 20,
         "direction": "response",
-        "conditions": {},
-        "action": {
-          "type": "remove_header",
-          "header": "Content-Security-Policy"
-        }
+        "action_type": "remove_header",
+        "header_name": "Content-Security-Policy"
       }
     ]
   }
@@ -281,6 +308,7 @@ Each auto-transform rule has:
 
 ### Replace body content (merge)
 ```json
+// configure
 {
   "auto_transform": {
     "add": [
@@ -289,12 +317,9 @@ Each auto-transform rule has:
         "enabled": true,
         "priority": 10,
         "direction": "request",
-        "conditions": {},
-        "action": {
-          "type": "replace_body",
-          "pattern": "production-host",
-          "value": "staging-host"
-        }
+        "action_type": "replace_body",
+        "body_pattern": "production-host",
+        "body_replace": "staging-host"
       }
     ]
   }
@@ -303,6 +328,7 @@ Each auto-transform rule has:
 
 ### Replace all auto-transform rules
 ```json
+// configure
 {
   "operation": "replace",
   "auto_transform": {
@@ -312,12 +338,9 @@ Each auto-transform rule has:
         "enabled": true,
         "priority": 0,
         "direction": "both",
-        "conditions": {},
-        "action": {
-          "type": "add_header",
-          "header": "X-Proxy",
-          "value": "yorishiro"
-        }
+        "action_type": "add_header",
+        "header_name": "X-Proxy",
+        "header_value": "yorishiro"
       }
     ]
   }
@@ -331,6 +354,7 @@ Sets the TLS ClientHello fingerprint profile for upstream connections at runtime
 
 ### Change TLS fingerprint profile
 ```json
+// configure
 {
   "tls_fingerprint": "firefox"
 }
@@ -338,6 +362,7 @@ Sets the TLS ClientHello fingerprint profile for upstream connections at runtime
 
 ### Disable TLS fingerprinting (use standard TLS)
 ```json
+// configure
 {
   "tls_fingerprint": "none"
 }
@@ -352,6 +377,7 @@ Configures SOCKS5 authentication at runtime.
 
 ### Enable SOCKS5 password authentication
 ```json
+// configure
 {
   "socks5_auth": {
     "method": "password",
@@ -363,6 +389,7 @@ Configures SOCKS5 authentication at runtime.
 
 ### Disable SOCKS5 authentication
 ```json
+// configure
 {
   "socks5_auth": {
     "method": "none"
@@ -380,6 +407,7 @@ For full-replace semantics, use the `security` tool's `set_budget` action instea
 
 ### Set diagnostic budget
 ```json
+// configure
 {
   "budget": {
     "max_total_requests": 1000,
@@ -448,6 +476,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 
 #### Add a capture include rule (merge)
 ```json
+// configure
 {
   "operation": "merge",
   "capture_scope": {
@@ -460,6 +489,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 
 #### Drop noise from third-party CDNs (merge)
 ```json
+// configure
 {
   "operation": "merge",
   "capture_scope": {
@@ -473,6 +503,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 
 #### Replace all capture rules
 ```json
+// configure
 {
   "operation": "replace",
   "capture_scope": {
@@ -488,6 +519,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 
 ### Combined update
 ```json
+// configure
 {
   "tls_passthrough": {
     "add": ["pinned.service.com"]
@@ -497,8 +529,9 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
       {
         "id": "json-api",
         "enabled": true,
+        "protocol": "http",
         "direction": "request",
-        "conditions": {
+        "http": {
           "header_match": {"Content-Type": "application/json"}
         }
       }
@@ -511,12 +544,9 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
         "enabled": true,
         "priority": 10,
         "direction": "request",
-        "conditions": {},
-        "action": {
-          "type": "set_header",
-          "header": "Authorization",
-          "value": "Bearer test-token"
-        }
+        "action_type": "set_header",
+        "header_name": "Authorization",
+        "header_value": "Bearer test-token"
       }
     ]
   }
@@ -525,6 +555,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 
 ### Set upstream proxy
 ```json
+// configure
 {
   "upstream_proxy": "http://proxy.corp:3128"
 }
@@ -532,6 +563,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 
 ### Disable upstream proxy
 ```json
+// configure
 {
   "upstream_proxy": ""
 }
@@ -540,6 +572,7 @@ Each rule is AND-evaluated across `hostname` / `url_prefix` / `method`; at least
 ### Rotate the upstream proxy per target host
 One session ID, and so one exit IP, per upstream `host:port` on the listener `default`:
 ```json
+// configure
 {
   "upstream_proxy": {
     "url_template": "socks5://user-§__nonce§:secret@residential.example:1080",
@@ -550,6 +583,7 @@ One session ID, and so one exit IP, per upstream `host:port` on the listener `de
 
 ### Configure intercept queue timeout
 ```json
+// configure
 {
   "intercept_queue": {
     "timeout_ms": 60000,
@@ -560,6 +594,7 @@ One session ID, and so one exit IP, per upstream `host:port` on the listener `de
 
 ### Per-protocol hold-timeout overrides (USK-855)
 ```json
+// configure
 {
   "operation": "merge",
   "intercept_queue": {
@@ -573,6 +608,7 @@ One session ID, and so one exit IP, per upstream `host:port` on the listener `de
 
 ### Clear a per-protocol override (merge null)
 ```json
+// configure
 {
   "operation": "merge",
   "intercept_queue": {
@@ -583,6 +619,7 @@ One session ID, and so one exit IP, per upstream `host:port` on the listener `de
 
 ### Set connection limits
 ```json
+// configure
 {
   "max_connections": 1024,
   "peek_timeout_ms": 10000,
@@ -592,6 +629,7 @@ One session ID, and so one exit IP, per upstream `host:port` on the listener `de
 
 ### Configure mTLS client certificate
 ```json
+// configure
 {
   "client_cert": {
     "cert_path": "/path/to/client.crt",

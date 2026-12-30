@@ -117,6 +117,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Release a held item
 ```json
+// intercept
 {
   "action": "release",
   "params": {"intercept_id": "int-abc-123"}
@@ -125,6 +126,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Modify and forward an HTTP request
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "int-abc-123"},
@@ -139,6 +141,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 ### Replace the headers of an HTTP request
 `headers` is the complete new list: every header you leave out is removed.
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "int-abc-123"},
@@ -154,6 +157,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Patch a JSON request body
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "int-abc-123"},
@@ -165,6 +169,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Change an HTTP response status and body
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "int-def-456"},
@@ -178,6 +183,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Drop a held item
 ```json
+// intercept
 {
   "action": "drop",
   "params": {"intercept_id": "int-abc-123"}
@@ -186,6 +192,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Modify and forward a WebSocket text frame
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "ws-frame-456"},
@@ -198,6 +205,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Modify and forward a WebSocket binary frame
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "ws-frame-456"},
@@ -211,6 +219,7 @@ With `"params": {"mode": "raw", "raw_override_base64": "..."}`, `modify_and_forw
 
 ### Replace the bytes of a raw TCP chunk
 ```json
+// intercept
 {
   "action": "modify_and_forward",
   "params": {"intercept_id": "raw-789"},

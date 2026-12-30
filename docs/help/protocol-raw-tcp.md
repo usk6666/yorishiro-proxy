@@ -26,7 +26,7 @@ Configure TCP forwarding via the `proxy_start` tool:
 ```json
 // proxy_start
 {
-  "listen_addr": "127.0.0.1:3306",
+  "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
     "3306": "db.example.com:3306"
   }
@@ -42,7 +42,7 @@ You can configure multiple forwarding targets:
 ```json
 // proxy_start
 {
-  "listen_addr": "127.0.0.1:3306",
+  "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
     "3306": "db.example.com:3306",
     "6379": "redis.example.com:6379",

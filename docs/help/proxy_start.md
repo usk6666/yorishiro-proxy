@@ -57,12 +57,15 @@ Rules for intercepting requests/responses. If omitted, no intercept rules are ac
 Each intercept rule has:
 - **id** (string, required): Unique rule identifier.
 - **enabled** (boolean, required): Whether the rule is active.
-- **direction** (string, required): `"request"`, `"response"`, or `"both"`.
-- **conditions** (object, required): Matching criteria (all conditions are AND-ed):
+- **protocol** (string, optional): `"http"` (default), `"ws"`, `"grpc"`, or `"sse"`.
+- **direction** (string, required): `"request"`, `"response"`, or `"both"` for HTTP rules.
+- **http** (object, required when `protocol` is `"http"` or omitted): Matching criteria (all conditions are AND-ed):
   - **host_pattern** (string, optional): Regex pattern for hostname matching (port excluded).
   - **path_pattern** (string, optional): Regex pattern for URL path matching.
   - **methods** (array of strings, optional): HTTP method whitelist (case-insensitive).
   - **header_match** (object, optional): Maps header names to regex patterns (AND logic).
+
+WebSocket, gRPC and SSE rules put their conditions in `ws`, `grpc` or `sse` instead of `http` and use other `direction` values: see [configure](configure.md#intercept_rules-object-optional).
 
 Multiple rules use OR logic: a request/response is intercepted if any enabled rule matches.
 
@@ -210,6 +213,7 @@ Blocked flows (target_scope deny / rate_limit / safety_filter blocks) are record
 
 Example:
 ```json
+// proxy_start
 {
   "capture_scope": {
     "includes": [
@@ -348,11 +352,13 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with defaults
 ```json
+// proxy_start
 {}
 ```
 
 ### Start on custom port
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:9090"
 }
@@ -360,6 +366,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with TLS passthrough
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tls_passthrough": ["*.googleapis.com", "accounts.google.com"]
@@ -368,6 +375,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with TCP forwards (legacy string format)
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
@@ -379,6 +387,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with TCP forwards (structured ForwardConfig)
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
@@ -398,6 +407,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with TCP forward to TLS-only upstream (HTTP → HTTPS bridge)
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
@@ -412,6 +422,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with TCP forward — full MITM (TLS terminate + re-encrypt upstream)
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
@@ -427,6 +438,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with SOCKS5 password authentication
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "socks5_auth": "password",
@@ -437,6 +449,7 @@ Call `docs(topic="configure")` for the full merge / replace surface (add, remove
 
 ### Start with SOCKS5 via proxychains
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:1080"
 }
@@ -448,6 +461,7 @@ socks5 127.0.0.1 1080
 
 ### Start with TLS fingerprint
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tls_fingerprint": "firefox"
@@ -456,6 +470,7 @@ socks5 127.0.0.1 1080
 
 ### Start with standard TLS (no fingerprint)
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "tls_fingerprint": "none"
@@ -464,21 +479,24 @@ socks5 127.0.0.1 1080
 
 ### Start with intercept rules
 ```json
+// proxy_start
 {
   "intercept_rules": [
     {
       "id": "target-host",
       "enabled": true,
+      "protocol": "http",
       "direction": "request",
-      "conditions": {
+      "http": {
         "host_pattern": "httpbin\\.org"
       }
     },
     {
       "id": "admin-api",
       "enabled": true,
+      "protocol": "http",
       "direction": "request",
-      "conditions": {
+      "http": {
         "host_pattern": "api\\.target\\.com",
         "path_pattern": "/api/admin.*",
         "methods": ["POST", "PUT", "DELETE"],
@@ -491,6 +509,7 @@ socks5 127.0.0.1 1080
 
 ### Start with upstream proxy
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "upstream_proxy": "http://upstream:3128"
@@ -500,6 +519,7 @@ socks5 127.0.0.1 1080
 ### Start with a rotating upstream proxy
 A new session ID, and so a new exit IP, for every upstream connection:
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "upstream_proxy": {
@@ -511,6 +531,7 @@ A new session ID, and so a new exit IP, for every upstream connection:
 
 ### Start with named listener
 ```json
+// proxy_start
 {
   "name": "api-proxy",
   "listen_addr": "127.0.0.1:9090"
@@ -519,6 +540,7 @@ A new session ID, and so a new exit IP, for every upstream connection:
 
 ### Start with mTLS client certificate
 ```json
+// proxy_start
 {
   "listen_addr": "127.0.0.1:8080",
   "client_cert": "/path/to/client.crt",

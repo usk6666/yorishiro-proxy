@@ -102,11 +102,12 @@ Returns: `{ cleared }` — number of rows deleted from persistent storage.
 
 ### Register a descriptor set
 ```json
+// grpc_schema
 {
   "action": "register",
   "params": {
     "source": "descriptor_set",
-    "descriptor_set_b64": "Cg<...base64 bytes...>",
+    "descriptor_set_b64": "CpQBCg1ncmVldGVyLnByb3RvEgNwa2ciHAoMSGVsbG9SZXF1ZXN0EgwKBG5hbWUYASABKAkiHQoKSGVsbG9SZXBseRIPCgdtZXNzYWdlGAEgASgJMjkKB0dyZWV0ZXISLgoIU2F5SGVsbG8SES5wa2cuSGVsbG9SZXF1ZXN0Gg8ucGtnLkhlbGxvUmVwbHliBnByb3RvMw==",
     "service_filter": ["pkg.Greeter"],
     "source_label": "greeter@v1.2.0"
   }
@@ -115,6 +116,7 @@ Returns: `{ cleared }` — number of rows deleted from persistent storage.
 
 ### Register from .proto files (host protoc)
 ```json
+// grpc_schema
 {
   "action": "register",
   "params": {
@@ -128,6 +130,7 @@ Returns: `{ cleared }` — number of rows deleted from persistent storage.
 
 ### Discover via reflection
 ```json
+// grpc_schema
 {
   "action": "discover",
   "params": {
@@ -140,11 +143,13 @@ Returns: `{ cleared }` — number of rows deleted from persistent storage.
 
 ### List
 ```json
+// grpc_schema
 { "action": "list" }
 ```
 
 ### Unregister a service
 ```json
+// grpc_schema
 {
   "action": "unregister",
   "params": { "service": "pkg.Greeter" }
@@ -153,6 +158,7 @@ Returns: `{ cleared }` — number of rows deleted from persistent storage.
 
 ### Clear all
 ```json
+// grpc_schema
 { "action": "clear" }
 ```
 
@@ -172,6 +178,7 @@ Output Filter (PII masking, RFC-001 §3.7) applies identically to the protojson 
 The `resend_grpc` tool gains a new `body_encoding="proto-json"` value:
 
 ```json
+// resend_grpc
 {
   "flow_id": "<recorded gRPC stream>",
   "messages": [
