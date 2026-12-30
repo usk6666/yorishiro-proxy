@@ -1,10 +1,10 @@
 # gRPC-Web
 
-yorishiro-proxy records gRPC-Web traffic with a dedicated Layer (`internal/layer/grpcweb/`). gRPC-Web is the browser-facing variant of gRPC: instead of relying on HTTP/2 trailers (which most browsers cannot reach from JavaScript), it embeds the trailer block as a final length-prefixed frame inside the HTTP body and rides on either HTTP/1.1 or HTTP/2.
+yorishiro-proxy records gRPC-Web calls with the same start / data / end events as [native gRPC](protocol-grpc.md), with `protocol: "grpc-web"`. gRPC-Web is the browser-facing variant of gRPC: instead of relying on HTTP/2 trailers (which most browsers cannot reach from JavaScript), it embeds the trailer block as a final length-prefixed frame inside the HTTP body and rides on either HTTP/1.1 or HTTP/2.
 
-L7 structured view: yes. L4 raw bytes: yes (via HTTP/1.x or HTTP/2). The Layer parses the framing and yields the same `GRPCStartMessage` / `GRPCDataMessage` / `GRPCEndMessage` envelope types as the [native gRPC Layer](protocol-grpc.md), so intercept rules and tooling that type-switch on `env.Message` are shared between the two transports.
+L7 structured view: yes. L4 raw bytes: yes (via HTTP/1.x or HTTP/2). Because the events are the same as native gRPC, gRPC intercept rules (`protocol: "grpc"`) and the `query` decode of message payloads apply to gRPC-Web calls too. For the internal design see [RFC-001 §3.2.3 "gRPC Messages"](https://github.com/usk6666/yorishiro-proxy/blob/main/docs/rfc/envelope.md#323-grpc-messages).
 
-## Why gRPC-Web needs a separate Layer
+## Why gRPC-Web differs from native gRPC
 
 Native gRPC over HTTP/2 relies on three things browsers cannot do directly:
 
@@ -14,7 +14,9 @@ Native gRPC over HTTP/2 relies on three things browsers cannot do directly:
 
 gRPC-Web sidesteps all three: it uses regular HTTP requests (which a browser can issue), it carries the binary length-prefixed-message (LPM) framing in the request and response bodies, and it appends the gRPC trailer block as a final LPM frame inside the response body (with the high bit of the flags byte set).
 
-Because the wire format differs from native gRPC, a separate Layer parses it. Because the Message types are the same, downstream Pipeline Steps and plugins do not need to know which transport produced the envelope — they see `GRPCStart` / `Data` / `End` either way.
+## How gRPC-Web is detected
+
+A request is treated as gRPC-Web when its `content-type` is one of the types listed under [Wire formats](#wire-formats) (case-insensitive, parameters ignored). The check is made for each request: on HTTP/1.x a keep-alive connection can mix gRPC-Web calls and ordinary HTTP requests, and on HTTP/2 each stream is checked on its own, before the [native gRPC](protocol-grpc.md#how-grpc-is-detected) check. Only the content-type decides; the request method is relayed as sent.
 
 ## Wire formats
 
@@ -22,58 +24,62 @@ gRPC-Web supports two wire formats discriminated by Content-Type:
 
 | Wire format | Content-Type | Body encoding |
 |-------------|---------------|----------------|
-| Binary | `application/grpc-web`, `application/grpc-web+proto`, `application/grpc-web+json` | LPM frames as binary bytes |
-| Base64 (text) | `application/grpc-web-text`, `application/grpc-web-text+proto`, `application/grpc-web-text+json` | LPM frames base64-encoded |
+| Binary | `application/grpc-web`, `application/grpc-web+<subtype>` (e.g. `+proto`, `+json`) | LPM frames as binary bytes |
+| Base64 (text) | `application/grpc-web-text`, `application/grpc-web-text+<subtype>` | LPM frames base64-encoded |
 
-The Layer detects the encoding from the inbound `HTTPMessage`'s content-type header and parses LPM frames out of the body accordingly. For binary wire, `Envelope.Raw` on emitted `GRPCDataMessage` / `GRPCEndMessage` envelopes carries the raw 5-byte prefix + payload bytes. For base64 wire, `Envelope.Raw` is kept in its base64-encoded form so analysts running fuzzers see the bytes exactly as they appeared on the wire.
+For the binary format, each data and end event's raw bytes are the frame's 5-byte prefix plus payload as sent. For the text format, the raw bytes are kept base64-encoded, exactly as they appeared on the wire, so fuzzing works on the real bytes; `filter.wire_level: "grpcweb-base64"` lists the base64 body chunks as overlay rows (see [query](query.md)).
 
-## Channel composition
+## Body buffering
 
-`grpcweb.Wrap` consumes any `layer.Channel` whose `Next` produces `*envelope.HTTPMessage` envelopes:
-
-- HTTP/1.x bodies arrive fully buffered (`Body` or `BodyBuffer` non-nil) directly from `internal/layer/http1/`
-- HTTP/2 bodies arrive after `internal/layer/httpaggregator/` has folded the H2 event stream into a single `HTTPMessage`
-
-This makes gRPC-Web Channel-type-agnostic: the wrapper does not type-assert on the inner Channel implementation, and the connector picks the appropriate underlying stack (HTTP/1.x or HTTP/2 + aggregator) based on what the client used.
+The proxy reads each gRPC-Web request and response body in full before it parses and forwards the messages, on HTTP/1.x and HTTP/2 alike. Messages are therefore recorded per body, not streamed as they arrive.
 
 ## Embedded trailer frame
 
-On the response side, gRPC-Web encodes the trailer block as a final LPM frame whose flags byte has the high bit set (MSB=1, "trailer flag"). The Layer:
+On the response side, gRPC-Web encodes the trailer block as a final LPM frame whose flags byte has the high bit set (MSB=1, "trailer flag"). The proxy:
 
-1. Parses preceding LPM frames into `GRPCDataMessage` envelopes
+1. Records the preceding LPM frames as data events
 2. Detects the trailer-flagged final frame
 3. Decodes its text payload as `name: value\r\n` lines
-4. Emits a `GRPCEndMessage` envelope with parsed `Status`, `Message`, `StatusDetails`, and any remaining `Trailers`
+4. Records an end event with `grpc_status`, `grpc_message`, `grpc_status_details_bin` and the remaining trailers
 
-On the request side, gRPC-Web bodies must **not** carry an embedded trailer frame; the trailer is a response-side artifact only. If the Layer observes one on a Send-direction body it stamps the `AnomalyUnexpectedGRPCWebRequestTrailer` anomaly on the resulting `GRPCEndMessage` so the malformed bytes remain visible, and forwards the trailer frame upstream rather than dropping it.
+A response with an empty body is recorded as a start and an end event, the end taking `grpc-status` / `grpc-message` from the HTTP headers (a trailers-only response).
+
+On the request side, gRPC-Web bodies must **not** carry an embedded trailer frame; the trailer is a response-side artifact only. If the proxy observes one in a request body, it marks the call with `grpc_anomaly_unexpected_request_trailer` so the malformed bytes remain visible, and forwards the trailer frame upstream rather than dropping it.
 
 ## Anomalies
 
-The Layer records observability signals for recoverable wire-format deviations without terminating the stream:
+Recoverable wire-format deviations are recorded as metadata keys without ending the call:
 
-| Anomaly | Meaning |
-|---------|---------|
-| `MalformedGRPCWebBase64` | Content-Type advertises `grpc-web-text` but the body is not valid base64. The bytes are preserved verbatim on `Envelope.Raw`. |
-| `MalformedGRPCWebLPM` | LPM framing is malformed: incomplete 5-byte header, invalid flags byte, or declared payload length exceeds remaining bytes. |
-| `MalformedGRPCWebTrailer` | The embedded trailer frame's text payload could not be parsed as `name: value\r\n` lines. |
-| `MissingGRPCWebTrailer` | A Receive-direction body parsed cleanly but had no terminating trailer LPM frame. The Layer synthesizes a `GRPCEndMessage` with `Status=0` and an empty `Raw` slice (so it is distinguishable from a wire-observed End) and stamps this anomaly on it. |
-| `UnexpectedGRPCWebRequestTrailer` | A Send-direction (request) body contained an embedded trailer LPM frame. |
+| Key | Meaning |
+|-----|---------|
+| `grpc_anomaly_malformed_base64` | Content-Type advertises `grpc-web-text` but the body is not valid base64. The bytes are kept verbatim as raw bytes. |
+| `grpc_anomaly_malformed_lpm` | LPM framing is malformed: incomplete 5-byte header, invalid flags byte, or declared payload length exceeds remaining bytes. |
+| `grpc_anomaly_malformed_trailer` | The embedded trailer frame's text payload could not be parsed as `name: value\r\n` lines. |
+| `grpc_anomaly_missing_trailer` | A response had no terminating trailer frame. The end event is a placeholder with no raw bytes of its own. |
+| `grpc_anomaly_unexpected_request_trailer` | A request body contained an embedded trailer frame. |
+| `grpc_anomaly_duplicate_control_header` | `content-type`, `grpc-encoding`, `grpc-accept-encoding` or `grpc-timeout` appeared more than once. |
 
-Anomalous bodies are still forwarded. A body whose LPM framing cannot be parsed is recorded and then relayed verbatim to the other side, so the peer sees exactly what was sent instead of waiting for a timeout. A response missing its trailer frame is not given a fabricated `grpc-status: 0` trailer on the client wire.
+Anomalous bodies are still forwarded. A body that cannot be parsed is recorded as a start event holding the whole observed body as raw bytes, and then relayed verbatim to the other side, so the peer sees exactly what was sent instead of waiting for a timeout. A response missing its trailer frame is not given a fabricated `grpc-status: 0` trailer on the client wire.
 
 ### Body framing headers
 
-When the Layer re-assembles a body from LPM frames (for example after a transform resized a message), it reconciles the framing headers: a mismatching `Content-Length` is rewritten in place (keeping its casing and position), and `Transfer-Encoding` is dropped in favor of `Content-Length`. This prevents a stale length or a `Transfer-Encoding` + `Content-Length` combination from desynchronizing the next hop.
+When the proxy re-assembles a body from LPM frames (for example after a transform resized a message), it reconciles the framing headers: a mismatching `Content-Length` is rewritten in place (keeping its casing and position), and `Transfer-Encoding` is dropped in favor of `Content-Length`. This prevents a stale length or a `Transfer-Encoding` + `Content-Length` combination from desynchronizing the next hop.
 
-Stream-terminating problems (oversize LPM, gzip-bomb cap, unsupported encoding) continue to surface as `*layer.StreamError` instead of these anomalies — they are termination contracts, not parser deviations.
+Oversize messages, decompression past the size limit and unsupported encodings are not anomalies: they end the call with an error instead.
+
+## Blocked calls
+
+When the SafetyFilter Input Filter blocks a gRPC-Web request, or you `drop` a held request start or data item via [intercept](intercept.md#drop), the client receives HTTP `200` whose body is a single gRPC-Web trailer frame with `grpc-status: 7` (`PERMISSION_DENIED`) and `grpc-message: blocked by <reason>`, in the request's content-type (base64 for `-text`). No part of the request reaches the upstream.
 
 ## Compression
 
-Identity (passthrough) and gzip are supported. Other `grpc-encoding` values produce a `*layer.StreamError{Code: ErrorInternalError}` on both Send and Receive paths. The decompressed-length cap is enforced via `io.LimitReader` to mitigate decompression-bomb attacks.
+Only `identity` and `gzip` are supported; other `grpc-encoding` values end the call with an error, in both directions. The decompressed size of a message is capped (see [Limitations](#limitations)).
 
-## Envelope.Protocol asymmetry
+## Recorded protocol and plugin hooks
 
-Emitted envelopes carry `Envelope.Protocol = grpc-web` to tag the actual transport. The Message types' `Protocol()` method, however, returns `grpc` because `GRPCStart`/`Data`/`End` are shared by type identity with the native gRPC Layer. Pipeline Steps that care about transport (HTTP/1 vs HTTP/2 framing, base64 vs binary) inspect `env.Protocol`; Steps that type-switch on Message see `GRPC*` and share intercept rules with native gRPC.
+Flows are recorded as `protocol: "grpc-web"` (filter on it in `query`), with the same `grpc_*` metadata keys as [native gRPC](protocol-grpc.md#recorded-metadata). The start event of the response also records the HTTP status, and the start event of the request records the HTTP method.
+
+Plugins register hooks under the protocol `grpc-web` (`on_start`, `on_data`, `on_end`), separately from `grpc`; see [plugin-hooks](plugin-hooks.md).
 
 ## Querying gRPC-Web flows
 
@@ -85,32 +91,19 @@ Emitted envelopes carry `Envelope.Protocol = grpc-web` to tag the actual transpo
 }
 ```
 
-## Replaying a gRPC-Web envelope
-
-Because gRPC-Web shares Message types with native gRPC, the same `resend_grpc` typed tool variant replays envelopes from either transport:
-
-```json
-// resend_grpc
-{
-  "flow_id": "flow-abc-123",
-  "messages": [
-    {"payload": "CgZhZG1pbjE=", "body_encoding": "base64"}
-  ]
-}
-```
-
-The Layer reuses the original `Envelope.Protocol` to pick the correct wire format on replay (binary vs base64, HTTP/1.x vs HTTP/2 + aggregator).
+`query` shows data payloads decoded as protobuf JSON, the same way as for [native gRPC](protocol-grpc.md#schema-aware-decode-and-encode): schemaless by default, or with real field names once a schema is registered with [grpc_schema](grpc_schema.md).
 
 ## Limitations
 
-- **Compression algorithms** — only `identity` and `gzip` are supported; other `grpc-encoding` values surface as a stream error
-- **Reassembly cap** — LPMs exceeding `MaxGRPCMessageSize` (254 MiB) on the wire or after gunzip are rejected
-- **No protobuf decoding** — payloads are stored as raw bytes; the Layer does not decode Protocol Buffers messages
+- **Compression algorithms** — only `identity` and `gzip` are supported; other `grpc-encoding` values end the call with an error
+- **Message size** — messages larger than 254 MiB (on the wire or after decompression) end the call with an error
+- **Replay** — `resend_grpc` and `fuzz_grpc` take native gRPC flows only. To send a gRPC-Web request, build it with [resend_http](resend_http.md): method, URL, a `content-type: application/grpc-web…` header, and a body made of length-prefixed messages
 
 ## Related pages
 
-- [protocol-grpc](protocol-grpc.md) — native gRPC over HTTP/2 sharing the same Message types
+- [protocol-grpc](protocol-grpc.md) — native gRPC over HTTP/2, recorded with the same events
 - [protocol-http](protocol-http.md) — one of the underlying transports
-- [protocol-http2](protocol-http2.md) — the other underlying transport (folded by `httpaggregator/`)
-- [resend_grpc](resend_grpc.md) — replay an envelope (gRPC-Web reuses the gRPC tools)
-- [fuzz_grpc](fuzz_grpc.md) — mutate and replay envelopes (gRPC-Web reuses the gRPC tools)
+- [protocol-http2](protocol-http2.md) — the other underlying transport
+- [resend_http](resend_http.md) — send a hand-built gRPC-Web request
+- [grpc_schema](grpc_schema.md) — register `.proto` schemas for decode
+- [plugin-hooks](plugin-hooks.md) — full hook documentation
