@@ -19,7 +19,7 @@ LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DA
 # `make clean` still works when the file is broken.
 GOLANGCI_LINT_VERSION := $(shell cat .golangci-lint-version 2>/dev/null)
 
-.PHONY: build build-ui ensure-ui dev-ui test test-fast test-pkg test-depsec test-ui lint-ui test-e2e test-e2e-smoke test-cover vet lint lint-workflows secrets-scan install-hooks fmt clean bench bench-compare
+.PHONY: build build-ui ensure-ui dev-ui test test-fast test-pkg test-depsec test-ui lint-ui test-e2e test-e2e-smoke test-cover vet lint check-licenses lint-workflows secrets-scan install-hooks fmt clean bench bench-compare
 
 build: build-ui vet
 	go build -ldflags "$(LDFLAGS)" -o $(BINDIR)/$(BINARY) ./cmd/yorishiro-proxy
@@ -172,6 +172,17 @@ lint: ensure-ui
 	@echo "==> golangci-lint $(GOLANGCI_LINT_VERSION)"
 	golangci-lint run
 
+# check-licenses = the licenses of everything that ships (Go modules in the
+# binary, npm packages in the Web UI) against tools/licenses' tables and Allowed
+# list. Run by ci.yml's `licenses` job. When it fails, read the license file it
+# names and update that row in tools/licenses/{licenses,npm-licenses}.txt; the
+# ids are never generated. No `ensure-ui` prerequisite: it reads
+# web/node_modules, not dist/. The release writes the listing itself with
+# `go run ./tools/licenses write -o FILE`.
+check-licenses:
+	cd web && pnpm install --frozen-lockfile
+	go run ./tools/licenses check
+
 # lint-workflows = static checks on .github/workflows, kept OUT of `lint`
 # because it needs the network (tool downloads, GitHub API) and none of the Go /
 # UI toolchain. CI runs it as ci.yml's `lint-workflows` job.
@@ -190,7 +201,7 @@ lint: ensure-ui
 #   pinact       full-SHA pins whose `# vX.Y.Z` comment names that commit, and
 #                no action younger than 7 days. --verify-comment calls the
 #                GitHub API: CI passes PINACT_GITHUB_TOKEN; locally pinact
-#                picks up a token from its usual sources (GITHUB_TOKEN, ghtkn).
+#                picks up a token from its usual sources (e.g. GITHUB_TOKEN).
 #   ghalint      permissions / timeout / persist-credentials / secret policies
 #                (.github/ghalint.yaml hands pinning to pinact)
 #   actionlint   expressions, contexts and `run:` scripts. actionlint silently

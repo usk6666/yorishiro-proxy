@@ -1,13 +1,13 @@
 # /autopilot セットアップ & 運用ガイド
 
-Claude Desktop の **ローカル定期タスク**（Routines → Local）から `/autopilot` を定期起動し、
+Claude Code の定期実行から `/autopilot` を起動し、
 「既存 PR のフォローアップ → Issue を 1 件選定 → 設計レビュー → 実装 → review-gate → PR」までを
 人の介入なしで進めるための手順です。スキル本体は `SKILL.md` を参照してください。
 
 ## 全体像
 
 ```
-[Desktop 定期タスク] ──(worktree で新規セッション)──▶ /autopilot
+[定期実行] ──(worktree で新規セッション)──▶ /autopilot
    Phase 0  事前チェック（gh / Linear / golangci-lint / pnpm）
    Phase 1  棚卸し + クラッシュした前回実行の claim を回収
    Phase 2  autopilot PR のフォローアップ（コンフリクト / CI 失敗 / あなたのレビューコメント）
@@ -53,30 +53,25 @@ gh label create "autopilot:hands-off"   --color 0E8A16 --description "Human took
 Linear 側のラベル（`autopilot`, `autopilot:skip`, `autopilot:needs-decision`,
 `autopilot:needs-human`, `autopilot:retried`）は初回実行時に自動作成されます。
 
-### 1-3. ローカル環境の確認
+### 1-3. 実行環境の確認
 
 - `golangci-lint version --short` が `.golangci-lint-version` と一致すること（不一致だと毎回 ABORTED）
-- `ghtkn info --log-level warn | jq -r '.agent.running, .agent.locked'` が `true` / `false` であること
-  （`gh` は呼び出しごとに `ghtkn get` でトークンを取る alias なので、agent が停止・ロック中だと
-  `gh auth status` が**失敗ではなくハング**します。Phase 0 はこれを `gh auth status` より先に見ます）
-- `gh auth status` が OK、`pnpm` / `go` / `jq` が PATH にあること
+- `gh auth status` が**入力を求めずに** OK を返すこと（認証情報の渡し方によっては、ログインが切れると
+  失敗ではなく入力待ちになります。Phase 0 は 30 秒で打ち切って失敗として扱います）
+- `pnpm` / `go` / `jq` が PATH にあること
 - Claude Code の Linear MCP（`.mcp.json` の `linear-server`）が認証済みであること
-- Desktop の **Settings → Desktop app → General → Keep computer awake** を ON
-  （スリープ中の回は skip され、復帰時に 1 回だけ catch-up 実行されます）
 
-### 1-4. 定期タスクを作成
+### 1-4. 定期実行を作成
 
-Desktop の **Code タブ → Routines → New routine → Local**
+作り方は使う環境の案内に従ってください。必要な設定は次のとおりです。
 
 | 項目 | 設定値 |
 |---|---|
-| Name | `yorishiro-autopilot` |
-| Description | yorishiro-proxy の Issue を自律実装して PR 化 |
-| Folder | `/home/user/repos/yorishiro-proxy` |
+| Folder | このリポジトリのクローン |
 | **Worktree** | **ON**（必須。メインクローンの作業状態に触れないため） |
 | Permission mode | **Auto**（`settings.json` の allow/ask/deny は auto mode 前提で設計済み） |
 | Model | Opus 系を推奨（設計レビューと実装の品質に直結） |
-| Schedule | まず **Daily** で作成 → 慣れたら Desktop のセッションで「yorishiro-autopilot を 9 時〜翌 1 時の 2 時間おきに変更して」と頼む |
+| Schedule | まず 1 日 1 回で始め、1 回の所要時間を見てから間隔を詰める |
 
 **Instructions**（そのまま貼り付け）:
 
@@ -91,9 +86,9 @@ Desktop の **Code タブ → Routines → New routine → Local**
 
 ### 1-5. 試運転
 
-1. Instructions の 1 行目を一時的に `/autopilot dry-run` にして **Run now** → 選定結果と除外理由を確認
-2. `/autopilot` に戻して **Run now** → 途中で出た許可プロンプトは「Always allow」
-   （以降の実行では自動承認されます。タスク詳細の *Always allowed* で確認・取り消し可能）
+1. Instructions の 1 行目を一時的に `/autopilot dry-run` にして手動で起動 → 選定結果と除外理由を確認
+2. `/autopilot` に戻して手動で起動 → 途中で出た許可プロンプトは「Always allow」
+   （以降の実行では自動承認されます）
 3. 1 回目の PR ができたら、下の運用ルールに沿ってレビュー
 
 ## 2. 日々の運用
@@ -106,13 +101,13 @@ Desktop の **Code タブ → Routines → New routine → Local**
 | PR に `autopilot:needs-human` | 修正 2 ラウンド超過 / フォローアップ 3 回超過 | 自分で直すか、ラベルを外して再挑戦させる |
 | Linear `autopilot:needs-decision` | 設計上の未決事項（提案付き） | コメントで回答 → **ラベルを外す**（次回、回答を前提に再開） |
 | Linear `autopilot:needs-human` | 保護パス / 依存追加 / 巨大すぎる Issue / 連続失敗 | Issue を分割・手動実装、または対応後にラベルを外す |
-| Desktop の Scheduled セッション | 各回の実行レポート | 「Needs you」欄と、あれば「Outside the PRs」欄（PR の外で見つかった不具合。公開の PR には載りません）を見れば十分 |
+| 各回のセッションの最後のメッセージ | 実行レポート | 「Needs you」欄と、あれば「Outside the PRs」欄（PR の外で見つかった不具合。公開の PR には載りません）を見れば十分 |
 
 ### 制御用ラベル
 
 - Issue を自動対象から外す → Linear で `autopilot:skip`
 - PR を引き取る（autopilot に触らせない）→ GitHub で `autopilot:hands-off`
-- 全体を止める → Routines のタスクを **Paused** に
+- 全体を止める → 定期実行を一時停止する
 
 ### 注意点
 
@@ -128,7 +123,7 @@ Desktop の **Code タブ → Routines → New routine → Local**
 | 症状 | 確認ポイント |
 |---|---|
 | レポートが `ABORTED` | Phase 0 のどのチェックか。多いのは golangci-lint のバージョン不一致、Linear MCP の再認証 |
-| セッションが止まっている | まず ghtkn。agent がロック/停止中だと最初の `gh` で入力待ちになります（`ghtkn auth` は対話必須なので人間が実行）。そうでなければ許可プロンプト待ち — 承認して「Always allow」。`ask` リストのコマンドを使っていたらスキルの不具合なので報告 |
-| 実行されない | PC スリープ / アプリ終了 / 前回実行がまだ継続中（重複実行は自動 skip） |
+| セッションが止まっている | まず `gh` のログイン。切れていると最初の `gh` で入力待ちになることがあります（ログインは対話必須なので人間が実行）。そうでなければ許可プロンプト待ち — 承認して「Always allow」。`ask` リストのコマンドを使っていたらスキルの不具合なので報告 |
+| 実行されない | 実行環境が止まっている / 定期実行が一時停止中 / 前回実行がまだ継続中 |
 | `.claude/worktrees/agent-*` が増える | レポートの Health 欄に件数が出ます。Phase 6-1 は `~/.claude/autopilot-runs/<RUN_ID>.agents`（agent ledger）を読んで消すので、残っている場合はその ledger と `git worktree list` を突き合わせる。入れ子 worktree は親の中（`agent-<親>/.claude/worktrees/agent-<子>`）にあるので、トップレベルだけ見ても見つからない |
 | 同じ Issue で何度も失敗 | 2 回目で `autopilot:retried` → `needs-human` に自動エスカレーションされます |

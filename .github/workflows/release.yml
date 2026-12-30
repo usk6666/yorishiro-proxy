@@ -107,7 +107,17 @@ jobs:
               ./cmd/yorishiro-proxy
           done
 
-      # Generate checksums for all binaries.
+      # The licenses of everything built into those binaries: the Go modules and
+      # the npm packages bundled into the Web UI (USK-1091). It runs in this job
+      # because it needs web/node_modules (installed by "Build UI") and the Go
+      # toolchain that built the binaries, whose version it records. It re-runs
+      # the check first, so a table that is out of date stops the release here.
+      # Written before the checksums, so checksums.txt covers it; the Release
+      # upload, the attestation and npm/generate.mjs all take it from dist/.
+      - name: Write third-party licenses
+        run: go run ./tools/licenses write -o dist/THIRD_PARTY_LICENSES.txt
+
+      # Generate checksums for all binaries and the license listing.
       - name: Generate checksums
         run: |
           cd dist
@@ -174,10 +184,11 @@ jobs:
           path: dist/
           retention-days: 7
 
-  # GitHub artifact attestation (SLSA build provenance) for the five release
-  # binaries and checksums.txt, so a download can be tied to this workflow run
-  # with `gh attestation verify` (USK-1143). Tag pushes only, like npm-publish;
-  # dev-<sha> dispatch builds are never attested.
+  # GitHub artifact attestation (SLSA build provenance) for everything in dist/
+  # (the five release binaries, THIRD_PARTY_LICENSES.txt and checksums.txt), so a
+  # download can be tied to this workflow run with `gh attestation verify`
+  # (USK-1143). Tag pushes only, like npm-publish; dev-<sha> dispatch builds are
+  # never attested.
   #
   # A separate job, so the signing permissions never reach the job that runs
   # pnpm and the tests, and this job never holds `contents: write`. Nothing
