@@ -86,6 +86,7 @@ The `msg` argument behaves like a dict over snake-case fields plus a magic `"raw
 
 Reassign with item assignment:
 
+<!-- plugin-example: hook-body http on_request -->
 ```python
 msg["method"] = "POST"
 msg["path"] = "/v2" + msg["path"]
@@ -106,6 +107,7 @@ Header- and trailer-typed fields (HTTP `headers`/`trailers`, gRPC `metadata`, gR
 
 Plus `name in headers` for ASCII-case-insensitive membership.
 
+<!-- plugin-example: hook-body http on_request -->
 ```python
 msg["headers"].append("X-Auth", config["api_key"])
 msg["headers"].delete_first("Cookie")
@@ -114,6 +116,7 @@ auth = msg["headers"].get_first("authorization")
 
 `sort`, `dedup`, `extend`, `clear`, `remove`, `pop`, `insert` are deliberately not exposed — silently normalizing header order or duplicates would violate the wire-fidelity contract. To bulk-replace, assign a new sequence:
 
+<!-- plugin-example: hook-body http on_request -->
 ```python
 msg["headers"] = [("Host", "example.com"), ("X-Auth", "abc")]
 ```
@@ -122,6 +125,7 @@ msg["headers"] = [("Host", "example.com"), ("X-Auth", "abc")]
 
 `msg["raw"]` reads as the original wire-observed bytes (`bytes`). Assigning to it injects raw wire bytes for the outgoing envelope:
 
+<!-- plugin-example: hook-body http on_request -->
 ```python
 msg["raw"] = b"GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /admin HTTP/1.1\r\nHost: y\r\n\r\n"
 ```
@@ -187,6 +191,7 @@ Returns a respond value. When the dispatcher sees this, it short-circuits the up
 
 Valid for `http.on_request`, `http.on_response`, `ws.on_upgrade`, `grpc.on_start`, `grpc-web.on_start`. Other events log a warning and treat the return as CONTINUE.
 
+<!-- plugin-example: hook-body http on_request -->
 ```python
 return action.RESPOND(401, [("WWW-Authenticate", "Bearer")], b"unauthorized")
 ```
@@ -199,6 +204,7 @@ Returns a respond value carrying a gRPC end status. Use for `grpc.on_start` / `g
 - `message`: optional `grpc-message` text.
 - `trailers`: optional sequence of `(name, value)` 2-tuples.
 
+<!-- plugin-example: hook-body grpc on_start -->
 ```python
 return action.RESPOND_GRPC(7, "denied", [("x-deny-reason", "policy")])
 ```
@@ -207,6 +213,7 @@ return action.RESPOND_GRPC(7, "denied", [("x-deny-reason", "policy")])
 
 Frozen dict containing the plugin's `vars` (see [Configuration](plugins.md#configuration)). Read-only.
 
+<!-- plugin-example: hook-body http on_request -->
 ```python
 api_key = config["api_key"]
 ```
