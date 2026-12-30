@@ -71,7 +71,7 @@ Ordered metadata list. Preserves wire case, order, and duplicates per RFC-001 §
 Request-side LPM (length-prefixed message) list. At least one element required, in both modes: the recorded request messages are not inherited from `flow_id`. Each element has:
 - **payload** (string, REQUIRED): LPM payload interpreted per `body_encoding`.
 - **body_encoding** (string, optional): `"text"` (default), `"base64"`, `"proto-schemaless-json"`, or `"proto-json"`.
-- **compressed** (boolean, optional): Set the LPM compression flag. Requires `encoding` to be set (recovered from flow or user-supplied), so `compressed=true` works without `encoding` when the recorded flow carried one. The resolved encoding must be `"identity"` or `"gzip"`; a recovered other codec is rejected before anything is sent (pass `encoding` to override it).
+- **compressed** (boolean, optional): Set the LPM compression flag. With `"gzip"` the proxy compresses the message itself, so pass `payload` uncompressed. Requires `encoding` to be set (recovered from flow or user-supplied), so `compressed=true` works without `encoding` when the recorded flow carried one. The resolved encoding must be `"identity"` or `"gzip"`; a recovered other codec is rejected before anything is sent (pass `encoding` to override it).
 
 An RPC with zero DATA frames is not well-formed and is rejected.
 
@@ -109,6 +109,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay a recorded RPC with a different request body
 ```json
+// resend_grpc
 {
   "flow_id": "grpc-abc-123",
   "messages": [
@@ -119,6 +120,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### From-scratch unary RPC
 ```json
+// resend_grpc
 {
   "target_addr": "grpc.target.com:443",
   "scheme": "https",
@@ -136,6 +138,7 @@ Tag stored on the new flow's `Tags` map.
 
 ### Plaintext h2c with custom request trailer (diagnostic)
 ```json
+// resend_grpc
 {
   "target_addr": "127.0.0.1:50051",
   "scheme": "http",
@@ -152,12 +155,13 @@ Tag stored on the new flow's `Tags` map.
 
 ### Replay with gzip-encoded request message
 ```json
+// resend_grpc
 {
   "flow_id": "grpc-abc-123",
   "encoding": "gzip",
   "accept_encoding": ["gzip", "identity"],
   "messages": [
-    {"payload": "H4sI...", "body_encoding": "base64", "compressed": true}
+    {"payload": "CgVhbGljZQ==", "body_encoding": "base64", "compressed": true}
   ]
 }
 ```
@@ -165,6 +169,7 @@ Tag stored on the new flow's `Tags` map.
 ### Replay with a schemaless-proto JSON payload (USK-922)
 Feeding the same JSON shape that `query.decode_bodies=true` returns under `*_body_decoded`. The proxy re-encodes via `internal/encoding/protobuf.Encode` before LPM-framing.
 ```json
+// resend_grpc
 {
   "flow_id": "grpc-abc-123",
   "messages": [

@@ -115,6 +115,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### From-scratch HTTP request smuggling fuzz (CL/TE templates)
 ```json
+// fuzz_raw
 {
   "target_addr": "target.example.com:443",
   "use_tls": true,
@@ -134,6 +135,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Replay-fuzz: vary one offset patch's data byte
 ```json
+// fuzz_raw
 {
   "flow_id": "raw-abc-123",
   "target_addr": "target.example.com:443",
@@ -151,12 +153,13 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 }
 ```
 
-### Two-position cartesian product on a from-scratch base
+### Two-position cartesian product on two patches of a recorded flow
+`patches` cannot be combined with `override_bytes`, so the base bytes come from `flow_id`:
 ```json
+// fuzz_raw
 {
+  "flow_id": "raw-abc-123",
   "target_addr": "127.0.0.1:8080",
-  "override_bytes": "GET / HTTP/1.1\r\nHost: target\r\n\r\n",
-  "override_bytes_encoding": "text",
   "patches": [
     {"offset": 4, "data": "X", "data_encoding": "text"},
     {"offset": 12, "data": "Y", "data_encoding": "text"}
@@ -170,6 +173,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Fuzz with no base — payload position supplies every variant's bytes
 ```json
+// fuzz_raw
 {
   "target_addr": "127.0.0.1:8080",
   "positions": [

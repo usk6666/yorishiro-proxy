@@ -9,6 +9,7 @@ No parameters required.
 ## Usage Example
 
 ```json
+// proxy_stop
 {}
 ```
 

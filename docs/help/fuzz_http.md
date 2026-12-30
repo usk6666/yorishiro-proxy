@@ -132,6 +132,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Single header fuzz
 ```json
+// fuzz_http
 {
   "flow_id": "abc-123",
   "positions": [
@@ -145,6 +146,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Path traversal payload list, stop on 5xx
 ```json
+// fuzz_http
 {
   "flow_id": "abc-123",
   "positions": [
@@ -163,6 +165,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Two-position cartesian product (method x body)
 ```json
+// fuzz_http
 {
   "method": "GET",
   "scheme": "https",
@@ -187,6 +190,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Base64 binary payload at a single position
 ```json
+// fuzz_http
 {
   "flow_id": "abc-123",
   "positions": [
@@ -201,6 +205,7 @@ Variant Streams are stamped `origin = "fuzz"`, so `query { resource: "flows", fi
 
 ### Mix-scope macro hooks: login once, fuzz N, summarise once
 ```json
+// fuzz_http
 {
   "method": "GET",
   "scheme": "https",
