@@ -1,6 +1,6 @@
 # Flows
 
-The Flows page is the primary interface for browsing captured network traffic. It displays all HTTP/1.x, HTTPS, WebSocket, HTTP/2, gRPC, and TCP flows in a paginated, filterable table.
+The Flows page is the primary interface for browsing captured network traffic. It displays the flows of every protocol -- HTTP/1.x, HTTP/2, gRPC, gRPC-Web, WebSocket, SSE, raw TCP and TLS handshakes -- in a paginated, filterable table.
 
 ![Flows](images/webui_flows.png)
 
@@ -11,35 +11,37 @@ The main table shows one row per captured flow with the following columns:
 | Column | Description |
 |--------|-------------|
 | **ID** | First 8 characters of the flow's unique identifier |
-| **Protocol** | Color-coded badge (HTTP/1.x, HTTPS, WebSocket, HTTP/2, gRPC, TCP, SOCKS5+HTTPS, SOCKS5+HTTP) |
+| **Protocol** | Color-coded protocol badge (`http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls-handshake`), followed by a badge with the wire HTTP version (such as `h2`) and an `SSE` badge for event streams |
 | **State** | `active`, `complete`, or `error` |
 | **Method** | HTTP method (GET, POST, etc.) or blank for non-HTTP protocols |
 | **URL** | Full request URL |
 | **Status** | HTTP response status code, color-coded by class (2xx/3xx/4xx/5xx) |
-| **Messages** | Message count (relevant for WebSocket and TCP flows) |
+| **Messages** | Message count |
 | **Duration** | Request-response round-trip time |
 | **Time** | Timestamp when the flow was captured |
 
-Click any row to navigate to the flow detail view.
+Click any row to navigate to the flow detail view. With no flows, the table area shows "No flows captured yet."
 
 ## Filtering
 
 Click the **Filters** button in the toolbar to reveal the filter panel. You can filter by:
 
-- **Protocol** -- Radio buttons for HTTP/1.x, HTTPS, WebSocket, HTTP/2, gRPC, TCP, SOCKS5+HTTPS, SOCKS5+HTTP, or All
+- **Protocol** -- Radio buttons for All, `http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls-handshake`
+- **HTTP Version** -- Dropdown for `h2`, `h2c`, `http/1.1`, `http/1.0`. HTTP/2 flows have the protocol `http`, so this is how you narrow to them
 - **Method** -- Dropdown for GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS
-- **Status** -- Dropdown for specific status codes (200, 301, 400, 500)
-- **Flow state** -- Dropdown for active, complete, or error
-- **Scheme** -- Dropdown for `https`, `http`, `wss`, `ws`, `tcp`
+- **Status** -- Dropdown for 200 OK, 301 Redirect, 400 Bad Request, 500 Server Error
+- **Flow State** -- Dropdown for active, complete, or error
+- **Scheme** -- Dropdown for `https`, `http`, `tcp`
+- **Blocked By** -- Dropdown for `target_scope`, `intercept_drop`, `intercept_cancelled`, `rate_limit`, `safety_filter`, `budget`, `capacity`, `plugin`
 - **Host** -- Text input to filter by target hostname (debounced)
-- **Blocked by** -- Dropdown for `target_scope`, `intercept_drop`, `intercept_cancelled`, `rate_limit`, `safety_filter`, `budget`, `capacity`
-- **URL pattern** -- Text input with debounced search (300ms delay)
-- **Body contains** -- Text search within response bodies
-- **Tag** -- Filter by flow tag
+- **URL Pattern** -- Text input with debounced search (300ms delay)
+- **Tag** -- Exact match on the tag a resend or fuzz run gave the flow
 
-The query API also supports `technology` and `conn_id` filters, which can be used via the MCP `query` tool.
+Filters are applied in combination. When any filter changes -- dropdowns and radio buttons as well as text inputs -- the pagination resets to page 1 and the selection is cleared. Other filters of the [query](../help/query.md) tool are not in the panel.
 
-Filters are applied in combination. When any filter changes -- dropdowns and radio buttons as well as text inputs -- the pagination resets to page 1 and the selection is cleared.
+### Connection filter
+
+**Flows on this connection** on a flow's detail page opens the list filtered to that flow's client connection. The filter shows as a "Connection: <id>" chip above the table, even while the filter panel is closed; click its **×** to remove it.
 
 ## Auto-refresh
 
@@ -64,35 +66,35 @@ Each row has a checkbox for multi-select. Use the header checkbox to toggle sele
 
 ## Flow detail view
 
-Clicking a flow row navigates to the detail page (`/flows/{id}`), which shows the full request and response data. The detail view includes:
+Clicking a flow row navigates to the detail page (`/flows/{id}`). Its header has **← Flows** to return to the list, the title "Flow Detail" with the short flow ID, the method and URL, and these buttons:
 
-- **Request headers** -- Displayed in a key-value table
-- **Request body** -- With syntax-highlighted viewer
-- **Response headers** -- Displayed in a key-value table
-- **Response body** -- With content-type-aware rendering
-- **Connection info** -- TLS version, server address, timing data
+- **Resend** -- Open the flow in the [Resend](resender.md) page (`/resend/{id}`)
+- **Copy as cURL** -- Copy a cURL command that reproduces the request
+- **Export HAR** -- Download the flow as a single-entry HAR file
+- **Delete** -- Delete the flow (with confirmation dialog)
+- **Refresh** -- Reload the flow
 
-For HTTP/2 and gRPC flows, the detail view shows pseudo-headers (`:method`, `:path`, `:authority`, `:scheme`, `:status`) in a separate HTTP/2 info section, and the regular headers table lists only non-pseudo headers. When a message carries only pseudo-headers, the regular headers table is empty rather than repeating them.
+Below the header, a metadata row shows **Protocol**, **HTTP version**, **Status**, **Duration**, **Timing**, **Timestamp**, **State**, **Blocked By** and **Messages** (each when it applies), and **Connection** with the client connection ID and a **Flows on this connection** link. Then come any **Anomalies** detected while parsing, the flow's tags, a protocol summary, and the **Client**, **Server**, **TLS** and **ALPN** of the connection.
 
-When a request or message body was truncated (at capture time, or by the `body_max_bytes` cap on the query), the body viewer shows a truncation notice instead of presenting the partial body as complete.
+The rest of the page depends on the protocol, as described below.
 
-A flow blocked with `blocked_by: "intercept_cancelled"` shows an explanation that the request was held by an intercept rule and the connection or proxy went away before it was released or dropped.
+### Request and response panels
+
+HTTP flows -- and the HTTP side of WebSocket, gRPC, gRPC-Web and SSE flows -- show a **Request** and a **Response** panel, each with **Headers** and **Body** tabs, plus a **Raw** tab when raw bytes were recorded. HTTP/2 pseudo-headers are not listed in the Headers tab: their values are in the method, URL and status.
+
+The body viewer offers the modes that fit the content: **Raw**, **Pretty** (JSON), **Hex**, and **Preview** (images). When the body was decoded from a `Content-Encoding`, a **Decoded** / **Original** toggle switches between the decoded body and the wire bytes, and a decode anomaly is shown as a warning. When a body was truncated at recording time, the viewer shows "Body was truncated. The full content may not be shown." instead of presenting the partial body as complete.
+
+When a flow has no response, the Response panel shows a **No Response** badge and the reason: still active, ended with an error, dropped by an intercept rule, dropped by a plugin, or held by an intercept rule when the connection or proxy went away.
+
+When an intercept or transform modified the request or response, the page shows **Request Modification (Original vs Modified)** or **Response Modification (Original vs Modified)** with the original and the modified version side by side.
 
 ### Raw tab
 
-When raw bytes are available for a flow, a **Raw** tab appears alongside the Headers and Body tabs. The Raw tab provides a hex dump view and a text view of the wire-observed bytes, giving you visibility into the exact data as captured on the network.
+The **Raw** tab shows the wire-observed bytes as captured on the network. Toggle between **Hex** and **Text** display modes. Hex mode shows a standard hex dump with offset, hex values, and ASCII representation, and stops after the first 8 KB with a note of how many bytes were left out.
 
-- Toggle between **Hex** and **Text** display modes
-- Hex mode shows a standard hex dump with offset, hex values, and ASCII representation
+### WebSocket messages
 
-> [!WARNING]
-> **Size safeguards**
->
-> The raw bytes editor shows a warning when the payload exceeds **64 KB**. The hex editor is disabled entirely when the payload exceeds **1 MB** -- use Text mode for large payloads.
-
-### WebSocket message list
-
-For WebSocket flows, an enhanced message list replaces the standard message table. Each frame row displays:
+For WebSocket flows, a **Messages** section lists the frames above the request and response panels. Each frame row displays:
 
 - **Sequence number** -- `#1`, `#2`, etc.
 - **Direction arrow** -- green upward arrow for send (client-to-server), blue downward arrow for receive (server-to-client)
@@ -114,34 +116,44 @@ Click a message row to expand its detail panel, which provides:
 
 - **Binary messages** -- Toggle between **Hex** dump and **Base64** display modes
 - **Text messages** -- Automatic JSON detection with **Pretty** / **Raw** toggle for JSON payloads
-- **Close frames** -- Parsed status code with description (e.g., `1000 Normal Closure`) and close reason text
+- **Close frames** -- **Status Code** with its description (e.g., `1000 (Normal Closure)`) and the **Reason** text
 - **Metadata** -- All frame metadata (opcode, masked, fin, etc.) displayed as key-value pairs
 
-### Export options
+### gRPC and gRPC-Web
 
-From the detail view, you can:
+gRPC flows show a **gRPC Details** panel (**gRPC-Web Details** for gRPC-Web) with the service and method, **gRPC Status**, **Status Name**, **Encoding** and **Trailers**, a **gRPC Metadata** table, and the **Protobuf Payload** of the request and response body. A **Messages** section lists the messages with their direction (`SEND` / `RECV`), service, method, content, time and status.
 
-- **Copy as cURL** -- Generate a cURL command that reproduces the request
-- **Export HAR** -- Download the flow as a single-entry HAR file
+### SSE
 
-Both exports drop HTTP/2 pseudo-headers (`:method`, `:path`, `:authority`, `:scheme`, `:status`, matched case-insensitively) from the header list. The method, URL, and status come from the flow's top-level fields instead, and HAR entries for HTTP/2 flows report `httpVersion: "h2"`.
-- **Resend** -- Navigate to the Resender page with the flow pre-loaded
+SSE flows show an **SSE Events** section listing each event. When no event was recorded, the section says the response body was streamed directly to the client and only the upgrade headers are available.
+
+### Raw TCP and TLS handshake
+
+Raw TCP flows and other flows without an L7 view (such as `tls-handshake`) show a **Messages** list and two panels, **Send (Raw Bytes)** and **Receive (Raw Bytes)**, with the same Hex / Text viewer as the Raw tab.
+
+### Message lists
+
+Message lists show 50 messages per page. Click a row to expand its metadata, headers, body and raw bytes. Below the list, "Showing N--M of T" and **Prev** / **Next** move between pages.
+
+### Export from the detail view
+
+**Copy as cURL** and **Export HAR** both drop HTTP/2 pseudo-headers (`:method`, `:path`, `:authority`, `:scheme`, `:status`, matched case-insensitively) from the header list. The method, URL, and status come from the flow's top-level fields instead. HAR entries report `httpVersion` as `HTTP/1.1` or `HTTP/1.0` for HTTP/1.x and as the recorded version (for example `h2` or `h2c`) for HTTP/2.
 
 ## Exporting flows
 
 The toolbar provides two export options:
 
-- **Export JSONL** -- Exports all flows (server-side) as JSONL via the `manage` tool with `export_flows` action
+- **Export JSONL** -- Asks the server to export all flows as JSONL. See [manage](../help/manage.md#export_flows) for where the file is written
 - **Export HAR** -- Downloads selected flows (or all visible flows if none selected) as a HAR file directly in the browser
 
 ## Importing flows
 
-Click **Import** to open the import dialog. You can import flows from a JSONL file stored in the server's export directory:
+Click **Import** to open the import dialog. It imports a JSONL file stored on the server:
 
-1. Enter the file path relative to the server's export directory (e.g., `flows.jsonl`). The export directory is set at server start with `-export-dir` / `YP_EXPORT_DIR` (default `~/.yorishiro-proxy/exports/`); paths that resolve outside it are rejected
-2. Choose a conflict policy:
-    - **Skip** -- Keep existing flows when IDs conflict
-    - **Replace** -- Overwrite existing flows
+1. Enter the **File path**. See [manage](../help/manage.md#file-paths-output_path--input_path) for which paths the server accepts
+2. Choose a **Conflict policy**:
+    - **Skip (keep existing)** -- Keep existing flows when IDs conflict
+    - **Replace (overwrite existing)** -- Overwrite existing flows
 3. Click **Import**
 
 The dialog displays import results including counts of imported, skipped, and errored entries.
