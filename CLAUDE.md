@@ -22,7 +22,7 @@ TCP Listener (Layer 4)
   → Protocol Detection (peek bytes / ALPN)
     → Connection Stack (TCP → TLS → HTTP/1 | HTTP/2 → WS | gRPC | gRPC-Web | SSE | Raw)
       → Pipeline Steps
-          (HostScope → HTTPScope → Safety → PluginPre → Intercept → Transform → PluginPost → Record [→ UpgradeStep])
+          (HostScope → HTTPScope → Budget → Safety → PluginPre → Intercept → Transform → PluginPost → Record [→ UpgradeStep])
         → Flow Recording (L7 Message + L4 Envelope.Raw)
           → MCP Tool (Intercept / Replay / Search / Plugin Introspect)
 ```
@@ -36,8 +36,8 @@ Each connection is an explicit stack of `Layer`s (RFC-001 §3.3); each Layer yie
 
 | Protocol | L7 Structured View | L4 raw bytes | Notes |
 |----------|-------------------|--------------|-------|
-| HTTP/1.x | YES | YES | Custom parser; `net/http` not used in data path. Forward: supported (USK-911~917). Plain-HTTP forward proxy: upstream gets origin-form without `Proxy-Connection` / `Proxy-Authorization`, recording stays as received; opt-out `forward_as_received` (USK-1117). Response bodies are streamed — head emitted first, body wire bytes forwarded verbatim as read, flow recorded at body end — unless an intercept / `replace_body` rule or a plugin hook needs them whole (`layer.BodyModeFunc` from `proxybuild.NewHTTPBodyModeFunc`; USK-1409, RFC-001 §3.2.1 "HTTP body streaming"). Request bodies stream the same way (USK-1414) unless an intercept / `replace_body` rule, any Safety input rule targeting the body, or a plugin `on_request` hook needs them whole; the next request is parsed only after the current body ended cleanly. |
-| HTTP/2 | YES | YES | Custom frame engine; event-granular Channel + per-stream BodyBuffer. Forward: supported (USK-911~917). Request and response bodies are streamed by `httpaggregator` (head emitted after HEADERS, each DATA frame forwarded as one DATA frame, trailers after, the peer's RST_STREAM code relayed after the DATA received; flow recorded at body end) unless the same `layer.BodyModeFunc` as HTTP/1.x says a rule or plugin needs them whole (`WrapOptions.BodyMode`; USK-1401, RFC-001 §3.2.1 "HTTP body streaming"). Buffered bodies keep their raw DATA in a spillable `Envelope.RawBuffer` capped at `max_record_body_size`. gRPC-Web stays buffered. |
+| HTTP/1.x | YES | YES | Custom parser; `net/http` not used in data path. Forward: supported (USK-911~917). Plain-HTTP forward proxy: upstream gets origin-form without `Proxy-Connection` / `Proxy-Authorization`, recording stays as received; opt-out `forward_as_received` (USK-1117). Response bodies are streamed — head emitted first, body wire bytes forwarded verbatim as read, flow recorded at body end — unless an intercept / `replace_body` rule or a plugin hook needs them whole (for a hook, only up to `plugin_max_body_size`; a larger body streams) (`layer.BodyModeFunc` from `proxybuild.NewHTTPBodyModeFunc`; USK-1409, RFC-001 §3.2.1 "HTTP body streaming"). Request bodies stream the same way (USK-1414) unless an intercept / `replace_body` rule, any Safety input rule targeting the body, or a plugin `on_request` hook needs them whole; the next request is parsed only after the current body ended cleanly. A buffered body over `max_body_size` is never forwarded: a request is answered 413 and recorded (USK-1422), a response is withheld from the client and its leading bytes recorded (USK-1486). For a buffered request the proxy sends `100 Continue` itself, knowingly off RFC 9110 §10.1.1, and still relays the upstream's 100 (USK-1420). A 2xx to a relayed `CONNECT` turns both legs into a raw `bytechunk` tunnel, after the tunnel target passed the target scope; TLS inside it is not decrypted (USK-1504, RFC-001 §4.3.1). |
+| HTTP/2 | YES | YES | Custom frame engine; event-granular Channel + per-stream BodyBuffer. Forward: supported (USK-911~917). Request and response bodies are streamed by `httpaggregator` (head emitted after HEADERS, each DATA frame forwarded as one DATA frame, trailers after, the peer's RST_STREAM code relayed after the DATA received; flow recorded at body end) unless the same `layer.BodyModeFunc` as HTTP/1.x says a rule or plugin needs them whole (`WrapOptions.BodyMode`; USK-1401, RFC-001 §3.2.1 "HTTP body streaming"). Buffered bodies keep their raw DATA in a spillable `Envelope.RawBuffer` capped at `max_record_body_size`. A buffered body over `max_body_size` is handled as on HTTP/1.x: 413 for a request (USK-1485), withheld and recorded for a response (USK-1486); a buffered response cut before END_STREAM is also withheld and recorded (USK-1424). `CONNECT` is supported only as RFC 8441 extended CONNECT (WebSocket). gRPC-Web stays buffered. |
 | gRPC | YES | YES (via HTTP/2) | Native LPM reassembly; GRPCStart/Data/End envelope events. Forward: supported (USK-911~917). |
 | gRPC-Web | YES | YES (via HTTP/1.x or HTTP/2) | Binary + base64 wire formats |
 | WebSocket | YES | YES (per frame) | Per-message-deflate (RFC 7692) supported. Forward: supported (USK-911~917). |
@@ -47,7 +47,7 @@ Each connection is an explicit stack of `Layer`s (RFC-001 §3.3); each Layer yie
 | TLS handshake | YES (observation) | N/A | `TLSHandshakeMessage` envelope; SNI / ALPN / JA3 / JA4 visible to plugins |
 | HTTP/3 / QUIC | NO | NO | Out of scope (USK-1016). No UDP listener; ALPN advertises only `h2` / `http/1.1`. Proxied Firefox does not use h3 (h3 cannot traverse a `CONNECT` proxy), so absence is a weak bot signal. See [RFC-001 §11](docs/rfc/envelope.md#11-acceptance-record-and-deferred-items). |
 
-> **Transparent mode (USK-1316 / USK-1317)**: `transparent_mode: "redirect"` (Linux, nftables REDIRECT) routes every accepted TCP connection to its `SO_ORIGINAL_DST` by its first bytes: plain HTTP/1.x → the L7 path pinned to the original destination; TLS → routed by the ClientHello ALPN offer: `h2` / `http/1.1` offered → MITM under the SNI (dial target = original dst, client ALPN forwarded verbatim), no ALPN extension → MITM with no ALPN on either leg (an HTTP/1 upstream redial keeps that no-ALPN standard-TLS shape), then HTTP/1 or `bytechunk` by the decrypted first bytes, only non-HTTP ALPN / unparseable hello / `tls_passthrough` SNI → metadata-only passthrough; server-first / anything else → metadata-only passthrough (no payload bytes recorded — a documented deviation from L4-capable). CONNECT / SOCKS5 keep no-ALPN → HTTP/1. See `internal/connector/transparent_handler.go` and `transparent_tls.go`.
+> **Transparent mode (USK-1316 / USK-1317)**: `transparent_mode: "redirect"` (Linux, nftables REDIRECT) routes every accepted TCP connection to its `SO_ORIGINAL_DST` by its first bytes: plain HTTP/1.x → the L7 path pinned to the original destination (a `CONNECT` to a further proxy tunnels as in the HTTP/1.x row, USK-1504); TLS → routed by the ClientHello ALPN offer: `h2` / `http/1.1` offered → MITM under the SNI (dial target = original dst, client ALPN forwarded verbatim), no ALPN extension → MITM with no ALPN on either leg (an HTTP/1 upstream redial keeps that no-ALPN standard-TLS shape), then HTTP/1 or `bytechunk` by the decrypted first bytes, only non-HTTP ALPN / unparseable hello / `tls_passthrough` SNI → metadata-only passthrough; server-first / anything else → metadata-only passthrough (no payload bytes recorded — a documented deviation from L4-capable). CONNECT / SOCKS5 keep no-ALPN → HTTP/1. See `internal/connector/transparent_handler.go` and `transparent_tls.go`.
 
 > **TCP forward L7 dispatch (USK-911~917)**: All L7-supported protocols above are also usable through TCP forward mode (`tcp_forwards`) with independent client-side (`tls`) and upstream-side (`upstream_tls`) TLS axes. See `internal/proxybuild/tcp_forward.go` for the dispatch matrix and [RFC-001 §3.4.2](docs/rfc/envelope.md#342-tcp-forward-l7-dispatch).
 
@@ -64,8 +64,8 @@ As a MITM proxy, yorishiro-proxy must faithfully represent wire-level reality. T
 1. **Do not normalize what the wire did not normalize** — Header name casing, header order, duplicate headers with different casing, and whitespace must be preserved exactly as observed on the wire. If the wire sends `Set-Cookie: a=1` and `set-cookie: b=2`, they are two distinct headers with different names. Do not merge, canonicalize, or reorder. Example beyond headers: the client's TLS ALPN offer list is forwarded to upstream in the client's wire order, byte-identical — the sniff-first MITM path (USK-997) peeks `peekClientHelloSNIAndALPN`, threads `ClientHelloPeek.ALPN` through `BuildConnectionStack`, and dials upstream with that exact slice (no sort, no dedup, no case fold). Upstream's selected protocol is then advertised back to the client as a single-element list (`mitmAdvertiseFromUpstreamPick`) so end-to-end ALPN is whatever the upstream actually chose, including RFC 7301 §3.2 violations (e.g. demo1.nextcloud.com returning `http/1.1` for a solo `h2` offer).
 2. **Each protocol has its own canonical form; do not unify across protocols** — HTTP/1.x headers are case-insensitive but preserve wire casing. HTTP/2 headers are lowercase by spec (RFC 9113). These are different realities and must be handled by protocol-specific code paths, not forced into a shared normalized representation.
 3. **Prefer lossless representations over convenient ones** — Use ordered arrays (`[]KeyValue`) over maps (`map[string][]string`) for headers. Use protocol-native types (`parser.RawHeaders` for HTTP/1.x, `hpack.HeaderField` for HTTP/2) over bridge types. Convenience helpers may be provided on top but must not be the storage format.
-4. **`net/http` usage policy** — Data path code must not use `net/http` types for transport or data representation. Use internal types (`internal/layer/http1/parser` `RawRequest`/`RawResponse`, hpack types). `net/http` is permitted only in the control plane: MCP server (`internal/mcp/`), CLI (`cmd/`), and self-update (`internal/selfupdate/`).
-5. **Attacker-controlled input must be handled gracefully** — Parsers must not panic on malformed input. Surface anomalies via `parser.Anomaly` (HTTP/1.x) or equivalent typed anomaly fields (`grpcweb.Anomaly*`, etc.) so they are recorded with the flow rather than crashing the proxy. Buffer limits (`MaxBodySize`, `MaxLineLength`, etc.) must be enforced at parse time — not assumed by the caller.
+4. **`net/http` usage policy** — Data path code must not use `net/http` types for transport or data representation. Use internal types (`internal/layer/http1/parser` `RawRequest`/`RawResponse`, hpack types). `net/http` is permitted only in the control plane: MCP server (`internal/mcp/`, `internal/mcpserver/`), CLI (`cmd/`), and self-update (`internal/selfupdate/`).
+5. **Attacker-controlled input must be handled gracefully** — Parsers must not panic on malformed input. Surface anomalies via `parser.Anomaly` (HTTP/1.x) or equivalent typed anomaly fields (`grpcweb.Anomaly*`, etc.) so they are recorded with the flow rather than crashing the proxy. Buffer limits (`MaxBodySize`, the HTTP/1.x parser's `maxRequestLineSize` / `maxHeaderSize`, etc.) must be enforced at parse time — not assumed by the caller.
 6. **Pre-implementation reality check on hypothetical bugs** — Before implementing a code/security review finding (especially CWE-prefixed ones), construct the concrete scenario that triggers the bug and confirm the preconditions exist in the current architecture. If the failure mode requires architecture not yet present (hot-reload, multi-tenant pool, runtime override injection), defer with a documented re-open trigger rather than designing for hypothetical future requirements.
 7. **SafetyFilter Input vs Output: different purposes, different layers** — Input Filter (Send-direction, live wire, `internal/pipeline/safety_step.go` + `internal/rules/{http,ws,grpc}/safety.go`) blocks destructive payloads bound for the upstream server. Output Filter (MCP control plane, `internal/safety.Engine` invoked from `internal/mcp/safety_helper.go`) masks sensitive bytes when an MCP tool returns recorded data to the AI agent. The wire copy delivered to the DB / browser / next hop is **never modified** by Output Filter; masking happens only at the MCP transport boundary. Do not propose "Output Safety on the wire", "Receive-direction SafetyStep", or "unify the two engines" — these have been considered and rejected. See [RFC-001 §3.7](docs/rfc/envelope.md#37-safety-architecture-input-vs-output) for the full rationale and acceptance record (USK-702 / USK-894).
 
@@ -73,11 +73,14 @@ As a MITM proxy, yorishiro-proxy must faithfully represent wire-level reality. T
 
 ```
 cmd/yorishiro-proxy/       # Entry point
-  main.go                  # CLI root: server/client/docs/version/install/upgrade subcommands
+  main.go                  # CLI root: server/client/docs/install/upgrade/version/help subcommands
+                           #   (server wiring lives in internal/mcpserver/)
   client.go                # CLI client subcommand (MCP client via Streamable HTTP)
+  client_https.go          # https:// MCP server address + trusted CA file for the client
   client_params.go         # Flag → JSON parameter conversion engine
   client_format.go         # Result formatting (JSON / table output)
   docs.go                  # Offline `docs` subcommand (embedded help; no server needed)
+  policy_reload.go         # SIGHUP trigger for the Policy Layer reload
   install.go, upgrade.go,  # Subcommand handlers
   version.go
 internal/
@@ -86,18 +89,19 @@ internal/
                            #   message.go (Message interface) + per-protocol files
                            #   http.go (HTTPMessage), ws.go (WSMessage),
                            #   grpc.go (GRPCStartMessage/GRPCDataMessage/GRPCEndMessage),
-                           #   grpcweb.go, sse.go, raw.go
+                           #   grpcweb.go, sse.go, raw.go, tls_handshake.go; bodystream.go (streamed HTTP body)
                            #   bodybuf/ (memory-then-spill BodyBuffer for HTTP/2 streams)
   layer/                   # Layer + Channel interfaces; per-protocol implementations
                            #   layer.go (Layer interface), channel.go (Channel interface),
-                           #   errors.go (StreamError)
+                           #   errors.go (StreamError), bodymode.go (BodyModeFunc: buffer or stream)
                            #   bytechunk/ (raw TCP), tlslayer/ (TLS handshake),
                            #   http1/ (with parser/), http2/ (event-granular),
                            #   httpaggregator/ (folds H2 events into HTTPMessage),
                            #   grpc/, grpcweb/, ws/, sse/
-  pipeline/                # Pipeline Step chain (HostScope → HTTPScope → Safety → PluginPre →
-                           #   Intercept → Transform → PluginPost → Record). UpgradeStep is
-                           #   appended after Record by proxybuild for the WS/SSE layer-swap.
+  pipeline/                # Pipeline Step chain (HostScope → HTTPScope → Budget → Safety →
+                           #   PluginPre → Intercept → Transform → PluginPost → Record). UpgradeStep
+                           #   (internal/session) is appended after Record by proxybuild for the
+                           #   WS / SSE / CONNECT-tunnel layer swap.
                            #   Steps dispatch via type-switch on env.Message.
                            #   WireEncoderRegistry (per-protocol on-Send re-encode).
   connector/               # TCP listener, ConnectionStack builder, per-connection plumbing
@@ -105,6 +109,7 @@ internal/
                            #   connection_stack.go, detect.go, alpn_routing.go,
                            #   connect_handler.go (CONNECT tunnel), socks5_handler.go,
                            #   h2_dispatch.go, h2_pool.go, h2c_handler.go,
+                           #   transparent_*.go (transparent mode), ratelimit.go, budget.go,
                            #   transport/ (TLS / uTLS / mTLS dial; per-host TLS config)
   hostcanon/               # Stdlib-only host comparison forms shared by host-matching seams:
                            #   Fold (deny-like: TargetScope, RateLimiter; folds legacy IPv4),
@@ -133,6 +138,7 @@ internal/
   flow/                    # Stream/Flow Store (sqlite); HAR / JSONL export, import
   cert/                    # Root CA + dynamic server cert issuance
   config/                  # Configuration loading + validation (incl. Plugins, body-spill, limits)
+  bodydecode/              # HTTP Content-Encoding decode (gzip / deflate / br / zstd)
   encoding/                # String codec registry (base64 / url / hex / html / unicode / hash / case)
                            #   used by macro encoders and MCP body patches;
                            #   protobuf/ (schema-less wire <-> JSON), protoschema/ (schema-aware
@@ -141,11 +147,18 @@ internal/
                            #   typed resend: resend_http / resend_ws / resend_grpc / resend_raw
                            #   typed fuzz:   fuzz_http   / fuzz_ws   / fuzz_grpc   / fuzz_raw
                            #   plugin_introspect, query (with Protocol filter), intercept,
-                           #   macro, manage, configure, security, proxy_start / proxy_stop,
+                           #   macro, grpc_schema, manage, configure, security, proxy_start / proxy_stop,
                            #   docs (embedded help corpus; shared with the CLI docs subcommand)
-  session/                 # RunSession (universal session loop, OnComplete hook)
+  mcpserver/               # Production server assembly: server.go (Run, the single entry point),
+                           #   init.go (config → runtime init functions)
+  mcptest/                 # JSON-RPC e2e harness + differential oracles (test support only)
+  session/                 # RunSession (universal session loop, OnComplete hook);
+                           #   upgrade*.go (UpgradeStep and the layer swaps)
+  tlsfingerprint/          # JA3 / JA4 from a ClientHello
   logging/                 # Structured logging (log/slog)
   payload/, setup/, testutil/, selfupdate/
+tools/                     # Build / CI helpers, never shipped: depsec/ (own module), gitleaks/,
+                           #   licenses/, lint-workflows/, smokeselect/
 ```
 
 ## Build & Test
@@ -272,7 +285,7 @@ but also subsystem integration. Confirm that the following checklist is satisfie
 > - Decoded units (header lists, messages, frames) plus the recorded raw frames: HTTP/2, gRPC, gRPC-Web over
 >   HTTP/2 and WebSocket, where the proxy legitimately re-encodes the wire (HPACK, DATA boundaries, mask keys).
 >
-> Reuse the differential helpers in `internal/mcptest` (`AssertDifferentialHTTP1`, `AssertDifferentialH2`,
+> Reuse the differential helpers in `internal/mcptest` (`AssertDifferentialHTTP1`, `AssertDifferentialH2` / `AssertDifferentialH2Multi`,
 > `AssertDifferentialGRPC` / `AssertDifferentialGRPCBidi`, `AssertDifferentialGRPCWebH1` / `AssertDifferentialGRPCWebH2`,
 > `AssertDifferentialWS`, `AssertDifferentialSSE`, `AssertDifferentialRaw`) before writing a new comparison; the doc
 > comment of each lists the only differences it allows.
@@ -363,7 +376,7 @@ policy but are deliberately not enumerated — `/license-check` walks the whole 
 | `github.com/google/uuid` | BSD-3-Clause | StreamID / FlowID generation |
 | `golang.org/x/sync` | BSD-3-Clause | `errgroup` / `singleflight` |
 | `go.starlark.net` | BSD-3-Clause | Starlark engine for `internal/pluginv2` |
-| `golang.org/x/net` | BSD-3-Clause | `http2` / `hpack` / `h2c` / `proxy` primitives used by the HTTP/2 data path |
+| `golang.org/x/net` | BSD-3-Clause | `proxy`: the SOCKS5 dialer for the upstream proxy (`internal/connector/upstream_proxy.go`). **Not** in the HTTP/2 data path, which has its own frame and HPACK code (`internal/layer/http2/`); `http2` / `hpack` / `h2c` are imported only by tests and `internal/mcptest`. |
 | `github.com/refraction-networking/utls` | BSD-3-Clause | uTLS ClientHello fingerprinting (`internal/layer/tlslayer`, `internal/connector/transport`) |
 | `github.com/andybalholm/brotli` | MIT | Brotli body decode (`internal/bodydecode`) |
 | `github.com/klauspost/compress` | Apache-2.0 | zstd body decode (`internal/bodydecode`) |
@@ -433,7 +446,7 @@ This prevents config support from being omitted as an implicit assumption.
 
 - [ ] Does the config struct in `internal/config/` need a new field?
 - [ ] Does config validation (`Validate()`) need to be added or updated?
-- [ ] Does an init function (`cmd/yorishiro-proxy/main.go`) need to change?
+- [ ] Does an init function (`internal/mcpserver/init.go`) need to change?
 - [ ] Is a config → runtime path integration test needed?
 - [ ] If any of the above apply, explicitly create a config support Issue
 
@@ -466,7 +479,7 @@ To prevent git conflicts during parallel work by sub-agents, apply the following
 
 - **Lock the main worktree (the repository clone origin) to the main branch and prohibit direct work** — All branch switching and commits happen inside worktrees. The main branch cannot be pushed to directly due to branch protection
 - **Sub-agents that touch the working tree are launched with `isolation: "worktree"`** — During parallel execution, checking out the main worktree's HEAD conflicts with the code state read by other agents, so even read-only review agents that check out a branch are isolated in worktrees
-- **An agent whose only job is to orchestrate other agents is NOT isolated** — A sub-agent's worktree is created under its own cwd, so isolating a parent makes every child nest at `agent-<parent>/.claude/worktrees/agent-<child>`. Since `.claude/worktrees/` is gitignored, `git worktree remove <parent>` leaves that subtree behind as an *unregistered* directory holding still-registered children — reclaimable only with `rm`, which is in the `ask` list and therefore stalls an unattended run. A delegated review-gate agent reads the PR through `gh` and delegates all code access to its own isolated sub-agents, so it needs no worktree of its own; leaving it un-isolated keeps every leaf worktree flat
+- **An agent whose only job is to orchestrate other agents is NOT isolated** — A sub-agent's worktree is created under its own cwd, so isolating a parent makes every child nest at `agent-<parent>/.claude/worktrees/agent-<child>`. Since `.claude/worktrees/` is gitignored, `git worktree remove <parent>` leaves that subtree behind as an *unregistered* directory holding still-registered children — reclaimable only with `rm`, which `/autopilot` Hard Rule 2 forbids in an unattended run. A delegated review-gate agent reads the PR through `gh` and delegates all code access to its own isolated sub-agents, so it needs no worktree of its own; leaving it un-isolated keeps every leaf worktree flat
 - **Never `git checkout` the main worktree to a different branch when the user has parallel work in progress** — Run `git status` first; if the working tree has user-owned modifications, treat the main worktree as locked. Use `git worktree add -b <new-branch> .claude/worktrees/<short-name> <base>` to materialise side tasks in an isolated checkout instead. Do not reuse `.claude/worktrees/agent-*` paths (those are reserved for sub-agents) — pick a descriptive sibling.
 - **Verify main-worktree branch after parallel-agent return** — Sub-agents launched with `isolation: "worktree"` occasionally write edits into the main clone instead of the worktree (Edit-tool race), leaving the main clone on a feature branch. After every parallel-agent return, run `git branch --show-current` and `git worktree list`; if the main clone is off-base, switch back with `git checkout <base> && git pull --rebase origin <base>` before launching downstream agents.
 
@@ -551,7 +564,7 @@ prompt. That inverts what each list is for, so keep new entries in the right one
 | List | Meaning under auto mode | Admission test |
 |------|------------------------|----------------|
 | `deny` | Hard boundary. The classifier cannot override it, so this is the only backstop left. | The action is never legitimate in this repo, **and** the rule matches the whole class rather than one literal string. |
-| `ask` | Forces a prompt even when the classifier would allow. Reserved for irreversible loss. | Losing this cannot be undone from reflog, the remote, or a rebuild. |
+| `ask` | Forces a prompt even when the classifier would allow. Reserved for irreversible loss; holds only edits to `.env*` and `**/secrets/**` now. | Losing this cannot be undone from reflog, the remote, or a rebuild. |
 | `allow` | Skips the classifier entirely. | Deterministic and hard to misuse — *not* merely "usually fine". |
 
 Consequences worth remembering:
@@ -577,8 +590,9 @@ Consequences worth remembering:
 - **The `make` targets are listed one by one**, mirroring `.PHONY` in the Makefile,
   so that adding a target does not silently inherit an allow rule. Add the new target
   here when you add it to the Makefile.
-- **Supply-chain commands stay in `ask`.** `go get` / `go install` are gated because
-  Go has no native minimum-release-age mechanism (see "Supply Chain Risk Policy").
+- **Supply-chain commands are in no list.** The classifier judges `go get` / `go install`
+  per call, and `/autopilot` Hard Rule 2 forbids them in unattended runs, because Go has no
+  native minimum-release-age mechanism (see "Supply Chain Risk Policy").
   pnpm is not gated here — `web/.npmrc` enforces the age window natively at install time.
 - `gh pr merge` / `gh pr close` are deliberately absent from `allow`: merging is
   outward-facing and should get a look.
@@ -588,6 +602,7 @@ Consequences worth remembering:
 - `main` — Always maintains a passing build and test state
 - Feature branches: `feat/<issue-id>-<short-desc>` (e.g., `feat/USK-12-http-handler`)
 - Bug fixes: `fix/<issue-id>-<short-desc>`
+- Milestone integration: `integration/<mNN>-<short-desc>`, created by `/autopilot`. The milestone's Issue PRs target it and `/autopilot` merges them there; `main` receives the whole milestone in one PR that only the owner merges. A Bug outside the active milestone targets `main` directly
 - All PRs require CI to pass before merge
 
 ## Commit Conventions
