@@ -547,3 +547,130 @@ func readCONNECTReply(c net.Conn) error {
 	}
 	return nil
 }
+
+// TestNewCONNECTHandler_TLSNoALPNRoute: through the CONNECT handler, a TLS
+// client that negotiated no ALPN, with a silent TLS upstream, is routed by
+// the decrypted first bytes. Both silent until request_timeout_ms, or a
+// client that closes without a byte, keeps the http1 route: a timeout alone
+// never makes a relay raw. A client that speaks HTTP/1.x late, or with a
+// method outside the common nine, is http1 too; bytes that are not a
+// request line are relayed raw.
+func TestNewCONNECTHandler_TLSNoALPNRoute(t *testing.T) {
+	const requestTimeout = time.Second
+	tests := []struct {
+		name string
+		// act runs on the client's TLS conn after the handshake.
+		act  func(tc *tls.Conn)
+		want string
+	}{
+		{
+			name: "both silent until the deadline",
+			act:  func(*tls.Conn) {},
+			want: http1LayerType,
+		},
+		{
+			name: "client closes without a byte",
+			act:  func(tc *tls.Conn) { _ = tc.Close() },
+			want: http1LayerType,
+		},
+		{
+			name: "client sends GET after a delay",
+			act: func(tc *tls.Conn) {
+				time.Sleep(requestTimeout / 3)
+				_, _ = tc.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+			},
+			want: http1LayerType,
+		},
+		{
+			name: "client sends PROPFIND",
+			act: func(tc *tls.Conn) {
+				_, _ = tc.Write([]byte("PROPFIND /dav/ HTTP/1.1\r\nHost: x\r\nDepth: 1\r\n\r\n"))
+			},
+			want: http1LayerType,
+		},
+		{
+			name: "client sends a lowercase method",
+			act: func(tc *tls.Conn) {
+				_, _ = tc.Write([]byte("get / HTTP/1.1\r\nHost: x\r\n\r\n"))
+			},
+			want: http1LayerType,
+		},
+		{
+			name: "client sends binary",
+			act: func(tc *tls.Conn) {
+				_, _ = tc.Write([]byte{0x00, 0x01, 0xfe, 'b', 'i', 'n'})
+			},
+			want: bytechunkLayerType,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ca := &cert.CA{}
+			if err := ca.Generate(); err != nil {
+				t.Fatalf("ca.Generate: %v", err)
+			}
+			issuer := cert.NewIssuer(ca)
+			leaf, err := issuer.GetCertificate("127.0.0.1")
+			if err != nil {
+				t.Fatalf("leaf: %v", err)
+			}
+			// A TLS upstream that never writes.
+			up := startServerFirstTestUpstream(t, &tls.Config{Certificates: []tls.Certificate{*leaf}}, holdUntilClosed(make(chan time.Time, 1)))
+			defer up.close()
+
+			buildCfg := &BuildConfig{ProxyConfig: &config.ProxyConfig{}, Issuer: issuer, InsecureSkipVerify: true}
+			buildCfg.SetRequestHeaderTimeout(requestTimeout)
+			got := make(chan string, 1)
+			handler := NewCONNECTHandler(CONNECTHandlerConfig{
+				Negotiator:       NewCONNECTNegotiator(nil),
+				BuildCfg:         buildCfg,
+				InnerPeekTimeout: 5 * time.Second,
+				OnStack: func(_ context.Context, stack *ConnectionStack, _, _ *envelope.TLSSnapshot, _ string) {
+					got <- fmt.Sprintf("%T", stack.ClientTopmost())
+					_ = stack.Close()
+				},
+			})
+
+			clientConn, serverConn := net.Pipe()
+			defer clientConn.Close()
+			pc := NewPeekConn(serverConn)
+			done := make(chan error, 1)
+			go func() {
+				done <- handler(ContextWithConnID(context.Background(), "test-conn"), pc)
+				_ = serverConn.Close()
+			}()
+
+			target := up.addr()
+			_, _ = clientConn.Write([]byte("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"))
+			if err := readCONNECTReply(clientConn); err != nil {
+				t.Fatalf("CONNECT reply: %v", err)
+			}
+			tc := tls.Client(clientConn, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // proxy MITM leaf
+			_ = tc.SetDeadline(time.Now().Add(5 * time.Second))
+			if err := tc.Handshake(); err != nil {
+				t.Fatalf("client handshake: %v", err)
+			}
+			if p := tc.ConnectionState().NegotiatedProtocol; p != "" {
+				t.Fatalf("client negotiated ALPN %q, want none", p)
+			}
+			go tt.act(tc)
+
+			select {
+			case k := <-got:
+				if k != tt.want {
+					t.Errorf("client topmost Layer = %s, want %s", k, tt.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no stack was dispatched")
+			}
+			// Close the pipe, not tc: a close_notify write would block on
+			// a pipe nobody reads any more.
+			_ = clientConn.Close()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("handler did not return")
+			}
+		})
+	}
+}
