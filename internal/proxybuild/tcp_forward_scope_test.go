@@ -6,11 +6,13 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/config"
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
+	"github.com/usk6666/yorishiro-proxy/internal/testutil"
 )
 
 // newScopedTestManager is newTestManager with scope wired into every
@@ -246,15 +248,11 @@ func TestStartTCPForwards_SchemeSpecificDenyFollowsDialLeg(t *testing.T) {
 	}
 }
 
+// freePortKey returns a Forwards key for a free loopback port that stays
+// reserved until the test ends.
 func freePortKey(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer l.Close()
-	_, p, _ := net.SplitHostPort(l.Addr().String())
-	return p
+	return strconv.Itoa(testutil.ReservePort(t))
 }
 
 // TestTCPForwardScopeCheck_NonNumericPortFailsClosed (USK-1161 review
