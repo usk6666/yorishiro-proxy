@@ -407,7 +407,7 @@ Dependabot alerts are module-level and carry no reachability analysis. Before tr
 4. `/implement <Issue ID>` — Implement, test, commit, and create PR for a single Issue
 5. `/review-gate` — Run Code Review + Security Review in parallel for a PR. If issues found, auto-fix → re-review (up to 2 rounds)
 6. `/project sync` — Update roadmap documents after implementation is complete
-7. `/autopilot` — Unattended variant of `/orchestrate` for scheduled runs (Desktop local scheduled task). One Issue per run through to a review-gated PR; never merges. See `.claude/skills/autopilot/SETUP.md`
+7. `/autopilot` — Unattended variant of `/orchestrate` for scheduled runs. One Issue per run through to a review-gated PR; never merges. See `.claude/skills/autopilot/SETUP.md`
 
 ### Test-Driven Development
 
@@ -533,9 +533,9 @@ Three things in it are load-bearing; all three were verified on 2026-09-17 after
 2. **`--force --force`, not `--force`.** A single `--force` fails with exit 128 on a *locked*
    worktree (`cannot remove a locked working tree`), which an agent that is still registered
    leaves behind. `git worktree unlock` first is the equivalent alternative.
-3. **Never select the paths with `grep -F -f <id-file>`.** The `grep` on this machine is **ugrep**,
-   and with an empty pattern file it matches *every* line — an empty ID list would then delete
-   other sessions' worktrees. The `case` loop above selects nothing when the list is empty.
+3. **Never select the paths with `grep -F -f <id-file>`.** With some `grep` implementations an
+   empty pattern file matches *every* line — an empty ID list would then delete other sessions'
+   worktrees. The `case` loop above selects nothing when the list is empty.
 
 If stale worktrees accumulate, check with `git worktree list` and remove individually with
 `git worktree remove <path> --force --force`. An *unregistered* leftover directory (present on

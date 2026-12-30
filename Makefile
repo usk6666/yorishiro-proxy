@@ -190,7 +190,7 @@ lint: ensure-ui
 #   pinact       full-SHA pins whose `# vX.Y.Z` comment names that commit, and
 #                no action younger than 7 days. --verify-comment calls the
 #                GitHub API: CI passes PINACT_GITHUB_TOKEN; locally pinact
-#                picks up a token from its usual sources (GITHUB_TOKEN, ghtkn).
+#                picks up a token from its usual sources (e.g. GITHUB_TOKEN).
 #   ghalint      permissions / timeout / persist-credentials / secret policies
 #                (.github/ghalint.yaml hands pinning to pinact)
 #   actionlint   expressions, contexts and `run:` scripts. actionlint silently
