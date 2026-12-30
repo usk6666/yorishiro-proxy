@@ -1,6 +1,6 @@
 # MCP prompts (vulnerability-verification playbooks)
 
-yorishiro-proxy ships nine vulnerability-verification playbooks as **MCP Prompts** — self-contained, parameterised instructions that the MCP host delivers to the model on demand. Each playbook walks the agent through a focused workflow (verify IDOR, verify SQL injection, fuzz an endpoint, ...) using the typed `query` / `resend_*` / `fuzz_*` / `macro` tools.
+yorishiro-proxy ships nine vulnerability-verification playbooks as **MCP Prompts** — self-contained, parameterised instructions that the MCP host delivers to the model on demand. Each playbook walks the agent through a focused workflow (verify IDOR, verify SQL injection, fuzz an endpoint, ...) using the typed `query` / `resend_*` / `fuzz_*` / `macro` tools (and `proxy_start` to begin a capture).
 
 Prompts are part of the proxy binary. They are delivered to the host over the standard MCP `prompts/list` and `prompts/get` calls — there is no filesystem install step and nothing to keep in sync with the binary version.
 
@@ -79,7 +79,7 @@ Every playbook is short (50--180 lines) and follows the same shape:
 4. **Evaluation** -- how to interpret tool results.
 5. **Reporting** -- what to summarise back to the user once the playbook is complete.
 
-The tool calls inside the playbooks use the same typed surface documented in [MCP tools](docs.md): `query`, `resend_http` / `resend_ws` / `resend_grpc` / `resend_raw`, `fuzz_http` / `fuzz_ws` / `fuzz_grpc` / `fuzz_raw`, and `macro`.
+The tool calls inside the playbooks use the same typed surface documented in [MCP tools](docs.md): `proxy_start` (in `capture-traffic`), `query`, `resend_http` / `resend_ws` / `resend_grpc` / `resend_raw`, `fuzz_http` / `fuzz_ws` / `fuzz_grpc` / `fuzz_raw`, and `macro`.
 
 ## Discovering prompts from a custom MCP client
 
