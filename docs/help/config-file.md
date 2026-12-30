@@ -1,10 +1,10 @@
 # Config file
 
-yorishiro-proxy can load proxy defaults from a JSON config file. The file format is identical to the `proxy_start` tool's input, so you can reuse the same JSON structure for both file-based configuration and runtime MCP tool calls.
+yorishiro-proxy can load proxy defaults from a JSON config file. Keys shared with the `proxy_start` tool (such as `listen_addr`, `tls_passthrough`, `tcp_forwards`) take the same JSON shape there, so you can reuse them in runtime MCP tool calls. Some keys exist only in the config file (`target_scope_policy`, `safety_filter`, the protocol limits, `flow_sink`, `plugins`), and some `proxy_start` parameters are not read from it (see [Not read from the config file](#not-read-from-the-config-file)).
 
 ## Loading a config file
 
-Pass the config file path using the `-config` flag or `YP_CONFIG` environment variable:
+Pass the config file path using the `-config` flag or `YP_CONFIG` environment variable. The file is parsed and validated at startup; an invalid value stops the server with an error.
 
 ```bash
 yorishiro-proxy -config proxy.json
@@ -16,7 +16,7 @@ YP_CONFIG=proxy.json yorishiro-proxy
 
 ## File structure overview
 
-The config file is a single JSON object with the following top-level sections:
+The config file is a single JSON object. The most common top-level sections are shown below; every key is described in the sections that follow.
 
 ```json
 {
@@ -24,13 +24,11 @@ The config file is a single JSON object with the following top-level sections:
   "upstream_proxy": "",
   "tls_fingerprint": "firefox",
   "tls_passthrough": [],
-  "capture_scope": {},
-  "intercept_rules": {},
+  "intercept_rules": [],
   "intercept_queue": {},
   "auto_transform": [],
   "tcp_forwards": {},
   "max_body_size": 266338304,
-  "max_concurrent_streams": 500,
   "client_cert": "",
   "client_key": "",
   "host_tls": {},
@@ -83,7 +81,7 @@ Upstream proxy for proxy chaining on the live MITM data path. Supports HTTP and 
 |-------|------|-------------|
 | `url` | `string` | Literal upstream URL (`http://` or `socks5://`). Mutually exclusive with `url_template`. `rotation` is not allowed with `url` |
 | `url_template` | `string` | URL template expanded by the macro engine. `§__nonce§` expands to a fresh UUID per resolution (useful for residential-proxy session rotation). Requires `rotation` |
-| `rotation.policy` | `string` | How often the template is re-expanded: `per_request` (every outbound dial), `per_connection` (once per inbound client connection), `per_target_host` (once per upstream host), `sticky` (once for the listener's lifetime) |
+| `rotation.policy` | `string` | How often the template is re-expanded: `per_request` (every outbound dial), `per_connection` (once per inbound client connection), `per_target_host` (once per upstream `host:port`), `sticky` (once for the listener's lifetime) |
 
 ```json
 {
@@ -131,31 +129,9 @@ Supported patterns:
 }
 ```
 
-### `capture_scope`
-
-Controls which requests are recorded to the flow store. This is passed as a raw JSON object to the proxy engine.
-
-```json
-{
-  "capture_scope": {
-    "include": ["*.target.com"],
-    "exclude": ["*.static.target.com"]
-  }
-}
-```
-
 ### `intercept_rules`
 
-Configures request/response intercept rules. This is passed as a raw JSON object to the intercept engine.
-
-```json
-{
-  "intercept_rules": {
-    "request": true,
-    "response": false
-  }
-}
-```
+An array of intercept rules in the same shape as [`proxy_start` `intercept_rules`](proxy_start.md#intercept_rules-array-of-intercept-rules-optional); they become the rules of the listener `proxy_start` starts.
 
 ### `intercept_queue`
 
@@ -167,7 +143,7 @@ Hold-queue defaults for intercepted envelopes. Supports a global timeout / behav
 | `timeout_behavior` | string | `"auto_release"` | Global behavior on timeout (`auto_release` or `auto_drop`) |
 | `protocol_overrides` | object | | Per-protocol overrides keyed by canonical envelope.Protocol (`http`, `ws`, `grpc`, `grpc-web`, `sse`, `raw`, `tls-handshake`). The literal `"http2"` is rejected -- HTTP/1 and HTTP/2 both envelope as `"http"` |
 
-Built-in per-protocol defaults raise WS / SSE / gRPC / gRPC-Web hold-timeouts to `60000` ms (60 s) so multi-second intercept review windows on long-lived streams do not race the upstream idle timeout; the WS Layer injects synthetic keepalive pings during a hold (USK-854) so the upstream remains alive for the entire window.
+Built-in per-protocol defaults set the WS / SSE / gRPC hold-timeouts to `60000` ms (60 s) so multi-second intercept review windows on long-lived streams fit. To keep a WebSocket upstream alive during a long hold, opt in to synthetic keepalive pings with `web_socket.hold_keepalive_enabled` (see [Protocol limits](#protocol-limits)).
 
 ```json
 {
@@ -184,18 +160,7 @@ Built-in per-protocol defaults raise WS / SSE / gRPC / gRPC-Web hold-timeouts to
 
 ### `auto_transform`
 
-Configures auto-transform rules for automatic request/response modification. This is passed as a raw JSON array to the transform pipeline.
-
-```json
-{
-  "auto_transform": [
-    {
-      "match": {"header": "Authorization"},
-      "set_header": {"Authorization": "Bearer new-token"}
-    }
-  ]
-}
-```
+An array of auto-transform rules in the same shape as [`proxy_start` `auto_transform`](proxy_start.md#auto_transform-array-of-transform-rules-optional) (the `configure` tool's rule format).
 
 ### `tcp_forwards`
 
@@ -258,23 +223,52 @@ ForwardConfig fields:
 
 Both formats can be mixed in the same object. Legacy string values are equivalent to `{"target": "host:port", "protocol": "raw"}`.
 
+## Listener and connection settings
+
+Each of these sets the boot value; see the linked topic for the full behavior.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `transparent_mode` | `string` | `""` (off) | `"none"` or `"redirect"` (Linux only; not with `tcp_forwards` or `socks5_auth: "password"`). See [proxy_start](proxy_start.md#transparent-mode-egress-gateway) |
+| `transparent_peek_timeout_ms` | `integer` | `1000` | Range `100`-`600000`. See [proxy_start](proxy_start.md#transparent_peek_timeout_ms-integer-optional) |
+| `forward_as_received` | `bool` | `false` | Relay plain-HTTP forward requests exactly as received. See [proxy_start](proxy_start.md#forward_as_received-boolean-optional) |
+| `request_timeout_ms` | `integer` | `60000` | Client request-head deadline; `0` disables, else `100`-`600000`. See [configure](configure.md#request_timeout_ms-integer-optional) |
+| `client_idle_timeout_ms` | `integer` | `120000` | Client idle bound; `0` disables, else `100`-`600000`. See [configure](configure.md#client_idle_timeout_ms-integer-optional) |
+| `raw_passthrough_hosts` | `string[]` | `[]` | `host:port` targets relayed as raw bytes without L7 parsing (no wildcards). See [security](security.md) |
+| `flow_sink` | `object` | off | Stream every committed record to rotating JSONL files. See [manage](manage.md) |
+
 ## Body and stream limits
 
-### `max_body_size`
+Bodies up to 10 MiB stay in memory; the surplus is spilled to a temp file. Each cap below is in bytes; `0` or omitted selects the default, and values above `1073741824` (1 GiB) are rejected.
 
-Per-message body cap shared by HTTP/1.x, HTTP/2, gRPC, gRPC-Web, WebSocket, and SSE. Bodies up to `body_spill_threshold` (default 10 MiB) stay in memory; the surplus is spilled to a temp file. Exceeding the cap surfaces a per-protocol stream error rather than silently truncating.
+| Key | Default | Description |
+|-----|---------|-------------|
+| `max_body_size` | `266338304` (254 MiB) | Per-message body cap shared by HTTP/1.x, HTTP/2, gRPC, gRPC-Web, WebSocket, and SSE. Exceeding it surfaces a per-protocol stream error rather than silently truncating |
+| `max_record_body_size` | `266338304` (254 MiB) | Record-only cap: traffic is still forwarded in full; the recorded body keeps its leading bytes and the flow is marked `body_truncated` |
+| `plugin_max_body_size` | `1048576` (1 MiB) | Largest HTTP body a plugin hook is handed; for a larger body the hook is skipped |
 
-| Type | Default |
-|------|---------|
-| `integer` (bytes) | `266338304` (≈ 254 MiB) |
+### Protocol limits
 
-### `max_concurrent_streams`
+| Key | Default | Description |
+|-----|---------|-------------|
+| `web_socket.max_frame_size` | `16777216` (16 MiB) | Per-frame payload cap, both directions; also caps a decompressed message |
+| `web_socket.deflate_enabled` | `true` | permessage-deflate (RFC 7692) support |
+| `web_socket.hold_keepalive_enabled` | `false` | Send synthetic Ping frames upstream while a frame is held by intercept (wire-observable, so opt-in) |
+| `web_socket.hold_keepalive_interval` | `"5s"` | Ping interval during a hold (duration string) |
+| `grpc.max_message_size` | `266338304` (254 MiB) | gRPC / gRPC-Web Length-Prefixed-Message cap |
+| `grpc.max_messages_per_stream` | `10000` | Data messages recorded per stream; later ones are forwarded but not recorded |
+| `sse.max_event_size` | `1048576` (1 MiB) | Single SSE event cap |
+| `sse.max_events_per_stream` | `100000` | Events recorded per stream; later ones are forwarded but not recorded |
+| `grpc_schema.protoc_binary` | `"protoc"` (on `PATH`) | protoc used by [`grpc_schema`](grpc_schema.md) `register` with `source="file"` |
 
-HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` value advertised to clients. Raised from `100` to `500` in USK-862; range `1..65535`. The same knob is exposed at runtime via [`proxy_start.max_concurrent_streams`](proxy_start.md) and [`configure.max_concurrent_streams`](configure.md).
-
-| Type | Default |
-|------|---------|
-| `integer` | `500` |
+```json
+{
+  "web_socket": {"max_frame_size": 33554432, "hold_keepalive_enabled": true, "hold_keepalive_interval": "10s"},
+  "grpc": {"max_messages_per_stream": 50000},
+  "sse": {"max_events_per_stream": 200000},
+  "grpc_schema": {"protoc_binary": "/usr/local/bin/protoc"}
+}
+```
 
 ### SOCKS5 authentication
 
@@ -371,7 +365,7 @@ Output rules inspect incoming responses and can mask sensitive data.
 | `action` | `string` | `"mask"` | Default action: `mask` or `log_only` |
 | `rules` | `array` | `[]` | List of filter rules |
 
-### Rule definition
+### Rule definition (`rules`)
 
 Each rule is either a **preset reference** or a **custom rule**. The two are mutually exclusive.
 
@@ -436,7 +430,7 @@ Target scope policy rules control which network targets the proxy is allowed to 
 | `rate_limits` | `object` | Rate limiting configuration |
 | `budget` | `object` | Diagnostic session budget |
 
-### Target rule fields
+### Target rule fields (`allows` / `denies`)
 
 All non-empty fields must match for a rule to apply (AND logic).
 
@@ -515,22 +509,18 @@ You can also store target scope policy in a separate file and load it with `-tar
 
 ## Plugins (`plugins`)
 
-Configure Starlark-based plugins for the proxy pipeline. Each entry specifies a script path and configuration. Plugins are executed in order.
+Configure Starlark-based plugins for the proxy pipeline. Each entry names a script; the script registers its own hooks with `register_hook()`. Plugins are executed in order. The entry fields (`name`, `path`, `vars`, `on_error`, `max_steps`, `redact_keys`) are described in [plugins](plugins.md).
 
 ```json
 {
   "plugins": [
     {
       "path": "/path/to/plugin.star",
-      "target": "http",
-      "hooks": ["on_request", "on_response"],
-      "on_error": "log"
+      "on_error": "skip"
     }
   ]
 }
 ```
-
-For details on writing plugins, see the [plugin development guide](plugins.md).
 
 ## Configuration examples
 
@@ -589,9 +579,9 @@ A typical configuration for a vulnerability assessment engagement:
 }
 ```
 
-### Full configuration
+### Larger configuration
 
-A comprehensive configuration demonstrating all available sections:
+A configuration combining many sections:
 
 ```json
 {
@@ -599,20 +589,6 @@ A comprehensive configuration demonstrating all available sections:
   "upstream_proxy": "http://proxy.corp.example:3128",
   "tls_fingerprint": "firefox",
   "tls_passthrough": ["*.google.com"],
-  "capture_scope": {
-    "include": ["*.target.com"],
-    "exclude": ["*.static.target.com"]
-  },
-  "intercept_rules": {
-    "request": true,
-    "response": false
-  },
-  "auto_transform": [
-    {
-      "match": {"header": "Authorization"},
-      "set_header": {"Authorization": "Bearer updated-token"}
-    }
-  ],
   "tcp_forwards": {
     "5432": "db.internal:5432",
     "50051": {
@@ -670,13 +646,15 @@ A comprehensive configuration demonstrating all available sections:
   "plugins": [
     {
       "path": "/path/to/plugin.star",
-      "target": "http",
-      "hooks": ["on_request", "on_response"],
-      "on_error": "log"
+      "on_error": "skip"
     }
   ]
 }
 ```
+
+## Not read from the config file
+
+`capture_scope` is a `proxy_start` / `configure` parameter only (see [proxy_start](proxy_start.md#capture_scope-object-optional)). The HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` value is set with the `-max-concurrent-streams` flag (see [cli](cli.md)) or the `proxy_start` / `configure` `max_concurrent_streams` parameter.
 
 ## Related pages
 

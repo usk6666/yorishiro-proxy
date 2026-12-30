@@ -1,6 +1,6 @@
 # Built-in codecs
 
-yorishiro-proxy includes 14 built-in codecs for encoding, decoding, and hashing payloads, plus a specialized protobuf codec for gRPC message inspection. You can use the encoding chain codecs in [Fuzzer](fuzz_http.md), [Resender](resend_http.md), and [Macro](macro.md) to transform payloads before sending.
+yorishiro-proxy includes 14 built-in codecs for encoding, decoding, and hashing payloads, plus a specialized protobuf codec for gRPC message inspection. You can chain the 14 codecs in HTTP body patches ([Fuzzer](fuzz_http.md), [Resender](resend_http.md), [Intercept](intercept.md)) and in [Macro](macro.md) templates to transform payloads before sending.
 
 ## Codec catalog
 
@@ -155,17 +155,17 @@ Converts all characters to uppercase.
 
 ## Protocol codecs
 
-Protocol codecs handle binary protocol formats. Unlike encoding chain codecs, these are used internally by the proxy to decode and re-encode protocol-specific payloads (e.g., when intercepting gRPC traffic).
+The protocol codec handles the Protocol Buffers wire format of gRPC messages. It is not part of the codec registry: you do not name it in an encoding chain. The MCP tools use it to show and rebuild gRPC payloads.
 
 ### protobuf
 
 Decodes Protocol Buffers wire format without requiring `.proto` schema files. Uses heuristic type inference to convert binary protobuf data to human-readable JSON and back, following the same approach as [PacketProxy](https://github.com/DeNA/PacketProxy).
 
-**gRPC frame support**: Handles the 5-byte gRPC length-prefixed framing format (1 byte compressed flag + 4 bytes big-endian message length + payload). When you intercept a gRPC request or response, the proxy automatically strips the gRPC framing, decodes the protobuf payload to JSON for editing, and re-encodes it with proper framing on forward.
+**Where it is used**: [`query`](query.md) decodes recorded gRPC message bodies to JSON (it returns `body_decoded_encoding: "proto-schemaless-json"`), and [`resend_grpc`](resend_grpc.md) and [`fuzz_grpc`](fuzz_grpc.md) accept that JSON back as a payload (`body_encoding: "proto-schemaless-json"`) and re-encode it to wire bytes. The 5-byte gRPC length prefix is handled by the gRPC layer, and the payload is decompressed first. gRPC supports only the `identity` and `gzip` message encodings; a compressed message with any other `grpc-encoding` is a protocol error. Intercepting a gRPC message does not decode it: [`intercept`](intercept.md) shows the decompressed payload as text or base64.
 
-**Compression support**: Supports gzip, deflate, snappy, and zstd compressed gRPC messages. When the `grpc-encoding` header indicates compression, the payload is decompressed before protobuf decoding and re-compressed after encoding.
+**Schema-aware decoding**: when a `.proto` schema is registered for the call's service and method with [`grpc_schema`](grpc_schema.md), `query` decodes with the real field names instead (`body_decoded_encoding: "proto-json"`; [`resend_grpc`](resend_grpc.md) takes that JSON back with `body_encoding: "proto-json"`) and falls back to the schemaless form if the bytes do not match the schema.
 
-**JSON key format**: Decoded fields use the format `"field_number:ordinal:type"` (e.g., `"0001:0000:Varint"`, `"0002:0001:String"`, `"0003:0002:embedded message"`).
+**JSON key format**: Decoded fields use the format `"field_number:ordinal:type"`, with the field number and ordinal as 4-digit hexadecimal (e.g., `"0001:0000:Varint"`, `"0002:0001:String"`, `"0003:0002:embedded message"`).
 
 **Type inference priority** for length-delimited fields:
 
@@ -183,11 +183,6 @@ Decodes Protocol Buffers wire format without requiring `.proto` schema files. Us
 }
 ```
 
-> [!NOTE]
-> **Not available in encoding chains**
->
-> The protobuf codec is used internally for gRPC intercept and inspection. It is not available as a named codec in fuzzer/resender/macro encoding chains.
-
 ## Encoding chains
 
 You can combine multiple codecs into a chain. Codecs are applied in order during encoding and in reverse order during decoding.
@@ -201,7 +196,12 @@ When you specify `encoding: ["base64", "url_encode_query"]`:
 
 ### Usage in MCP tools
 
-Specify encoding chains in the `encoding` parameter on resender `body_patches` or macro steps. The typed fuzz tools (`fuzz_http`, `fuzz_ws`, `fuzz_grpc`, `fuzz_raw`) only accept a single per-position encoding (`"text"` or `"base64"`), so for multi-codec chains pre-encode the payloads from the client side. To inject a base64 payload at a position:
+A chain holds at most 10 codecs. Where you can use one:
+
+- **`body_patches[].encoding`** in [`resend_http`](resend_http.md), [`fuzz_http`](fuzz_http.md), and the HTTP `modify_and_forward` action of [`intercept`](intercept.md): the chain encodes the patch value (a `json_path` string value, or a `regex` replacement) before it is applied.
+- **Macro templates** in [`macro`](macro.md): pipe a variable through codecs with `§name | codec1 | codec2§`. Any codec name from the table above works, plus the macro-only names `url_encode` (= `url_encode_query`), `html_encode` (= `html_escape`), and `base64_decode`. Macros have no `encoding` parameter.
+
+The fuzz `positions` take a single per-position `encoding` of `"text"` or `"base64"` only, which says how to read the payload strings, not a codec chain. For multi-codec payloads, pre-encode them on the client side. To inject a base64 payload at a position:
 
 ```json
 // fuzz_http
@@ -260,6 +260,6 @@ Generate SHA-256 hashes of wordlist entries (e.g., for testing hash-based authen
 
 ## Related pages
 
-- [fuzz_http](fuzz_http.md) — Use encoding chains with payload sets
+- [fuzz_http](fuzz_http.md) — Use encoding chains in body patches
 - [resend_http](resend_http.md) — Apply codecs to body patches
-- [macro](macro.md) — Use codecs in macro steps
+- [macro](macro.md) — Use codecs in macro templates
