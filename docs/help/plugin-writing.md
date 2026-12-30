@@ -133,7 +133,7 @@ msg["raw"] = b"GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /admin HTTP/1.1\r\nHost: y\r
 
 This is the lever for HTTP request smuggling, malformed-frame injection, and other tests where the structured `msg` view cannot represent what you want on the wire. Per RFC §9.3 D4, when both `msg["raw"]` and message fields are mutated, **raw wins** — the raw bytes ship verbatim and the structured mutations are recorded only in the variant snapshot. The raw write is capped at 16 MiB; on `raw.on_chunk` the written chunk is capped at 1 MiB (a larger one is refused as `chunk_too_large` and the original chunk is forwarded).
 
-Raw writes ship verbatim on HTTP/1.x messages, WebSocket frames, gRPC data messages, gRPC-Web data and end messages, SSE events, and raw TCP chunks. They cannot be written verbatim on HTTP/2 HTTP messages or on gRPC / gRPC-Web start messages: there the raw write is ignored with a log warning (the first time per hook, then at Debug level), the structured edits of the same call still apply, and you edit `msg["headers"]` / `msg["body"]` / `msg["metadata"]` instead.
+Raw writes ship verbatim on HTTP/1.x messages, WebSocket frames, gRPC data messages, gRPC-Web data messages, SSE events, and raw TCP chunks. They cannot be written verbatim on HTTP/2 HTTP messages or on gRPC / gRPC-Web start messages: there the raw write is ignored with a log warning (the first time per hook, then at Debug level), the structured edits of the same call still apply, and you edit `msg["headers"]` / `msg["body"]` / `msg["metadata"]` instead.
 
 `msg["raw"]` only accepts `bytes`; assigning a string or any other type raises.
 
@@ -216,7 +216,7 @@ Returns a respond value carrying a gRPC end status. Use for `grpc.on_start` / `g
 return action.RESPOND_GRPC(7, "denied", [("x-deny-reason", "policy")])
 ```
 
-A `DROP` (or a short-circuiting `RESPOND`) is attributed to the plugin: the flow records it as blocked by the plugin, with the hook (`protocol.event`) and phase in its tags.
+A `DROP` and a short-circuiting `RESPOND` are both attributed to the plugin: the stream's tags carry the plugin name, the hook (`protocol.event`) and the phase. Only a `DROP` is recorded as blocked (`blocked_by: plugin`); a `RESPOND` is an answer, not a block, and has no `blocked_by`.
 
 ### `config`
 

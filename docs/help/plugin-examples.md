@@ -102,7 +102,7 @@ Configuration:
 }
 ```
 
-`pre_pipeline` is the right phase for access-control checks — they fire on the request as received, before Intercept and Transform rules see it. The synthesized 401 is recorded as the flow's receive message, marked `synthetic`.
+`pre_pipeline` is the right phase for access-control checks — they fire on the request as received, before Intercept and Transform rules see it. The synthesized 401 is recorded as the flow's receive message, marked `synthetic`. Treat such a check as a testing aid, not an enforcement boundary: a request whose body exceeds `plugin_max_body_size` or is streamed is not handed to the hook (see [plugin-data](plugin-data.md#body-fields)), and a hook that raises or times out lets the message continue as if it had returned `CONTINUE` (see [plugins](plugins.md)); in both cases the request reaches the upstream unchanged.
 
 ## Carry a value from the request to the response using `ctx.stream_state`
 

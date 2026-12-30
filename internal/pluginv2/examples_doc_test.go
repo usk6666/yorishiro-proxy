@@ -363,8 +363,9 @@ func runDocExample(t *testing.T, b docCodeBlock) {
 			for _, hook := range e.Registry().Lookup(protocol, event, phase) {
 				out, err := e.Dispatch(ctx, hook, env)
 				if err != nil || out == nil || out.Action != ActionContinue {
-					// DROP / RESPOND / a refused outcome ends this
-					// message's chain, as in the pipeline.
+					// DROP / RESPOND ends this message's chain, as in
+					// the pipeline; this harness also stops at a refused
+					// outcome or an error.
 					break phases
 				}
 				if out.NewMessage != nil {
