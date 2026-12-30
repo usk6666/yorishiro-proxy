@@ -8,11 +8,11 @@ The plugin engine is `pluginv2` — the RFC-001 §9.3 Starlark engine. It replac
 
 ### Fail-open
 
-If a plugin errors at runtime, the default behavior (`on_error: "skip"`) logs the error and continues processing. Traffic is never silently blocked by a broken plugin unless you explicitly set `on_error: "abort"`.
+A hook that errors at runtime, overruns its step budget or deadline, or returns an action the event does not allow never blocks traffic: the message continues as if the hook had returned `CONTINUE`, a warning is logged, and the outcome is counted per plugin in the `plugin_introspect` MCP tool. This holds for every plugin, whatever its `on_error` setting — `on_error` only decides what a plugin that fails to **load** does to proxy start (see [Configuration](#configuration)).
 
 ### Sandboxed execution
 
-Starlark scripts run with a per-call step budget (default: 1,000,000 steps; configurable via `max_steps`) to prevent runaway loops. Scripts cannot access the filesystem, network, or other system resources directly — only the predeclared modules (`state`, `crypto`, `store`, `proxy`, `action`, `config`).
+Starlark scripts run with a per-call step budget (default: 1,000,000 steps; configurable via `max_steps`) to prevent runaway loops. Scripts cannot access the filesystem, network, or other system resources directly — only the predeclared modules (`state`, `crypto`, `store`, `action`, `config`).
 
 ### Registration order
 
@@ -52,8 +52,8 @@ When the hook fires relative to the Pipeline Step chain:
 
 | Phase           | Position                                                    | Default for                |
 |-----------------|-------------------------------------------------------------|----------------------------|
-| `pre_pipeline`  | After Safety, before Intercept (pristine wire-fresh data)   | Most transaction events    |
-| `post_pipeline` | After Transform + Macro fan-out, before Record + wire encode | Pass `phase="post_pipeline"` |
+| `pre_pipeline`  | After Safety, before Intercept (data as received from the wire) | All pipeline events (default) |
+| `post_pipeline` | After Transform, before Record + wire encode; also on `resend_*` / `fuzz_*` requests and their responses | Pass `phase="post_pipeline"` |
 | `none`          | Lifecycle / observation only — no Pipeline coupling          | Lifecycle events (auto)    |
 
 Pass `phase="post_pipeline"` to `register_hook()` to subscribe to the post-Transform phase. Lifecycle events accept no `phase=` argument; passing one is a load-time error.
@@ -81,12 +81,14 @@ Plugins are configured in the `plugins` array of the proxy config:
 |--------------|----------|----------|----------------------------------------------------------------------|
 | `path`       | string   | yes      | Filesystem path to the `.star` script.                               |
 | `name`       | string   | no       | Stable identifier; defaults to the basename of `path` without `.star`. |
-| `on_error`   | string   | no       | `"skip"` (default) or `"abort"`. Controls hook-chain behavior on error. |
-| `max_steps`  | uint64   | no       | Per-call Starlark step budget. Zero means use the default (1,000,000). |
-| `vars`       | object   | no       | Primitive values exposed to the script as the frozen `config` dict.  |
+| `on_error`   | string   | no       | What a load failure at boot does: `"skip"` (default) logs a warning and starts without this plugin; `"abort"` makes proxy start fail. Does not affect hooks at runtime. |
+| `max_steps`  | uint64   | no       | Per-call Starlark step budget (also bounds the top-level body at load). Zero means use the default (1,000,000). |
+| `vars`       | object   | no       | Values exposed to the script as the frozen `config` dict: strings, numbers, booleans, `null`. |
 | `redact_keys`| string[] | no       | `vars` keys to hide from the `plugin_introspect` MCP tool.            |
 
-The legacy `protocol:` and `hooks:` fields no longer exist. A config that still carries them is rejected at startup with this error:
+A plugin script is at most 10 MiB. Plugins share one HTTP body limit, the top-level `plugin_max_body_size` (default 1 MiB): a hook is not called for an HTTP message with a larger or streamed body (see [plugin-data](plugin-data.md#body-fields)).
+
+A config error — an empty `path`, an `on_error` other than `"skip"` / `"abort"`, an empty `redact_keys` entry — makes proxy start fail whatever `on_error` says. The legacy `protocol:` and `hooks:` fields no longer exist. A config that still carries them is rejected at startup with this error:
 
 > `field hooks/protocol removed in RFC-001; use register_hook() in your script. See docs/rfc/plugin-migration.md`
 
@@ -94,7 +96,7 @@ There is no codec plugin section. The `codec_plugins` config key was removed at 
 
 ## Loading and reloading
 
-Plugins load once at proxy boot from `config.plugins`. To change the loaded set — add a plugin, remove one, edit a script — edit the config and restart the proxy. The proxy provides no runtime `reload`/`enable`/`disable` for plugins by design (RFC-001 §9.3 D2): plugin behavior is fixed at boot so resend, fuzz, and Macro fan-out are reproducible against a stable hook surface.
+Plugins load once at proxy boot from `config.plugins`. To change the loaded set — add a plugin, remove one, edit a script — edit the config and restart the proxy. The proxy provides no runtime `reload`/`enable`/`disable` for plugins by design (RFC-001 §9.3 D2): plugin behavior is fixed at boot so resend and fuzz runs are reproducible against a stable hook surface.
 
 The `plugin_introspect` MCP tool (read-only) lists the currently loaded plugins and their registered `(protocol, event, phase)` tuples. See [plugin_introspect](plugin_introspect.md).
 
@@ -102,13 +104,15 @@ The `plugin_introspect` MCP tool (read-only) lists the currently loaded plugins 
 
 Two state surfaces are available to hooks:
 
-- **Per-plugin volatile state** — `state.get` / `state.set` / etc. Survives plugin reloads, lost on process restart. Isolated per plugin.
-- **Per-plugin persistent store** — `store.get` / `store.set` / etc. Backed by SQLite when a database is configured. Survives process restarts.
+- **Per-plugin volatile state** — `state.get` / `state.set` / etc. Lives for the proxy process, lost on restart. Isolated per plugin.
+- **Per-plugin persistent store** — `store.get` / `store.set` / etc. Stored in the proxy's SQLite database, keyed by the plugin `name`. Survives process restarts.
 
 Two scoped dicts attach to each hook invocation:
 
-- `ctx.transaction_state` — per request/response transaction. For HTTP, scoped to one envelope (FlowID); for streaming protocols, scoped to the channel's lifetime (StreamID).
-- `ctx.stream_state` — per stream. Shared across all events on the same `(ConnID, StreamID)`.
+- `ctx.transaction_state` — for HTTP, scoped to one message (the request and its response are separate messages); for streaming protocols, scoped to the channel's lifetime.
+- `ctx.stream_state` — per stream. Shared across all events on the same `(ConnID, StreamID)`, including an HTTP request and its response.
+
+Both scoped dicts are shared by every plugin that hooks the same message or stream.
 
 See [Writing plugins](plugin-writing.md) for the full module surface.
 

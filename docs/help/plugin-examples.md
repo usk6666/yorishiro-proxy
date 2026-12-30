@@ -6,7 +6,7 @@ For the syntax of `register_hook`, the `msg` mutation API, and the sandbox modul
 
 ## Add an Authorization header on outbound HTTP
 
-Stamp `Authorization` onto every outbound HTTP request, including resends and Macro fan-outs. Registering at `phase="post_pipeline"` ensures the hook fires once per variant, after Transform — so the header is present whether the request originated from the wire, a `resend_http` MCP call, or a Macro.
+Stamp `Authorization` onto every outbound HTTP request, including resends and fuzz requests. Registering at `phase="post_pipeline"` makes the hook fire after Transform and on the requests the `resend_http` and `fuzz_http` MCP tools send — so the header is present whether the request came from the wire or from one of those tools.
 
 ```python
 def stamp_auth(msg, ctx):
@@ -32,7 +32,7 @@ Configuration:
 }
 ```
 
-`delete_first` is called before `append` so re-runs of this hook on the same envelope (which can happen when both pre and post phases are active for different plugins) do not stack duplicate headers.
+`delete_first` is called before `append` so the request carries exactly one `Authorization` header, whatever the client sent.
 
 ## Filter inbound WebSocket messages by content
 
@@ -102,24 +102,22 @@ Configuration:
 }
 ```
 
-`pre_pipeline` is the right phase for access-control checks — they should fire on the pristine wire-fresh request, before Transform rules or Macro variants observe it.
+`pre_pipeline` is the right phase for access-control checks — they fire on the request as received, before Intercept and Transform rules see it. The synthesized 401 is recorded as the flow's receive message, marked `synthetic`. Treat such a check as a testing aid, not an enforcement boundary: a request whose body exceeds `plugin_max_body_size` or is streamed is not handed to the hook (see [plugin-data](plugin-data.md#body-fields)), and a hook that raises or times out lets the message continue as if it had returned `CONTINUE` (see [plugins](plugins.md)); in both cases the request reaches the upstream unchanged.
 
-## Tag flows for grouping using `ctx.transaction_state`
+## Carry a value from the request to the response using `ctx.stream_state`
 
-`ctx.transaction_state` is a per-transaction KV: for HTTP, two hooks on the same envelope (a pre-phase and a post-phase invocation) share it; for streaming protocols, it spans the channel's lifetime. Use it to stash values on a request that a response hook then reads.
+`ctx.stream_state` is keyed on the connection and the stream, so an HTTP request and its response share it. (`ctx.transaction_state` does not work here: for HTTP it is scoped to one message, and the request and the response are different messages.) Use it to stash a value on a request that a response hook then reads.
 
 ```python
-def tag_request_start(msg, ctx):
-    # Stamp a per-flow correlation ID into transaction_state. Both this
-    # hook and tag_response below run on the same HTTP envelope (request
-    # and response respectively, sharing FlowID-keyed transaction_state).
+def tag_request(msg, ctx):
+    # Remember the request's correlation ID for its response.
     correlation = msg["headers"].get_first("X-Correlation-ID")
     if correlation == None:
         return None
-    ctx.transaction_state.set("correlation", correlation)
+    ctx.stream_state.set("tag_flow.correlation", correlation)
 
 def tag_response(msg, ctx):
-    correlation = ctx.transaction_state.get("correlation")
+    correlation = ctx.stream_state.get("tag_flow.correlation")
     if correlation == None:
         return None
     # Mirror the correlation header onto the response so the client sees it.
@@ -127,7 +125,7 @@ def tag_response(msg, ctx):
     msg["headers"].append("X-Correlation-ID", correlation)
     print("flow %s tagged" % correlation)
 
-register_hook("http", "on_request", tag_request_start, phase="pre_pipeline")
+register_hook("http", "on_request", tag_request, phase="pre_pipeline")
 register_hook("http", "on_response", tag_response, phase="post_pipeline")
 ```
 
@@ -141,7 +139,7 @@ Configuration:
 }
 ```
 
-The Layer releases the transaction scope at terminal-state transitions; after release, captured references read empty and writes silently drop. You don't need to clean up entries yourself.
+The scope is shared by every plugin that hooks the same stream, so the key carries the plugin name as a prefix. The Layer releases the stream scope when the stream ends; after release, captured references read empty and writes silently drop. You don't need to clean up entries yourself.
 
 ## See also
 
