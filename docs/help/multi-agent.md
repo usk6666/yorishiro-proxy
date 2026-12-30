@@ -22,7 +22,6 @@ By default, the HTTP MCP transport listens on a random port. For multi-agent set
       "args": [
         "server",
         "-stdio-mcp",
-        "-insecure",
         "-log-file", "/tmp/yorishiro-proxy.log",
         "-mcp-http-addr", "127.0.0.1:3000"
       ]
@@ -49,17 +48,18 @@ By default, the token is regenerated on each launch. To use a stable token that 
       "args": [
         "server",
         "-stdio-mcp",
-        "-insecure",
         "-log-file", "/tmp/yorishiro-proxy.log",
-        "-mcp-http-addr", "127.0.0.1:3000",
-        "-mcp-http-token", "my-shared-token"
-      ]
+        "-mcp-http-addr", "127.0.0.1:3000"
+      ],
+      "env": {
+        "YP_MCP_HTTP_TOKEN": "<token>"
+      }
     }
   }
 }
 ```
 
-You can also set the token via the `YP_MCP_HTTP_TOKEN` environment variable.
+Replace `<token>` with a random value of at least 32 characters, for example the output of `openssl rand -hex 32`; a shorter token logs a warning at startup. Pass it through `YP_MCP_HTTP_TOKEN` rather than `-mcp-http-token`: command-line arguments are visible to other local users in the process list.
 
 ## Bearer token authentication
 
@@ -70,7 +70,7 @@ All Streamable HTTP requests require a Bearer token in the `Authorization` heade
 Configure the second agent's MCP client to connect to the Streamable HTTP endpoint. The exact configuration depends on the MCP client, but the connection requires:
 
 - **URL**: `http://127.0.0.1:3000/mcp`
-- **Authorization**: `Bearer my-shared-token`
+- **Authorization**: `Bearer <token>`
 
 For Claude Code, you can configure a Streamable HTTP MCP server in `.mcp.json`:
 
@@ -81,7 +81,7 @@ For Claude Code, you can configure a Streamable HTTP MCP server in `.mcp.json`:
       "type": "streamable-http",
       "url": "http://127.0.0.1:3000/mcp",
       "headers": {
-        "Authorization": "Bearer my-shared-token"
+        "Authorization": "Bearer <token>"
       }
     }
   }
@@ -147,7 +147,7 @@ One common pattern is to divide testing responsibilities across agents:
 A security researcher uses the Web UI for visual inspection while an AI agent drives automated testing:
 
 1. The AI agent starts the proxy and captures traffic via MCP tools
-2. The researcher opens the Web UI at `http://127.0.0.1:3000/?token=my-shared-token` to browse flows visually
+2. The researcher opens the Web UI at `http://127.0.0.1:3000/?token=<token>` to browse flows visually
 3. The AI agent runs fuzz campaigns
 4. The researcher reviews results in the Fuzz page of the Web UI
 5. Both can use the Resender to replay interesting requests

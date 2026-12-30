@@ -18,7 +18,7 @@ HTTPS traffic intercepted through SOCKS5 is recorded with the `SOCKS5+HTTPS` pro
 
 ## Step 1: Start the SOCKS5 listener
 
-Start a dedicated SOCKS5 listener on port 1080:
+Start a listener on port 1080:
 
 ```json
 // proxy_start
@@ -27,7 +27,7 @@ Start a dedicated SOCKS5 listener on port 1080:
 }
 ```
 
-You can run the SOCKS5 listener alongside an HTTP proxy listener. yorishiro-proxy supports multiple listeners simultaneously:
+Every listener detects SOCKS5 from the client's first byte, so the same port also accepts HTTP proxy clients. To keep a separate HTTP proxy port as well, start a second listener under its own `name` (a call without `name` targets the `default` listener, and starting it twice fails):
 
 ```json
 // proxy_start
@@ -39,11 +39,12 @@ You can run the SOCKS5 listener alongside an HTTP proxy listener. yorishiro-prox
 ```json
 // proxy_start
 {
+  "name": "socks5",
   "listen_addr": "127.0.0.1:1080"
 }
 ```
 
-Now you have an HTTP proxy on port 8080 and a SOCKS5 proxy on port 1080, both feeding into the same flow store.
+Now you have listeners on ports 8080 and 1080, both feeding into the same flow store.
 
 ### With capture scope
 

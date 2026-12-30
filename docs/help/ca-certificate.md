@@ -13,6 +13,9 @@ On first startup, the CA certificate is automatically generated and saved to:
 
 No manual action is required to generate the CA -- it is created the first time yorishiro-proxy runs.
 
+> [!WARNING]
+> Once this CA is trusted, anyone holding `ca.key` can issue certificates your machine accepts for any site. Keep the key private: do not copy, commit or share it, and remove the trust when the assessment ends (see [Removing the CA trust](#removing-the-ca-trust)).
+
 > [!TIP]
 > Running `yorishiro-proxy install ca --trust` generates the CA certificate and registers it in your OS trust store automatically. On Linux it additionally registers the CA into the per-user NSSDB so Chromium and Firefox trust intercepted traffic out of the box (USK-857). You can skip the manual steps below.
 
@@ -62,6 +65,31 @@ Run the following command in an Administrator command prompt:
 
 ```cmd
 certutil -addstore "Root" %USERPROFILE%\.yorishiro-proxy\ca\ca.crt
+```
+
+## Removing the CA trust
+
+Undo the steps above when you no longer need interception. The CA's common name is `yorishiro-proxy CA`.
+
+macOS:
+
+```bash
+sudo security delete-certificate -c "yorishiro-proxy CA" \
+  /Library/Keychains/System.keychain
+```
+
+Linux (OS store, then the per-user NSSDB):
+
+```bash
+sudo rm /usr/local/share/ca-certificates/yorishiro-proxy.crt
+sudo update-ca-certificates --fresh
+certutil -d sql:"$HOME/.pki/nssdb" -D -n "yorishiro-proxy"
+```
+
+Windows (Administrator command prompt):
+
+```cmd
+certutil -delstore "Root" "yorishiro-proxy CA"
 ```
 
 ## Alternative: skip CA installation with playwright-cli
