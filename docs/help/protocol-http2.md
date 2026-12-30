@@ -1,18 +1,18 @@
 # HTTP/2
 
-yorishiro-proxy supports HTTP/2 in both cleartext (h2c) and TLS (h2) modes. The HTTP/2 Layer (`internal/layer/http2/`) operates per TCP connection: one Layer corresponds to one connection (or one TLS session over one TCP connection), and one Channel corresponds to one HTTP/2 stream — including server-pushed streams.
+yorishiro-proxy supports HTTP/2 over TLS (h2) and in cleartext (h2c, see [where h2c is supported](#h2c-cleartext-http2)). Each HTTP/2 stream on a connection is proxied and recorded separately.
 
-L7 structured view: yes. L4 raw bytes: yes. The Layer uses a custom frame engine and exposes an event-granular Channel, with a per-stream `BodyBuffer`.
+L7 structured view: yes. L4 raw bytes: yes. The proxy uses its own HTTP/2 frame engine.
 
 ## Custom frame engine
 
-The Layer uses its own HTTP/2 frame engine instead of `golang.org/x/net/http2`. This gives the proxy full frame-level control over connection management, header compression, and raw byte recording. The custom implementation consists of:
+The proxy uses its own HTTP/2 frame engine instead of `golang.org/x/net/http2`. This gives the proxy full frame-level control over connection management, header compression, and raw byte recording. The custom implementation consists of:
 
-- **Frame reader/writer** (`frame.Reader` / `frame.Writer`) -- reads and writes individual HTTP/2 frames with size enforcement per `SETTINGS_MAX_FRAME_SIZE`
-- **HPACK codec** (`hpack.Encoder` / `hpack.Decoder`) -- custom header compression and decompression per RFC 7541
-- **Transport** -- an HTTP/2 upstream transport with connection pooling (`internal/connector/transport/`) that reuses the same frame engine
+- **Frame reader/writer** -- reads and writes individual HTTP/2 frames with size enforcement per `SETTINGS_MAX_FRAME_SIZE`
+- **HPACK codec** -- custom header compression and decompression per RFC 7541
+- **Upstream connections** -- pooled upstream HTTP/2 connections that use the same frame engine (see [Upstream connection](#upstream-connection))
 
-Every frame read from the wire has its raw bytes preserved verbatim on `Envelope.Raw`, enabling both structured L7 views and raw L4 byte inspection.
+Every frame read from the wire has its raw bytes recorded verbatim, enabling both structured L7 views and raw L4 byte inspection.
 
 ## Frame types
 
@@ -55,10 +55,10 @@ Both client-to-proxy and proxy-to-upstream connections maintain independent HPAC
 
 The proxy is conservative about what it advertises so that it does not silently disagree with operator intent:
 
-- **`SETTINGS_ENABLE_PUSH`** -- omitted from `ServerRole` (RFC 9113 §7.2.2 makes the field meaningless from a server) and set to `0` on `ClientRole`. End-to-end server push is no longer recorded.
+- **`SETTINGS_ENABLE_PUSH`** -- omitted toward the client (RFC 9113 §7.2.2 makes the field meaningless from a server) and set to `0` toward the upstream. End-to-end server push is no longer recorded.
 - **`SETTINGS_ENABLE_CONNECT_PROTOCOL`** -- when an upstream advertises this in its SETTINGS, the proxy mirrors the value to clients so RFC 8441 extended `CONNECT` (the WebSocket-over-HTTP/2 bootstrap) keeps working end-to-end.
 - **`SETTINGS_MAX_HEADER_LIST_SIZE`** -- omitted when the value equals the default (the wire saves a `(k,v)` pair and stays bit-for-bit equivalent to a peer that never sent it).
-- **`SETTINGS_MAX_CONCURRENT_STREAMS`** -- defaults to **500** (raised from 100 in USK-862). Override per listener via [`proxy_start.max_concurrent_streams`](proxy_start.md) or globally via the [config file](config-file.md). Range `1..65535`.
+- **`SETTINGS_MAX_CONCURRENT_STREAMS`** -- defaults to **500**. Override per listener via [`proxy_start.max_concurrent_streams`](proxy_start.md) or globally via the [config file](config-file.md). Range `1..65535`.
 
 The proxy sends its own SETTINGS before it starts reading the peer's frames.
 
@@ -68,73 +68,58 @@ On the upstream (client-role) side, the connection preface follows the configure
 
 ### Connection-specific headers stripped on send
 
-When forwarding requests upstream the proxy strips the RFC 7540 §8.1.2.2 connection-specific headers (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, plus any `te` value other than `trailers`). This prevents accidentally re-emitting HTTP/1.1 hop-by-hop headers over an HTTP/2 connection.
+HTTP/2 forbids the HTTP/1.x connection-specific headers (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, and `te` with any value other than `trailers`; RFC 9113 §8.2.2). The proxy strips them from every HEADERS frame it sends, toward the upstream and toward the client alike, because a peer rejects a frame that carries them; the recorded message keeps the header and is marked with an anomaly so the attempt stays visible. A received HEADERS frame that carries one is recorded as received, with an anomaly — the proxy does not strip on receive.
 
 ## Raw frame recording
 
-Every HTTP/2 frame's raw bytes are preserved as they appear on the wire on `Envelope.Raw`. This follows the L7-first, L4-capable architecture principle — you get structured headers, methods, and bodies by default, but you can always access the exact bytes.
+Every HTTP/2 frame's raw bytes are preserved as they appear on the wire. This follows the L7-first, L4-capable architecture principle — you get structured headers, methods, and bodies by default, but you can always access the exact bytes.
 
 You can view raw bytes through:
 
 - The **query** tool with `resource: "flow"` — the `raw_bytes` field contains the wire-observed bytes
+- The **query** tool with `filter.wire_level: "h2-frame"` — frame-level overlay rows next to the request/response messages
 - The **WebUI Raw tab** — displays the hex dump of the wire-observed frames
 
 When a request is modified by an intercept rule, the proxy records two send messages: the original wire-observed bytes (variant `"original"`) and the modified version (variant `"modified"`). The original raw bytes are never altered.
 
-## Event-granular Channel
+## Body streaming
 
-The HTTP/2 Layer exposes the wire as discrete events through its Channel:
+HTTP/2 request and response bodies are streamed or read whole by the same rules as HTTP/1.x — see [Body streaming](protocol-http.md#body-streaming). A streamed body is forwarded as it arrives, each DATA frame as one DATA frame, trailers after it; when the upstream resets a streamed response mid-body, the client receives the DATA already received and then a reset with the upstream's error code. HTTP/2 differences for a body that is read whole:
 
-- `H2HeadersEvent` — initial HEADERS or trailer HEADERS frame (carrying the `END_STREAM` bit when applicable)
-- `H2DataEvent` — DATA frame payload
-- `H2TrailersEvent` — trailer HEADERS-after-DATA blocks
+- A buffered request over `max_body_size` is answered `413`, the request stream is then reset with `NO_ERROR`, nothing is sent upstream, and the stream is recorded with `failure_reason: "request_body_too_large"`.
+- A buffered response over `max_body_size` is not delivered: the client's stream is reset.
+- A buffered body is held in memory up to `body_spill_threshold`, then in a temp file under `body_spill_dir`; its recorded raw DATA bytes are capped by `max_record_body_size`.
 
-A Channel does **not** assume request/response pairing. Sequence is event-order, numbered from 0.
-
-Pipeline Steps that want to operate on full request/response pairs (e.g. intercept rules, transforms) are placed downstream of the **HTTPAggregator** (`internal/layer/httpaggregator/`), which folds the event stream into one `HTTPMessage` envelope per completed message. The connector's `dispatchH2Stream` helper picks between the aggregator and the [gRPC Layer](protocol-grpc.md) by peeking the first `H2HeadersEvent` for content-type.
-
-## Per-stream BodyBuffer
-
-DATA frames are aggregated into a reference-counted `BodyBuffer` before each `HTTPMessage` envelope is yielded. The buffer starts in memory and promotes to a temp file once the cumulative body size crosses `BodySpillThreshold` (default 10 MiB). Total size is capped by `MaxBodySize` (default 254 MiB). Exceeding the cap surfaces a `*layer.StreamError` with `Code=ErrorInternalError` and the reader emits `RST_STREAM(INTERNAL_ERROR)` for the offending stream.
+See [query](query.md#body-limits) for the full matrix.
 
 ## Flow control decoupled from Pipeline latency
 
-`WINDOW_UPDATE` frames are emitted at frame arrival, not after the Pipeline has finished processing the envelope. The Layer eagerly emits a `WINDOW_UPDATE` when the stream-level recv window has been consumed by ≥50% of the local `InitialWindowSize`, or when the connection-level recv window has been consumed by ≥50% of the initial 65535. This means an arbitrarily long Pipeline hold (e.g. waiting on intercept review) on one stream does **not** stall sibling streams sharing the same connection.
+Connection-level flow-control credit is returned to the peer as DATA arrives. Stream-level credit is returned as the stream's data is consumed, in batches of half the stream's initial window. A stream held by the Pipeline (for example waiting on intercept review) therefore stalls only itself: sibling streams on the same connection keep flowing.
 
 On the send side, DATA that is blocked by the peer's flow-control window is parked per stream instead of blocking the connection's writer, so one stalled stream does not hold up frames for other streams.
 
 ## Trailer support
 
-HTTP/2 trailers are fully supported. Trailers are sent as a HEADERS frame with the `END_STREAM` flag set, arriving after all DATA frames for a stream. The proxy records trailers in the flow's response message headers.
+HTTP/2 trailers are fully supported. Trailers are sent as a HEADERS frame with the `END_STREAM` flag set, arriving after all DATA frames for a stream. The proxy records them in the message's own `trailers` field, separate from its `headers`.
 
 This is particularly important for gRPC, which relies on trailers to carry `grpc-status` and `grpc-message`. See the [gRPC page](protocol-grpc.md) for details on trailer handling in gRPC flows.
 
 ## h2c (cleartext HTTP/2)
 
-Cleartext HTTP/2 connections are detected by the HTTP/2 connection preface — the string `PRI * HTTP/2.0\r\n` that clients send at the start of an h2c connection.
+Cleartext HTTP/2 with prior knowledge (the client starts with the connection preface `PRI * HTTP/2.0\r\n`) is proxied and recorded in these places:
 
-When the connector detects this preface in the peeked bytes, the ConnectionStack is built around the HTTP/2 Layer directly without any TLS Layer.
+- **Inside a CONNECT or SOCKS5 tunnel** — when the first bytes the client sends in the tunnel are the HTTP/2 preface, the tunnel is proxied as h2c (see [HTTPS MITM](protocol-https-mitm.md#connect-tunnel-flow)).
+- **`tcp_forwards` with `protocol: "http2"`** — a local port that speaks h2c (or h2 with `tls: true`) to a fixed upstream. See [proxy_start](proxy_start.md#tcp_forwards-object-optional).
 
-```json
-// proxy_start
-{
-  "listen_addr": "127.0.0.1:8080"
-}
-```
-
-Clients that support h2c can connect directly:
-
-```bash
-curl --http2-prior-knowledge http://127.0.0.1:8080/api/endpoint
-```
+On a transparent listener, h2c is relayed with metadata only (`route: h2c`, no payload bytes); see [proxy_start](proxy_start.md#transparent-mode-egress-gateway).
 
 ## h2 (HTTP/2 over TLS)
 
-HTTP/2 over TLS is handled through the HTTPS MITM tunnel. The TLS Layer (`internal/layer/tlslayer/`) terminates TLS on both the client and upstream sides; ALPN routing then chooses the HTTP/2 Layer when both peers agree on `h2`. See [HTTPS MITM](protocol-https-mitm.md) for the CONNECT + ALPN details.
+HTTP/2 over TLS is handled through HTTPS MITM. The proxy terminates TLS on both the client and upstream sides, forwards the client's ALPN offer to the upstream, and advertises back to the client only the protocol the upstream selected; the connection is proxied as HTTP/2 when that protocol is `h2`. See [HTTPS MITM](protocol-https-mitm.md#alpn-negotiation) for the details. In transparent mode, TLS that offers `h2` is intercepted the same way under the client's SNI.
 
 ## Extended CONNECT (WebSocket over HTTP/2)
 
-RFC 8441 extended `CONNECT` is supported in both directions. When a peer advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`, the proxy mirrors the setting to its counterparty so clients can negotiate `CONNECT` with `:protocol = "websocket"` end-to-end. Once the upgrade succeeds, the H2 Layer hands the post-swap stream to the [WebSocket Layer](protocol-websocket.md) and DATA frames flow as WebSocket frames thereafter -- the proxy orchestrates the per-stream sub-stack overlay so that hold/intercept and plugin hooks still receive `WSMessage` envelopes.
+RFC 8441 extended `CONNECT` is supported in both directions. When a peer advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`, the proxy mirrors the setting to its counterparty so clients can negotiate `CONNECT` with `:protocol = "websocket"` end-to-end. Once the upgrade succeeds, the stream carries [WebSocket](protocol-websocket.md) frames in its DATA frames, and they are recorded, intercepted and passed to plugin hooks as WebSocket messages.
 
 ## GOAWAY handling
 
@@ -152,28 +137,25 @@ On the client-facing side, a received `GOAWAY` only affects streams the proxy it
 
 ## Stream-level flow recording
 
-Unlike HTTP/1.x where each connection processes requests sequentially, HTTP/2 multiplexes multiple streams over a single connection. Each stream gets its own Channel and is recorded as a separate flow:
+Unlike HTTP/1.x where each connection processes requests sequentially, HTTP/2 multiplexes multiple streams over a single connection. Each stream is recorded as a separate flow:
 
-- Stream-level events flow as `H2HeadersEvent` / `H2DataEvent` / `H2TrailersEvent` envelopes through the per-stream Channel
-- Plain HTTP/2 traffic is folded into one `HTTPMessage` envelope per request/response by `internal/layer/httpaggregator/`
-- gRPC streams are handed to the [gRPC Layer](protocol-grpc.md) instead
-
-A single reader goroutine reads frames sequentially and dispatches them to per-stream assembler state stored in a connection-scoped map. A single writer goroutine drains write requests from a queue and serializes them to the wire. This single-writer design satisfies the HPACK encoder's sequential-encoding requirement (RFC 7541 §4.1) and avoids mid-frame interleaving.
+- Plain HTTP/2 traffic is recorded as one request message and one response message per stream
+- gRPC streams are recorded by the [gRPC](protocol-grpc.md) handling instead
 
 ## Request processing pipeline
 
-Each HTTP/2 stream's events are folded into `HTTPMessage` envelopes by the HTTPAggregator, and each envelope runs through the same Pipeline as HTTP/1.x:
+Each HTTP/2 request and response runs through the same Pipeline as HTTP/1.x:
 
 1. **HostScope / HTTPScope** -- target scope checks (Send direction)
 2. **Budget** -- diagnostic budget accounting
 3. **Safety** -- Input Filter on the request
 4. **PluginPre** -- `("http", "on_request" / "on_response")` hooks at `pre_pipeline`
-5. **Intercept** -- holds the envelope for review if a rule matches
+5. **Intercept** -- holds the request or response for review if a rule matches
 6. **Transform** -- auto-transform rules
 7. **PluginPost** -- the same hooks at `post_pipeline`
 8. **Record** -- stores the request/response, including the original and modified variants
 
-The envelope is then re-encoded and sent to the upstream (requests) or client (responses).
+The message is then re-encoded and sent to the upstream (requests) or client (responses).
 
 ## Differences from HTTP/1.x
 
@@ -181,34 +163,34 @@ The envelope is then re-encoded and sent to the upstream (requests) or client (r
 |--------|----------|--------|
 | Multiplexing | Sequential (one request at a time per connection) | Concurrent streams on a single connection |
 | Flow recording | One flow per request | One flow per stream |
-| Protocol detection | HTTP method prefix (`GET `, `POST `, etc.) | Connection preface (`PRI * HTTP/2.0`) or ALPN `h2` |
+| Protocol detection | HTTP method prefix (`GET `, `POST `, etc.) | ALPN `h2` after TLS; the connection preface (`PRI * HTTP/2.0`) inside a CONNECT / SOCKS5 tunnel or on a `tcp_forwards` `http2` port |
 | Header format | Text-based | Binary (HPACK compressed) |
-| Frame engine | N/A (custom parser, `net/http` not used in data path) | Custom frame engine + event-granular Channel |
-| Channel granularity | One `HTTPMessage` per request | Per-frame events folded into `HTTPMessage` by `httpaggregator/` |
+| Parser | Custom HTTP/1.x parser | Custom frame engine |
+| Raw view | Request / response wire bytes | Request / response wire bytes, plus `h2-frame` overlay rows |
 
 ## gRPC detection
 
-When the connector's `dispatchH2Stream` helper detects a `Content-Type: application/grpc` (or `application/grpc+proto`, `application/grpc+json`, etc.) on a stream by peeking the first `H2HeadersEvent`, it routes the Channel to the [gRPC Layer](protocol-grpc.md) instead of the aggregator. The stream is still carried by the HTTP/2 Layer, but envelopes surface as `GRPCStartMessage` / `GRPCDataMessage` / `GRPCEndMessage`.
+A stream whose request carries `Content-Type: application/grpc` (or `application/grpc+proto`, `application/grpc+json`, etc.) is handled as [gRPC](protocol-grpc.md): it is still carried over HTTP/2, but it is recorded as gRPC start, data and end messages.
 
 ## Upstream connection
 
-Upstream HTTP/2 connections live in `internal/connector/transport/`. The transport manages a connection pool keyed by `host:port` and supports:
+Upstream HTTP/2 connections are pooled per destination and TLS settings: streams share an upstream connection only when they go to the same host and port with the same SNI, ALPN, certificate verification, client certificate, CA bundle, TLS fingerprint profile and upstream proxy. Upstream connections support:
 
-- Standard `crypto/tls` connections
-- Custom TLS transports (e.g., uTLS fingerprint spoofing, mTLS)
-- Configurable dial timeouts (default 30 seconds)
+- Standard TLS and TLS fingerprint profiles (see [TLS fingerprinting](tls.md#tls-fingerprinting))
+- Client certificates (see [mTLS client certificates](tls.md#mtls-client-certificates))
+- Dial timeouts (default 30 seconds)
 
-The upstream Layer is pooled — its lifetime is independent of the client-facing stack — and the connector returns it to the pool (or evicts on failure) when the per-stack callback exits.
+A pooled upstream connection outlives the client connection that opened it and is reused by later client connections; a failed one is evicted.
 
 ## Limitations
 
 - **No h2c upgrade from HTTP/1.1** -- the proxy only supports h2c via the connection preface (`PRI`), not the HTTP/1.1 Upgrade mechanism
-- **Body size limits** -- the per-stream `BodyBuffer` enforces `MaxBodySize` (default 254 MiB); exceeding the cap surfaces a `*layer.StreamError` and emits `RST_STREAM(INTERNAL_ERROR)`
+- **Body size limits** -- a body that has to be read whole is limited by `max_body_size` (default 254 MiB); see [Body streaming](#body-streaming)
 - **No CONNECT-UDP** -- only TCP-based HTTP/2 is supported
 
 ## Related pages
 
-- [protocol-http](protocol-http.md) -- plaintext HTTP handling
+- [protocol-http](protocol-http.md) -- plaintext HTTP handling and [body streaming](protocol-http.md#body-streaming)
 - [protocol-https-mitm](protocol-https-mitm.md) -- TLS interception and ALPN negotiation
 - [protocol-grpc](protocol-grpc.md) -- gRPC protocol handling over HTTP/2
 - [protocol-grpc-web](protocol-grpc-web.md) -- gRPC-Web rides on HTTP/1.x or HTTP/2
