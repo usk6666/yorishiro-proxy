@@ -625,6 +625,12 @@ func TestRawPassthrough_NonListedTargetUsesL7Stack(t *testing.T) {
 	// TLS handshake (it fails the test on a handshake error or timeout).
 	tlsConn := connectThroughProxy(t, fl.Addr(), target)
 	defer tlsConn.Close()
+	// The client negotiated no ALPN, so the route waits for the first
+	// decrypted bytes (USK-1533): send the request the L7 route expects.
+	_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := tlsConn.Write([]byte("GET / HTTP/1.1\r\nHost: " + target + "\r\n\r\n")); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
 
 	select {
 	case l := <-topmost:

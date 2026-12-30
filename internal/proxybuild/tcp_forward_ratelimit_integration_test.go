@@ -296,10 +296,13 @@ func TestProxybuild_TCPForwardRateLimit_SharedBucketWithCONNECT(t *testing.T) {
 
 	// The CONNECT gate spends the per-host token when it answers 200,
 	// whether or not the tunnel goes on to dial.
-	_, _, line := connectStatus(t, proxyAddr, target)
+	cc, _, line := connectStatus(t, proxyAddr, target)
 	if !strings.HasPrefix(line, "HTTP/1.1 200") {
 		t.Fatalf("CONNECT status = %q, want 200", line)
 	}
+	// Close the tunnel at once: a client that stays silent would make it
+	// dial the target to see whether the server speaks first (USK-1533).
+	_ = cc.Close()
 	before := settleAccepts(accepts, 0, 300*time.Millisecond)
 
 	c := dialScopeForward(t, f.fwdAddr)

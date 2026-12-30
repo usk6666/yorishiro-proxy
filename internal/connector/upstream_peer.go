@@ -50,12 +50,17 @@ func proxyEndpoint(u *url.URL) string {
 
 // UpstreamProxyOf reports the upstream proxy conn was dialed through, as
 // "scheme://host:port" without credentials, or "" for a direct dial. It
-// sees through TLS (crypto/tls and uTLS both expose NetConn) and any other
-// wrapper that implements NetConn.
+// sees through TLS (crypto/tls and uTLS both expose NetConn), PeekConn
+// (the first-speaker race wraps the upstream leg in one, USK-1533) and any
+// other wrapper that implements NetConn.
 func UpstreamProxyOf(conn net.Conn) string {
 	for conn != nil {
 		if pc, ok := conn.(*proxiedConn); ok {
 			return pc.proxy
+		}
+		if pc, ok := conn.(*PeekConn); ok {
+			conn = pc.Conn
+			continue
 		}
 		nc, ok := conn.(interface{ NetConn() net.Conn })
 		if !ok {
