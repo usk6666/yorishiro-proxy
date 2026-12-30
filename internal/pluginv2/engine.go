@@ -23,14 +23,13 @@ import (
 // Reload, dispatch, and per-call thread management are intentionally not
 // part of USK-665. Subsequent N8 issues build them on top of the registry.
 type Engine struct {
-	mu         sync.RWMutex
-	registry   *Registry
-	plugins    []*loadedPlugin
-	states     map[string]*PluginState
-	stores     map[string]*PluginStore
-	db         *sql.DB
-	logger     *slog.Logger
-	shutdownFn ShutdownFunc
+	mu       sync.RWMutex
+	registry *Registry
+	plugins  []*loadedPlugin
+	states   map[string]*PluginState
+	stores   map[string]*PluginStore
+	db       *sql.DB
+	logger   *slog.Logger
 
 	// transactionStore and streamStore back ctx.transaction_state and
 	// ctx.stream_state respectively (USK-670 / RFC §9.3 D6). Lifetime is
@@ -128,14 +127,6 @@ func NewEngine(logger *slog.Logger) *Engine {
 // to find hooks at runtime.
 func (e *Engine) Registry() *Registry {
 	return e.registry
-}
-
-// SetShutdownFunc sets the callback proxy.shutdown(reason) calls. Must be
-// set before LoadPlugins to take effect for newly loaded plugins.
-func (e *Engine) SetShutdownFunc(fn ShutdownFunc) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.shutdownFn = fn
 }
 
 // SetDB attaches a SQLite connection that the predeclared "store" module
@@ -280,7 +271,6 @@ func (e *Engine) loadPlugin(ctx context.Context, cfg PluginConfig) error {
 		"crypto":        newCryptoModule(),
 		"config":        configDict,
 		"state":         newStateModule(e.ensureState(name)),
-		"proxy":         newProxyModule(e.shutdownFn),
 		"register_hook": e.registerHookBuiltin,
 	}
 	if e.db != nil {

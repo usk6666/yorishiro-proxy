@@ -193,7 +193,7 @@ register_hook("http", "on_request", h, phase="midpipeline")
 }
 
 func TestEngine_PredeclaredModulesAreAvailable(t *testing.T) {
-	// Acceptance criterion 5: state, crypto, store, proxy, action, config
+	// Acceptance criterion 5: state, crypto, store, action, config
 	// modules are usable. The store module requires a DB; this test
 	// covers everything except store. A separate test below covers store.
 	path := writeScript(t, `
@@ -216,9 +216,6 @@ def _check_modules():
     state.set("k", "v")
     if state.get("k") != "v": fail("state round-trip")
     state.delete("k")
-
-    # proxy module is callable surface only.
-    if proxy.shutdown == None: fail("proxy.shutdown missing")
 
     # config: predeclared dict from PluginConfig.Vars
     if config["region"] != "us-east": fail("config var missing")
