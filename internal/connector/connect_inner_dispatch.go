@@ -157,33 +157,17 @@ func BuildPlainH2CStack(
 		TargetHost: target,
 		// TLS intentionally nil: no handshake happened on the client side.
 	}
-	upstreamEnvCtx := WithUpstreamPeer(envelope.EnvelopeContext{
-		ConnID:     connID,
-		TargetHost: target,
-		// TLS intentionally nil: no handshake happened on the upstream side.
-	}, upstreamConn)
-
 	stack := NewConnectionStack(connID)
 
 	// USK-871: construct upstream first so we can sniff its
 	// SETTINGS_ENABLE_CONNECT_PROTOCOL value before building the
 	// client-facing ServerRole, mirroring it into our advertise.
-	upstreamLayer, err := http2.New(upstreamConn, connID+"/upstream", http2.ClientRole,
-		http2.WithScheme("http"),
-		http2.WithEnvelopeContext(upstreamEnvCtx),
-		http2.WithBodySpillDir(cfg.BodySpillDir),
-		http2.WithBodySpillThreshold(cfg.BodySpillThreshold),
-		http2.WithMaxBodySize(cfg.MaxBodySize),
-		http2.WithStateReleaser(cfg.PluginV2Engine),
-		// USK-1007: Firefox-shaped upstream H2 fingerprint when
-		// tls_fingerprint=firefox; no-op (Chrome shape) otherwise.
-		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprint()),
-	)
+	upstreamLayer, err := newPlainH2CUpstreamLayer(upstreamConn, connID, target, cfg)
 	if err != nil {
 		// http2.New already closed upstreamConn on failure; close the
 		// client conn to release resources.
 		_ = clientConn.Close()
-		return nil, fmt.Errorf("connector: BuildPlainH2CStack: upstream h2 layer: %w", err)
+		return nil, fmt.Errorf("connector: BuildPlainH2CStack: %w", err)
 	}
 
 	enableConnectProtocol := resolveEnableConnectProtocol(ctx, upstreamLayer, false, connID, target)
@@ -199,6 +183,34 @@ func BuildPlainH2CStack(
 	stack.PushUpstream(upstreamLayer)
 
 	return stack, nil
+}
+
+// newPlainH2CUpstreamLayer builds the upstream ClientRole HTTP/2 Layer of
+// a cleartext h2c stack on upstreamConn (prior knowledge; the client
+// preface goes out at construction). Its scheme "http" is what
+// RedialUpstreamH2 keys on to redial plain h2c (USK-1383). On error
+// http2.New has already closed upstreamConn.
+func newPlainH2CUpstreamLayer(upstreamConn net.Conn, connID, target string, cfg *BuildConfig) (*http2.Layer, error) {
+	upstreamEnvCtx := WithUpstreamPeer(envelope.EnvelopeContext{
+		ConnID:     connID,
+		TargetHost: target,
+		// TLS intentionally nil: no handshake happened on the upstream side.
+	}, upstreamConn)
+	l, err := http2.New(upstreamConn, connID+"/upstream", http2.ClientRole,
+		http2.WithScheme("http"),
+		http2.WithEnvelopeContext(upstreamEnvCtx),
+		http2.WithBodySpillDir(cfg.BodySpillDir),
+		http2.WithBodySpillThreshold(cfg.BodySpillThreshold),
+		http2.WithMaxBodySize(cfg.MaxBodySize),
+		http2.WithStateReleaser(cfg.PluginV2Engine),
+		// USK-1007: Firefox-shaped upstream H2 fingerprint when
+		// tls_fingerprint=firefox; no-op (Chrome shape) otherwise.
+		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprint()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upstream h2 layer: %w", err)
+	}
+	return l, nil
 }
 
 // BuildBytechunkStack constructs a ConnectionStack with a bytechunk Layer on

@@ -749,6 +749,7 @@ func (l *Layer) deliverEnvelope(ch *channel, env *envelope.Envelope, asm *eventA
 	if env.Context.ReceivedAt.IsZero() {
 		env.Context = l.envelopeContextWithTime()
 	}
+	l.captureFirstPeerHeaders(env)
 
 	select {
 	case <-ch.termDone:
@@ -969,6 +970,7 @@ func (l *Layer) handleReadError(err error) {
 // ReceivedAt timestamp.
 func (l *Layer) envelopeContextWithTime() envelope.EnvelopeContext {
 	c := l.opts.ctx
+	l.applyTargetHost(&c)
 	c.ReceivedAt = time.Now()
 	return c
 }

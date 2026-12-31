@@ -133,7 +133,7 @@ func (r *ForwardRouter) Retarget(ctx context.Context, stale *http1.Layer, target
 
 	conn, err := dialPlainUpstream(ctx, target, r.buildCfg)
 	if err != nil {
-		detail := "yorishiro-proxy: upstream dial failed"
+		detail := dialFailureDetail(err, "yorishiro-proxy: upstream dial failed")
 		if errors.Is(err, errUpstreamProxyRotation) {
 			logger.Warn("plain HTTP upstream proxy rotation failed; failing closed", "error", err)
 			detail = "yorishiro-proxy: upstream proxy rotation failed"

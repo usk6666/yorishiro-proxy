@@ -108,10 +108,38 @@ This is particularly important for gRPC, which relies on trailers to carry `grpc
 
 Cleartext HTTP/2 with prior knowledge (the client starts with the connection preface `PRI * HTTP/2.0\r\n`) is proxied and recorded in these places:
 
+- **Directly on the listener** — a client that opens a connection to the proxy's listener (not a transparent one) with the HTTP/2 preface is proxied as h2c, and the upstream leg is h2c too. See [Connecting to the listener directly](#connecting-to-the-listener-directly).
+- **On a transparent listener** — a redirected connection that opens with the HTTP/2 preface (`route: h2c`) is proxied as h2c to its original destination. See [below](#on-a-transparent-listener).
 - **Inside a CONNECT or SOCKS5 tunnel** — when the first bytes the client sends in the tunnel are the HTTP/2 preface, the tunnel is proxied as h2c (see [HTTPS MITM](protocol-https-mitm.md#connect-tunnel-flow)).
 - **`tcp_forwards` with `protocol: "http2"`** — a local port that speaks h2c (or h2 with `tls: true`) to a fixed upstream. See [proxy_start](proxy_start.md#tcp_forwards-object-optional).
 
-On a transparent listener, h2c is relayed with metadata only (`route: h2c`, no payload bytes); see [proxy_start](proxy_start.md#transparent-mode-egress-gateway).
+
+### Connecting to the listener directly
+
+An h2c client has no proxy setting of its own, so point its connection at the listener and keep the real host in the URL. With curl and a listener on `127.0.0.1:8080`:
+
+```bash
+curl --http2-prior-knowledge --connect-to example.com:80:127.0.0.1:8080 http://example.com/
+```
+
+How the upstream is chosen:
+
+- The first stream on the connection decides: its `:authority` (or, without one, its first `host` header), with port 80 when none is given. The proxy dials that host as h2c prior knowledge.
+- The second and later streams on the same connection go to that same upstream, whatever their own `:authority`; their `:authority` is relayed unchanged. To reach another host, open a new connection.
+- A first stream with no usable target (no `:authority` and no `host`, userinfo in the authority, an invalid port, or a classic `CONNECT`) is reset with `PROTOCOL_ERROR` and the connection is closed. Nothing is recorded.
+- A stream whose `:scheme` is not `http` is reset with `REFUSED_STREAM` before any of its bytes go upstream (the connection to the target is still opened), since the upstream leg is always cleartext. The stream is recorded with failure reason `h2c_scheme_not_relayable`.
+
+The connection passes the same entry checks as a [plain-HTTP forward proxy](protocol-http.md#forward-proxy-mode) request: the target scope and the rate limits (global and per-host), checked once per connection rather than per stream, and a later policy change that no longer admits the target closes the connection. A refused connection gets `:status 403` (scope) or `429` (rate limit) on its first stream, then GOAWAY, and is recorded as an error Stream with `tags.via: "h2c-forward"`; the target is never contacted. When the upstream cannot be reached, the first stream gets `:status 502` with body `yorishiro-proxy: upstream dial failed` and the failure is recorded; a target that is the proxy's own listener is not dialled and gets `:status 502` with body `yorishiro-proxy: target is this proxy's own listener`, recorded with `failure_reason: "upstream_is_own_listener"`. Every stream is still checked against the scope, as on any HTTP/2 connection: the pinned target with that stream's path, so path-scoped allow and deny rules apply per stream, and its own `:authority` and `host`. See [security](security.md) for the refusal details.
+
+### On a transparent listener
+
+On a [transparent listener](proxy_start.md#transparent-mode-egress-gateway), h2c is relayed L7 to the original destination and every stream is recorded as an HTTP/2 Stream (`protocol: "http"`, scheme `http`, `tags.original_dst`), with the full Pipeline (scope, safety, plugins, intercept, transform), so resend and fuzz work on it too.
+
+- Every stream of the connection goes to the original destination over one upstream h2c connection, whatever its `:authority`, which is relayed unchanged. A redial after the upstream's GOAWAY goes to the original destination too.
+- `:authority` (and any `host` header) is judged as a name, the way `Host` is on the transparent HTTP/1 route: on an original destination an IP allow admits, a denied name blocks its stream; otherwise the first stream's names must match an allow rule and resolve to the original destination (see [Target scope on a transparent listener](proxy_start.md#target-scope-on-a-transparent-listener)). Every later stream is checked the same way.
+- A first stream refused by the scope or the rate limit gets `:status 403` or `429`, then GOAWAY, and the target is never contacted; the refusal is recorded with `tags.via: "transparent"` and `tags.route: "h2c"`. A refused later stream gets `403`, and the others continue.
+- A stream whose `:scheme` is not `http` is reset with `REFUSED_STREAM` and recorded as `h2c_scheme_not_relayable`, as on the listener.
+- When the original destination cannot be reached, the client connection is reset without a response and recorded as `transparent_dial_failed`, as on every transparent route.
 
 ## h2 (HTTP/2 over TLS)
 

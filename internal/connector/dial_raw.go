@@ -154,8 +154,7 @@ func dialTCP(ctx context.Context, target string, upstreamProxy *url.URL, timeout
 	}
 
 	slog.Debug("connector: dialing direct", "target", target)
-	dialer := &net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", target)
+	conn, err := dialTCPGuarded(ctx, ctx, &net.Dialer{Timeout: timeout}, "tcp", target)
 	if err != nil {
 		return nil, fmt.Errorf("connector: dial %s: %w", target, err)
 	}

@@ -294,6 +294,10 @@ func (c *channel) pop() (ev queuedEvent, ok, closed bool) {
 	}
 	more := len(c.q) > 0 || c.recvClosed
 	c.qMu.Unlock()
+	if ev.env != nil {
+		// SetTargetHost may have run after this envelope was queued.
+		c.layer.applyTargetHost(&ev.env.Context)
+	}
 	if more {
 		// Keep a wake-up available for another waiter (DetachStream's
 		// drain taking over from a Next caller).

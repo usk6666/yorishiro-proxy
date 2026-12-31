@@ -43,6 +43,11 @@ type H2CHandlerConfig struct {
 // Pipeline wiring, session.RunSession invocation, and upstream Layer
 // cleanup. Keeping those concerns in the callback avoids an import cycle
 // between connector and pipeline/session — same pattern as OnStack.
+//
+// This is a test harness for Layer-level integration tests: the live
+// listener does not use it. The listener's h2c entry point is
+// NewH2CForwardHandler, which pins one upstream from the first stream
+// and serves the connection through OnHTTP2Stack (USK-1536).
 func NewH2CHandler(cfg H2CHandlerConfig) HandlerFunc {
 	logger := cfg.Logger
 	if logger == nil {

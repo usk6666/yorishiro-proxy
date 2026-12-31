@@ -69,3 +69,25 @@ func TestBlockedConnRecorder_Record(t *testing.T) {
 		})
 	}
 }
+
+// TestGateRefusalProtocolScheme: each refusing gate maps to the Stream
+// protocol / scheme of the exchange it refused. The listener h2c path is
+// a plain-HTTP exchange like the HTTP/1 forward.
+func TestGateRefusalProtocolScheme(t *testing.T) {
+	tests := []struct {
+		via, protocol, scheme string
+	}{
+		{via: "http1-forward", protocol: "http", scheme: "http"},
+		{via: "h2c-forward", protocol: "http", scheme: "http"},
+		{via: "connect", protocol: "http", scheme: ""},
+		{via: "socks5", protocol: "raw", scheme: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.via, func(t *testing.T) {
+			protocol, scheme := gateRefusalProtocolScheme(tt.via)
+			if protocol != tt.protocol || scheme != tt.scheme {
+				t.Errorf("gateRefusalProtocolScheme(%q) = (%q, %q), want (%q, %q)", tt.via, protocol, scheme, tt.protocol, tt.scheme)
+			}
+		})
+	}
+}

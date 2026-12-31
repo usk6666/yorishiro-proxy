@@ -16,12 +16,12 @@ const GateRefusalBlockedByRateLimit = "rate_limit"
 const GateRefusalBlockedByTargetScope = "target_scope"
 
 // GateRefusal describes a connection a connector-level gate (CONNECT,
-// plain-HTTP forward, SOCKS5) refused before any Layer or Envelope
+// plain-HTTP forward, SOCKS5, listener h2c) refused before any Layer or Envelope
 // existed (USK-1381). The refusal bytes have already been written to the
 // client when the callback runs.
 type GateRefusal struct {
-	// Via names the gate: "connect", "http1-forward" or "socks5" (the
-	// LiveConns labels of the same handlers).
+	// Via names the gate: "connect", "http1-forward", "socks5" or
+	// "h2c-forward" (the LiveConns labels of the same handlers).
 	Via string
 	// Target is the dial target host:port the gate checked, verbatim.
 	Target string

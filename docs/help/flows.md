@@ -217,7 +217,7 @@ Tags are key-value string pairs attached to a flow. They carry contextual inform
 | `terminated_by` | Layer (SSE/WS/H2) | Side that closed the stream (`"client"`, `"upstream"`) -- e.g. SSE-over-H2 mid-stream cancels record `terminated_by=client` (USK-903) |
 | `original_dst` | Transparent listener | Original destination `ip:port` of a redirected connection |
 
-`failure_reason` is a field of the flow, not a tag: a coarse classification of an `error` flow, such as `client_tls_error` (the client rejected the proxy's MITM certificate, e.g. CA not installed or pinned), `upstream_tls_error` (the proxy -> upstream handshake failed), `upstream_dial_failed`, or the request-head rejections `request_head_timeout`, `request_line_too_long`, `request_header_too_large`. See [query](query.md) for the full list.
+`failure_reason` is a field of the flow, not a tag: a coarse classification of an `error` flow, such as `client_tls_error` (the client rejected the proxy's MITM certificate, e.g. CA not installed or pinned), `upstream_tls_error` (the proxy -> upstream handshake failed), `upstream_dial_failed`, `upstream_is_own_listener` (a forward or h2c request named the proxy's own listener as its upstream), or the request-head rejections `request_head_timeout`, `request_line_too_long`, `request_header_too_large`. See [query](query.md) for the full list.
 
 ### Blocked flows
 

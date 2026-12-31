@@ -7,7 +7,7 @@ import (
 
 // UpstreamDialFailureReason is the FailureReason of the Stream recorded for
 // a plain (non-TLS) upstream dial that failed on the plain-HTTP forward,
-// CONNECT / SOCKS5 inner plaintext or tcp_forwards path. The entry point is
+// listener h2c, CONNECT / SOCKS5 inner plaintext or tcp_forwards path. The entry point is
 // told apart by tags.via. It is not a policy refusal, so BlockedBy stays
 // empty.
 const UpstreamDialFailureReason = "upstream_dial_failed"
@@ -16,8 +16,9 @@ const UpstreamDialFailureReason = "upstream_dial_failed"
 // failed before any Layer or Envelope existed. The client has already been
 // answered (502, or the connection closed) when the callback runs.
 type UpstreamDialFailure struct {
-	// Via names the entry point: "http1-forward", "connect" or "socks5"
-	// (the LiveConns labels of the same handlers).
+	// Via names the entry point: "http1-forward", "h2c-forward" (listener
+	// h2c prior knowledge), "connect" or "socks5" (the LiveConns labels of
+	// the same handlers).
 	Via string
 	// Target is the dial target host:port, verbatim.
 	Target string

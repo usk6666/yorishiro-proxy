@@ -185,6 +185,10 @@ func NewHTTP1ForwardHandler(cfg HTTP1ForwardHandlerConfig) HandlerFunc {
 	router := newForwardRouter(cfg, logger)
 
 	return func(ctx context.Context, pc *PeekConn) error {
+		// The request names its own upstream: refuse dialing the listener
+		// that accepted it, here and on every keep-alive switch or redial
+		// made under this ctx (USK-1540).
+		ctx = contextWithOwnListenerGuard(ctx)
 		connLogger := LoggerFromContext(ctx, logger)
 
 		// Step 1: Peek enough bytes to extract the absolute-form Request-URI
@@ -296,7 +300,7 @@ func NewHTTP1ForwardHandler(cfg HTTP1ForwardHandlerConfig) HandlerFunc {
 			connLogger.Debug("plain HTTP upstream dial failed", "error", derr)
 			LogUpstreamProxyFailure(ctx, connLogger, cfg.BuildCfg, "http1-forward", derr)
 			writeForwardErrorResponse(pc, 502, "Bad Gateway",
-				"yorishiro-proxy: upstream dial failed")
+				dialFailureDetail(derr, "yorishiro-proxy: upstream dial failed"))
 			reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, "http1-forward", target, pc.RemoteAddr(), innerProtocolHTTP.protocol, innerProtocolHTTP.scheme, derr)
 			return nil
 		}
