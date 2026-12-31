@@ -3,7 +3,7 @@
 // An HTTP/2 upstream that closes every connection right after accept (the
 // first connection and the stale redial alike) must not pin the client's
 // stream or its connection slot: the client gets RST_STREAM or a 502 in
-// bounded time, the Stream is recorded as an error, and the listener's
+// bounded time, every Stream ends (none is left active), and the listener's
 // active-connection count returns to zero.
 package proxybuild_test
 
