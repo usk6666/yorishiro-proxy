@@ -28,6 +28,7 @@ type h2cForwardSpy struct {
 	mu       sync.Mutex
 	targets  []string
 	failures []UpstreamDialFailure
+	gate     gateRefusalCapture
 }
 
 func (s *h2cForwardSpy) stackTargets() []string {
@@ -42,11 +43,18 @@ func (s *h2cForwardSpy) dialFailures() []UpstreamDialFailure {
 	return append([]UpstreamDialFailure(nil), s.failures...)
 }
 
-func startH2CForwardPeer(t *testing.T, timeout time.Duration) (*h2cForwardPeer, *h2cForwardSpy) {
+func startH2CForwardPeer(t *testing.T, timeout time.Duration, opts ...func(*H2CForwardHandlerConfig)) (*h2cForwardPeer, *h2cForwardSpy) {
+	t.Helper()
+	return startH2CForwardPeerCtx(t, timeout, func(ctx context.Context) context.Context { return ctx }, opts...)
+}
+
+// startH2CForwardPeerCtx is startH2CForwardPeer with the handler's ctx
+// passed through wrap.
+func startH2CForwardPeerCtx(t *testing.T, timeout time.Duration, wrap func(context.Context) context.Context, opts ...func(*H2CForwardHandlerConfig)) (*h2cForwardPeer, *h2cForwardSpy) {
 	t.Helper()
 	cliConn, srvConn := net.Pipe()
 	spy := &h2cForwardSpy{}
-	handler := NewH2CForwardHandler(H2CForwardHandlerConfig{
+	cfg := H2CForwardHandlerConfig{
 		BuildCfg: &BuildConfig{},
 		OnHTTP2Stack: func(_ context.Context, stack *ConnectionStack, _ *http2.Layer, _, _ *envelope.TLSSnapshot, target string) {
 			spy.mu.Lock()
@@ -58,8 +66,13 @@ func startH2CForwardPeer(t *testing.T, timeout time.Duration) (*h2cForwardPeer, 
 			spy.failures = append(spy.failures, f)
 			spy.mu.Unlock()
 		},
+		OnGateRefusal:  spy.gate.fn,
 		RequestTimeout: timeout,
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	handler := NewH2CForwardHandler(cfg)
 	p := &h2cForwardPeer{
 		conn:    cliConn,
 		wr:      frame.NewWriter(cliConn),
@@ -67,7 +80,7 @@ func startH2CForwardPeer(t *testing.T, timeout time.Duration) (*h2cForwardPeer, 
 		frames:  make(chan *frame.Frame, 64),
 		handler: make(chan error, 1),
 	}
-	ctx := ContextWithConnID(context.Background(), "h2c-fwd-test")
+	ctx := wrap(ContextWithConnID(context.Background(), "h2c-fwd-test"))
 	go func() { p.handler <- handler(ctx, NewPeekConn(srvConn)) }()
 	go func() {
 		defer close(p.frames)

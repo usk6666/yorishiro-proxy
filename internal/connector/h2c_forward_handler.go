@@ -39,6 +39,26 @@ type H2CForwardHandlerConfig struct {
 	// Nil closes the stack immediately.
 	OnHTTP2Stack OnHTTP2StackFunc
 
+	// Scope validates the pinned target against policy rules, with the
+	// plain-HTTP forward gate's check (forwardScopeCheck). Nil disables.
+	Scope *TargetScope
+
+	// RateLimiter checks the per-host rate limit once per connection,
+	// keyed on the pinned target's host. Nil disables.
+	RateLimiter *RateLimiter
+
+	// LiveConns, when non-nil, tracks every admitted connection under its
+	// pinned target so a policy change that no longer admits the target
+	// closes it (USK-1160).
+	LiveConns *LiveConns
+
+	// OnGateRefusal is invoked after a connection the scope gate (or
+	// LiveConns.Register's admission re-check) refused has been answered
+	// 403, or one the rate-limit gate refused has been answered 429, on
+	// its first stream (Via "h2c-forward"). Nil disables — the refusal is
+	// only logged.
+	OnGateRefusal OnGateRefusalFunc
+
 	// OnUpstreamDialFailure records a connection whose upstream dial
 	// failed (Via "h2c-forward"). Nil only logs.
 	OnUpstreamDialFailure OnUpstreamDialFailureFunc
