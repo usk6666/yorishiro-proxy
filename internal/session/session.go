@@ -209,6 +209,16 @@ type SessionOptions struct {
 	// that goes away while the upstream is idle would park the session
 	// until the upstream closes on its own.
 	onClientEnd func() io.Closer
+
+	// tunnelTarget / tunnelCheck, when tunnelCheck is non-nil, are the
+	// target of the HTTP/1 CONNECT whose upstream proxy's 2xx turned the
+	// exchange into a raw tunnel, and the check that admits it
+	// (Pipeline.ConnectTunnelAdmit, USK-1513). Set only by
+	// runUpgradeConnect; RefuseRawRelay attaches them to the live
+	// connection (LiveConnHandle.ResolveOpaqueWith), so a policy change
+	// that denies the tunnel target cuts the tunnel.
+	tunnelTarget string
+	tunnelCheck  connector.LiveConnAdmitFunc
 }
 
 // interceptReleaseEOFDefaultWindow is the canonical correlation window for
