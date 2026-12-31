@@ -649,6 +649,23 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 		Logger:            logger,
 	})
 
+	// USK-1536: listener h2c (prior knowledge). The connection has no
+	// proxy-level target: the handler pins the upstream from the first
+	// stream's :authority (else host) and every stream of the connection
+	// is relayed there over h2c, through the same per-stream dispatch as
+	// the h2 ALPN route. A stream whose :scheme is not http is refused
+	// after the pipeline (refuseNonHTTPScheme).
+	h2cForwardHandler := connector.NewH2CForwardHandler(connector.H2CForwardHandlerConfig{
+		BuildCfg:               deps.BuildConfig,
+		OnHTTP2Stack:           buildOnHTTP2StackWith(pH2, deps, logger, h2StackOptions{refuseNonHTTPScheme: true}),
+		OnUpstreamDialFailure:  onUpstreamDialFailure,
+		RequestTimeout:         deps.RequestTimeout,
+		RequestTimeoutProvider: wrapper.RequestTimeout,
+		// USK-1185: request_timeout_ms: 0 arms no first-HEADERS deadline.
+		RequestTimeoutDisabled: wrapper.RequestTimeoutDisabled,
+		Logger:                 logger,
+	})
+
 	flCfg := connector.FullListenerConfig{
 		Name:           listenerName,
 		Addr:           deps.ListenAddr,
@@ -658,13 +675,13 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 		OnCONNECT:      wrapper.wrapHandler(connectHandler),
 		OnSOCKS5:       wrapper.wrapHandler(socks5Handler),
 		OnHTTP1:        wrapper.wrapHandler(http1ForwardHandler),
+		OnHTTP2:        wrapper.wrapHandler(h2cForwardHandler),
 		// USK-1142: surface capacity rejections to the Manager-level
 		// aggregator (status + rate-capped audit Streams).
 		OnReject: rejectCallback(deps.ConnectionRejections),
-		// USK-710: OnHTTP1 wired for plain-HTTP forward proxy. OnHTTP2
-		// (h2c) and OnTCP (raw TCP forward) remain scaffold-deferred —
-		// the h2c entry point has no Linear issue today and TCP forward
-		// orchestration belongs to USK-711.
+		// USK-710: OnHTTP1 wired for plain-HTTP forward proxy; USK-1536:
+		// OnHTTP2 for listener h2c prior knowledge. OnTCP stays unset:
+		// TCP forwarding runs on its own listeners (tcp_forwards).
 	}
 	if transparent {
 		// USK-1316: a transparent listener routes every connection by its
@@ -1234,6 +1251,12 @@ func refuseForwardExchange(ctx context.Context, clientH1 *http1.Layer, opts sess
 // exit (handler-config-level guarantee), so this closure must not Close
 // upstreamH2; only the per-stream channels and the WaitGroup ordering matter.
 func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) connector.OnHTTP2StackFunc {
+	return buildOnHTTP2StackWith(p, deps, logger, h2StackOptions{})
+}
+
+// buildOnHTTP2StackWith is buildOnHTTP2Stack with per-route options (the
+// listener h2c route refuses a non-http :scheme, USK-1536).
+func buildOnHTTP2StackWith(p *pipeline.Pipeline, deps Deps, logger *slog.Logger, h2Opts h2StackOptions) connector.OnHTTP2StackFunc {
 	sessOpts := buildSessionOptions(deps, deps.ListenerName)
 	grpcOpts := connector.GRPCOptionsFromBuildConfig(deps.BuildConfig)
 	grpcwebOpts := connector.GRPCWebOptionsFromBuildConfig(deps.BuildConfig)
@@ -1386,6 +1409,9 @@ func buildOnHTTP2Stack(p *pipeline.Pipeline, deps Deps, logger *slog.Logger) con
 						return
 					}
 					dial := func(dctx context.Context, env *envelope.Envelope) (layer.Channel, error) {
+						if serr := h2Opts.checkScheme(env); serr != nil {
+							return nil, serr
+						}
 						upL, upCh, oerr := openUpstreamStreamWithRetry(
 							dctx, target, upstreamH2, chain, redialFn, logger,
 						)

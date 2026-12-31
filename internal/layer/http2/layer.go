@@ -356,6 +356,15 @@ type Layer struct {
 	shutdown     chan struct{}
 	shutdownOnce sync.Once
 
+	// firstHdr is the first peer HEADERS envelope (a copy), published by
+	// closing firstHdrCh once (FirstPeerHeaders, ServerRole only).
+	firstHdrOnce sync.Once
+	firstHdrCh   chan struct{}
+	firstHdr     *envelope.Envelope
+	// targetHost is the SetTargetHost override of the context template's
+	// TargetHost; nil means none.
+	targetHost atomic.Pointer[string]
+
 	// closeConnOnce makes netConn.Close single-owner: Close and the stall
 	// teardown (abortStalledWriter) both close it (USK-1418). closeConnErr
 	// is the result of that one Close.
@@ -441,7 +450,9 @@ func (l *Layer) releaseStreamState(streamID string) {
 // EnvelopeContextTemplate returns a copy of the EnvelopeContext template
 // stamped onto envelopes produced by this Layer.
 func (l *Layer) EnvelopeContextTemplate() envelope.EnvelopeContext {
-	return l.opts.ctx
+	c := l.opts.ctx
+	l.applyTargetHost(&c)
+	return c
 }
 
 // Scheme returns the HTTP scheme ("http" or "https") this Layer was built
@@ -768,6 +779,7 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		writerDone:         make(chan struct{}),
 		readerDone:         make(chan struct{}),
 		shutdown:           make(chan struct{}),
+		firstHdrCh:         make(chan struct{}),
 		windowUpdated:      make(chan struct{}, 1),
 		sched:              newWriteSched(),
 		nextClientStreamID: 1,
