@@ -2194,6 +2194,7 @@ var httpAnomalyKeys = map[envelope.AnomalyType]string{
 	envelope.AnomalyRawHeaderTruncated:    "http_anomaly_raw_header_truncated",
 	envelope.AnomalyBodyTooLarge:          "http_anomaly_body_too_large",
 	envelope.AnomalyProxyContinue:         "http_anomaly_proxy_continue",
+	envelope.AnomalyLeadingEmptyLines:     "http_anomaly_leading_empty_lines",
 	// HTTP/2 receive-side anomalies emitted by the aggregator on parse.
 	envelope.H2DuplicatePseudoHeader:    "http_anomaly_h2_duplicate_pseudo_header",
 	envelope.H2PseudoHeaderAfterRegular: "http_anomaly_h2_pseudo_header_after_regular",

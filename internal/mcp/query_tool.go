@@ -648,6 +648,7 @@ var flowMetadataAnomalyKeyToType = map[string]string{
 	"http_anomaly_raw_header_truncated":    string(envelope.AnomalyRawHeaderTruncated),
 	"http_anomaly_body_too_large":          string(envelope.AnomalyBodyTooLarge),
 	"http_anomaly_proxy_continue":          string(envelope.AnomalyProxyContinue),
+	"http_anomaly_leading_empty_lines":     string(envelope.AnomalyLeadingEmptyLines),
 	// HTTP/2 receive-side anomalies.
 	"http_anomaly_h2_duplicate_pseudo_header":      string(envelope.H2DuplicatePseudoHeader),
 	"http_anomaly_h2_pseudo_header_after_regular":  string(envelope.H2PseudoHeaderAfterRegular),
