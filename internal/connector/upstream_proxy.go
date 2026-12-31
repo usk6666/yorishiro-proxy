@@ -215,8 +215,7 @@ func dialViaHTTPProxy(ctx context.Context, proxyURL *url.URL, targetAddr string,
 		return &UpstreamProxyError{Proxy: proxyEndpoint(proxyURL), Target: targetAddr, StatusCode: status, Err: err}
 	}
 
-	dialer := &net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", proxyURL.Host)
+	conn, err := dialTCPGuarded(ctx, ctx, &net.Dialer{Timeout: timeout}, "tcp", proxyURL.Host)
 	if err != nil {
 		return nil, hopErr(fmt.Errorf("dial HTTP proxy %s: %w", proxyURL.Host, err), 0)
 	}

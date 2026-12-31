@@ -124,6 +124,10 @@ func NewH2CForwardHandler(cfg H2CForwardHandlerConfig) HandlerFunc {
 	}
 
 	return func(ctx context.Context, pc *PeekConn) error {
+		// Each stream names its own upstream: refuse dialing the listener
+		// that accepted the connection, including the redials made under
+		// this ctx (USK-1540).
+		ctx = contextWithOwnListenerGuard(ctx)
 		connLogger := LoggerFromContext(ctx, logger).With("via", h2cForwardVia)
 		connID := ConnIDOrGenerate(ctx)
 
@@ -166,7 +170,7 @@ func NewH2CForwardHandler(cfg H2CForwardHandlerConfig) HandlerFunc {
 				connLogger.Debug("h2c upstream dial failed", "error", derr)
 				LogUpstreamProxyFailure(ctx, connLogger, bc, h2cForwardVia, derr)
 			}
-			answerH2CFirstStream(ctx, clientLayer, 502, h2cDialFailureBody)
+			answerH2CFirstStream(ctx, clientLayer, 502, dialFailureDetail(derr, h2cDialFailureBody))
 			reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, h2cForwardVia, target, pc.RemoteAddr(), innerProtocolHTTP.protocol, innerProtocolHTTP.scheme, derr)
 			_ = clientLayer.Close()
 			return nil

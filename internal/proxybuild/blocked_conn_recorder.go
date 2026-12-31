@@ -2,6 +2,7 @@ package proxybuild
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -159,19 +160,24 @@ func gateRefusalProtocolScheme(via string) (protocol, scheme string) {
 // dial-failure hook (plain-HTTP forward, CONNECT / SOCKS5 inner
 // plaintext). The Stream's FailureReason is
 // connector.UpstreamDialFailureReason with no BlockedBy (a failed dial is
-// not a policy refusal); its tags are via, target and the verbatim dial
+// not a policy refusal), or connector.OwnListenerFailureReason when the
+// target was the accepting listener itself (USK-1540); its tags are via, target and the verbatim dial
 // error. A nil recorder yields a nil callback, so the handlers only log.
 func upstreamDialFailureCallback(r *blockedConnRecorder) connector.OnUpstreamDialFailureFunc {
 	if r == nil {
 		return nil
 	}
 	return func(ctx context.Context, f connector.UpstreamDialFailure) {
+		reason := connector.UpstreamDialFailureReason
+		if errors.Is(f.Err, connector.ErrDialOwnListener) {
+			reason = connector.OwnListenerFailureReason
+		}
 		r.record(ctx, blockedConn{
 			Protocol:      f.Protocol,
 			Scheme:        f.Scheme,
 			ClientAddr:    f.ClientAddr,
 			ScopeHost:     f.Host,
-			FailureReason: connector.UpstreamDialFailureReason,
+			FailureReason: reason,
 			Tags: map[string]string{
 				"via":    f.Via,
 				"target": f.Target,
