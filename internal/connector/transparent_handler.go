@@ -132,6 +132,12 @@ type TransparentHandlerConfig struct {
 	// returned to the pool by the handler). Nil closes the stack.
 	OnStack      OnStackFunc
 	OnHTTP2Stack OnHTTP2StackFunc
+	// OnH2CStack runs the session of the h2c route's stack (USK-1539): a
+	// cleartext client ServerRole Layer and an h2c upstream Layer to the
+	// original destination. It must refuse a stream whose :scheme is not
+	// "http" (OnHTTP2Stack, the TLS MITM callback, relays https). Nil
+	// closes the stack.
+	OnH2CStack OnHTTP2StackFunc
 	// RateLimiter applies the Policy / Agent rate limits per connection at
 	// admission, after the scope gate, keyed by the original-destination
 	// IP (USK-1374). Nil (or no limits configured) admits every
