@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,6 +67,7 @@ func TestDocsTool_RegisteredInToolsList(t *testing.T) {
 		"docs()",
 		`docs(topic=`,
 		`section=`,
+		`docs(search=`,
 		"Prefer this over guessing parameter syntax",
 	} {
 		if !strings.Contains(tool.Description, phrase) {
@@ -75,11 +77,148 @@ func TestDocsTool_RegisteredInToolsList(t *testing.T) {
 	}
 
 	// Every topic name must be discoverable from the Description alone, so
-	// an agent never needs a second round trip to learn they exist.
+	// an agent never needs a second round trip to learn they exist. The
+	// name must stand as a word of its own: protocol-http inside
+	// protocol-http2 does not count.
 	for _, topic := range DocsIndex() {
-		if !strings.Contains(tool.Description, topic.Name) {
+		if !docsTopicNamed(tool.Description, topic.Name) {
 			t.Errorf("docs Description does not name topic %q", topic.Name)
 		}
+	}
+}
+
+// docsTopicNamed reports whether s names topic as a whole word: not
+// preceded or followed by a letter, digit, "_" or "-".
+func docsTopicNamed(s, topic string) bool {
+	re := regexp.MustCompile(`(^|[^\w-])` + regexp.QuoteMeta(topic) + `([^\w-]|$)`)
+	return re.MatchString(s)
+}
+
+func TestDocsTopicNamed(t *testing.T) {
+	for _, tc := range []struct {
+		s, topic string
+		want     bool
+	}{
+		{"topics protocol-http, protocol-http2", "protocol-http", true},
+		{"topics protocol-http2 and sse", "protocol-http", false},
+		{"plugin-hooks", "plugins", false},
+		{"(proxy_start, query)", "proxy_start", true},
+		{"proxy_start_x", "proxy_start", false},
+		{"call docs()", "docs", true},
+	} {
+		if got := docsTopicNamed(tc.s, tc.topic); got != tc.want {
+			t.Errorf("docsTopicNamed(%q, %q) = %v, want %v", tc.s, tc.topic, got, tc.want)
+		}
+	}
+}
+
+// docsSiteTopics are the topics moved in from the former documentation
+// site (USK-1101), in index order. They are listed in the index by name and
+// description only (CompactIndex), so the index stays within budget.
+var docsSiteTopics = []string{
+	"config-file", "tls", "upstream-proxy", "codecs", "flows", "ca-certificate",
+	"multi-agent", "proxychains", "mcp-prompts",
+	"plugins", "plugin-writing", "plugin-hooks", "plugin-data", "plugin-examples",
+	"protocol-http", "protocol-https-mitm", "protocol-http2", "protocol-grpc",
+	"protocol-grpc-web", "protocol-websocket", "protocol-sse", "protocol-raw-tcp", "protocol-socks5",
+}
+
+// docsIndexTokenBudget is the most the rendered docs() index may cost, in
+// chars/4 tokens. The index is what an agent reads first; past this size it
+// costs more than the document it is looking for.
+const docsIndexTokenBudget = 4500
+
+// docsIndexEntries splits a rendered index into its topic entries, keyed by
+// topic name. Each value is the entry text from "- **name**" up to the next
+// entry.
+func docsIndexEntries(t *testing.T, body string) map[string]string {
+	t.Helper()
+	out := make(map[string]string)
+	parts := strings.Split(body, "\n- **")
+	for _, p := range parts[1:] {
+		name, _, ok := strings.Cut(p, "**")
+		if !ok {
+			t.Fatalf("malformed index entry %q", p)
+		}
+		out[name] = p
+	}
+	return out
+}
+
+// TestDocsIndex_SiteTopicsAreCompact: the 23 topics moved from the former
+// documentation site are registered after docs, in order, and each one's
+// index entry is its name and description with no sections: line. The
+// topics that were there before keep their sections.
+func TestDocsIndex_SiteTopicsAreCompact(t *testing.T) {
+	topics := DocsIndex()
+	if len(topics) != 46 {
+		t.Fatalf("DocsIndex has %d topics, want 46", len(topics))
+	}
+	var names []string
+	for _, tp := range topics {
+		names = append(names, tp.Name)
+	}
+	docsAt := -1
+	for i, n := range names {
+		if n == "docs" {
+			docsAt = i
+		}
+	}
+	if docsAt < 0 {
+		t.Fatal("docs topic missing from the index")
+	}
+	if got, want := strings.Join(names[docsAt+1:], ","), strings.Join(docsSiteTopics, ","); got != want {
+		t.Errorf("topics after docs = %s\nwant %s", got, want)
+	}
+
+	site := make(map[string]bool, len(docsSiteTopics))
+	for _, n := range docsSiteTopics {
+		site[n] = true
+	}
+	entries := docsIndexEntries(t, renderDocsIndex())
+	for _, tp := range topics {
+		entry, ok := entries[tp.Name]
+		if !ok {
+			t.Errorf("index has no entry for %q", tp.Name)
+			continue
+		}
+		if tp.CompactIndex != site[tp.Name] {
+			t.Errorf("topic %q: CompactIndex = %v, want %v", tp.Name, tp.CompactIndex, site[tp.Name])
+		}
+		if len(tp.Sections) == 0 {
+			t.Errorf("topic %q has no H2 sections; DocsTopic.Sections is populated for every topic", tp.Name)
+		}
+		hasSections := strings.Contains(entry, "  sections: ")
+		if site[tp.Name] && hasSections {
+			t.Errorf("compact topic %q has a sections: line in the index:\n%s", tp.Name, entry)
+		}
+		if !site[tp.Name] && !hasSections {
+			t.Errorf("topic %q lost its sections: line in the index:\n%s", tp.Name, entry)
+		}
+	}
+}
+
+// TestDocsIndex_WithinTokenBudget: the rendered index stays within
+// docsIndexTokenBudget chars/4 tokens.
+func TestDocsIndex_WithinTokenBudget(t *testing.T) {
+	body := renderDocsIndex()
+	if got := len(body) / docsTokenCharsPerToken; got > docsIndexTokenBudget {
+		t.Errorf("docs() index is ~%d tokens (%d chars / %d), budget %d", got, len(body), docsTokenCharsPerToken, docsIndexTokenBudget)
+	}
+}
+
+// TestRenderDocsIndexEntries_Compact pins the shared entry renderer on
+// synthetic topics: a compact topic gets no sections: line even when it has
+// sections, a full one does.
+func TestRenderDocsIndexEntries_Compact(t *testing.T) {
+	got := RenderDocsIndexEntries([]DocsTopic{
+		{Name: "full", Description: "Full one.", EstTokens: 10, Sections: []string{"A", "B"}},
+		{Name: "small", Description: "Small one.", EstTokens: 20, Sections: []string{"C"}, CompactIndex: true},
+	})
+	want := "\n- **full** (~10 tok) — Full one.\n  sections: A | B\n" +
+		"\n- **small** (~20 tok) — Small one.\n"
+	if got != want {
+		t.Errorf("RenderDocsIndexEntries =\n%q\nwant\n%q", got, want)
 	}
 }
 
@@ -105,10 +244,14 @@ func TestDocsTool_IndexListsEveryTopic(t *testing.T) {
 		if topic.EstTokens <= 0 {
 			t.Errorf("topic %q has est_tokens = %d, want > 0", topic.Name, topic.EstTokens)
 		}
-		// Every help document has at least one H2, so every index entry
-		// must carry a section list.
+		// Every help document has at least one H2, so every topic has a
+		// section list. A CompactIndex topic is listed by name and
+		// description only, so only the others must show theirs.
 		if len(topic.Sections) == 0 {
 			t.Errorf("topic %q has no H2 sections", topic.Name)
+		}
+		if topic.CompactIndex {
+			continue
 		}
 		for _, sec := range topic.Sections {
 			if !strings.Contains(body, sec) {
@@ -134,7 +277,7 @@ func TestDocsTool_IndexListsEveryTopic(t *testing.T) {
 func TestDocsTool_IndexOmitsH3Sections(t *testing.T) {
 	// The index carries H2 names only: an H2+H3 index measured larger than
 	// simply reading the biggest document, which would defeat its purpose.
-	// help_macro.md's "Encoder chain" is an H3 and must not appear.
+	// docs/help/macro.md's "Encoder chain" is an H3 and must not appear.
 	cs := setupResourceTestSession(t)
 	body := callDocsOK(t, cs, map[string]any{})
 	if strings.Contains(body, "Encoder chain") {
@@ -145,9 +288,9 @@ func TestDocsTool_IndexOmitsH3Sections(t *testing.T) {
 func TestDocsTool_FullDocument(t *testing.T) {
 	cs := setupResourceTestSession(t)
 
-	want, err := resourcesFS.ReadFile("resources/help_macro.md")
+	want, err := resourcesFS.ReadFile("macro.md")
 	if err != nil {
-		t.Fatalf("read embedded help_macro.md: %v", err)
+		t.Fatalf("read embedded docs/help/macro.md: %v", err)
 	}
 
 	got := callDocsOK(t, cs, map[string]any{"topic": "macro"})
@@ -186,7 +329,7 @@ func TestDocsTool_AcceptanceCriterion(t *testing.T) {
 		}
 	}
 	// ...and must stop at the next same-level heading. "## Variable
-	// substitution syntax" is the last H2 in help_macro.md, so instead
+	// substitution syntax" is the last H2 in docs/help/macro.md, so instead
 	// assert the section is a strict, contiguous substring of the document.
 	if !strings.Contains(full, strings.TrimRight(section, "\n")) {
 		t.Error("section is not a contiguous substring of the full document")
@@ -250,7 +393,7 @@ func TestDocsSection_Matching(t *testing.T) {
 }
 
 func TestDocsSection_StopsAtSameLevelHeading(t *testing.T) {
-	// help_macro.md "## Actions" is followed by "## Usage Examples"; the
+	// docs/help/macro.md "## Actions" is followed by "## Usage Examples"; the
 	// slice must include the H3 children of Actions but stop before the
 	// next H2.
 	body, err := DocsSection("macro", "Actions")
@@ -266,7 +409,7 @@ func TestDocsSection_StopsAtSameLevelHeading(t *testing.T) {
 }
 
 func TestDocsSection_DuplicateHeadingReturnsFirstWithNote(t *testing.T) {
-	// help_configure.md has "## Usage Examples" twice. Erroring on a
+	// docs/help/configure.md has "## Usage Examples" twice. Erroring on a
 	// correctly-spelled section would block the agent, so the first match is
 	// returned with a note.
 	body, err := DocsSection("configure", "Usage Examples")
@@ -294,7 +437,7 @@ func TestDocsSection_DuplicateHeadingReturnsFirstWithNote(t *testing.T) {
 		}
 	}
 	if n < 2 {
-		t.Fatalf("fixture drift: help_configure.md now has %d 'Usage Examples' headings, want >= 2", n)
+		t.Fatalf("fixture drift: docs/help/configure.md now has %d 'Usage Examples' headings, want >= 2", n)
 	}
 	if !strings.Contains(body, "(note: "+strconv.Itoa(n)+" sections") {
 		t.Errorf("note does not report the real duplicate count %d:\n%s", n, body)
@@ -344,7 +487,7 @@ func TestDocsTool_UnknownSectionListsOutline(t *testing.T) {
 }
 
 func TestDocsBody_SectionWithoutTopic(t *testing.T) {
-	_, err := docsBody("", "Parameters")
+	_, err := docsBody("", "Parameters", "")
 	if err == nil {
 		t.Fatal("docsBody(\"\", \"Parameters\") succeeded, want an error")
 	}
@@ -359,7 +502,7 @@ func TestDocsBody_EmptySectionReturnsWholeDocument(t *testing.T) {
 		t.Fatalf("DocsDocument: %v", err)
 	}
 	for _, section := range []string{"", "   "} {
-		got, err := docsBody("proxy_stop", section)
+		got, err := docsBody("proxy_stop", section, "")
 		if err != nil {
 			t.Fatalf("docsBody(proxy_stop, %q): %v", section, err)
 		}
@@ -375,19 +518,28 @@ func TestDocsBody_EmptySectionReturnsWholeDocument(t *testing.T) {
 // 20 KB document twice, JSON-escaped.
 func TestDocsTool_ReturnsSingleTextContent(t *testing.T) {
 	cs := setupResourceTestSession(t)
-	res := callDocs(t, cs, map[string]any{"topic": "proxy_stop"})
-	if res.IsError {
-		t.Fatalf("docs failed: %s", textContent(res))
-	}
-	if len(res.Content) != 1 {
-		t.Fatalf("Content length = %d, want 1", len(res.Content))
-	}
-	if _, ok := res.Content[0].(*gomcp.TextContent); !ok {
-		t.Fatalf("Content[0] type = %T, want *mcp.TextContent", res.Content[0])
-	}
-	if res.StructuredContent != nil {
-		raw, _ := json.Marshal(res.StructuredContent)
-		t.Errorf("StructuredContent is set (%d bytes); the document would ship twice", len(raw))
+	for _, args := range []map[string]any{
+		{"topic": "proxy_stop"},
+		{"search": "blocked_by"},
+	} {
+		res := callDocs(t, cs, args)
+		if res.IsError {
+			t.Fatalf("docs(%v) failed: %s", args, textContent(res))
+		}
+		if len(res.Content) != 1 {
+			t.Fatalf("docs(%v) Content length = %d, want 1", args, len(res.Content))
+		}
+		tc, ok := res.Content[0].(*gomcp.TextContent)
+		if !ok {
+			t.Fatalf("docs(%v) Content[0] type = %T, want *mcp.TextContent", args, res.Content[0])
+		}
+		if tc.Text == "" {
+			t.Errorf("docs(%v) returned an empty text block", args)
+		}
+		if res.StructuredContent != nil {
+			raw, _ := json.Marshal(res.StructuredContent)
+			t.Errorf("docs(%v) StructuredContent is set (%d bytes); the document would ship twice", args, len(raw))
+		}
 	}
 }
 

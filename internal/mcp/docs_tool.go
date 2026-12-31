@@ -3,7 +3,7 @@
 //
 // # Why a tool and not just a resource
 //
-// The help documents in internal/mcp/resources/ have always been registered
+// The help documents in docs/help/ have always been registered
 // as MCP resources (yorishiro://help/<topic>). In practice that is a dead
 // end: Claude Code and most other MCP hosts never fetch a resource unless a
 // human explicitly selects it, so an agent that needs the reference has no
@@ -13,7 +13,7 @@
 //
 // tools/list, by contrast, is always in the model's context. The docs tool is
 // therefore an additional entrance to the same single source of truth — the
-// embedded resources/*.md files reached via helpResources — not a second copy
+// embedded docs/help/*.md files reached via helpResources — not a second copy
 // and not a replacement. registerResources() still registers every document
 // as a resource for backward compatibility.
 package mcp
@@ -54,6 +54,11 @@ type DocsTopic struct {
 	// Sections lists the document's H2 heading texts in document order. Any
 	// entry is a valid section= argument.
 	Sections []string
+	// CompactIndex lists the topic in the rendered index by name and
+	// description only, without its sections: line, to keep the index
+	// within its token budget. Sections is populated either way, and the
+	// unknown-section error still lists the outline.
+	CompactIndex bool
 }
 
 // docsRegistry is the immutable, lazily-built view of helpResources used by
@@ -101,10 +106,11 @@ func buildDocsRegistry() *docsRegistry {
 		reg.order = append(reg.order, rd.topic)
 		reg.files[rd.topic] = rd.filename
 		reg.topics[rd.topic] = DocsTopic{
-			Name:        rd.topic,
-			Description: rd.description,
-			EstTokens:   len(doc) / docsTokenCharsPerToken,
-			Sections:    docsH2Sections(doc),
+			Name:         rd.topic,
+			Description:  rd.description,
+			EstTokens:    len(doc) / docsTokenCharsPerToken,
+			Sections:     docsH2Sections(doc),
+			CompactIndex: rd.compactIndex,
 		}
 	}
 	return reg
@@ -175,16 +181,28 @@ slug — docs(topic="macro", section="Variable substitution syntax") and
 docs(topic="macro", section="variable-substitution-syntax") are equivalent, and matching is
 case-insensitive. Requesting a section also returns its sub-sections.
 
+To find a word that is not in this index, search every document's body with
+docs(search="<term>"); add topic to search one document (section cannot be combined).
+A topic listed without a sections: line still has sections: an unknown section returns its headings.
+
 est_tokens is a chars/4 heuristic, not a tokenizer count.
 `
 
 // renderDocsIndex formats the topic index as markdown for the tool response.
 func renderDocsIndex() string {
+	return docsIndexHeader + RenderDocsIndexEntries(DocsIndex())
+}
+
+// RenderDocsIndexEntries formats index entries, one bullet per topic: name,
+// estimated tokens and description, then a sections: line unless the topic
+// is CompactIndex. It is shared by the MCP index and the CLI index
+// (cmd/yorishiro-proxy), which differ only in their header, so the two
+// cannot drift.
+func RenderDocsIndexEntries(topics []DocsTopic) string {
 	var b strings.Builder
-	b.WriteString(docsIndexHeader)
-	for _, t := range DocsIndex() {
+	for _, t := range topics {
 		fmt.Fprintf(&b, "\n- **%s** (~%d tok) — %s\n", t.Name, t.EstTokens, t.Description)
-		if len(t.Sections) > 0 {
+		if !t.CompactIndex && len(t.Sections) > 0 {
 			fmt.Fprintf(&b, "  sections: %s\n", strings.Join(t.Sections, " | "))
 		}
 	}
@@ -194,10 +212,13 @@ func renderDocsIndex() string {
 // docsInput is the typed input for the docs tool.
 type docsInput struct {
 	// Topic selects the document. Omit it to receive the topic index.
-	Topic string `json:"topic,omitempty" jsonschema:"documentation topic to return; omit to receive the index of every topic. Every MCP tool name is a topic (proxy_start, query, macro, fuzz_http, ...), plus the concept topics getting-started, examples, template-syntax and docs"`
+	Topic string `json:"topic,omitempty" jsonschema:"documentation topic to return; omit to receive the index of every topic. Every MCP tool name is a topic (proxy_start, query, macro, fuzz_http, ...), plus the concept topics getting-started, examples, template-syntax, cli and docs, and the guides config-file, tls, plugins, protocol-http and the other protocol-* topics"`
 
 	// Section narrows a large document to one heading-anchored section.
 	Section string `json:"section,omitempty" jsonschema:"return only this section of the topic instead of the whole document; accepts the heading text or its slug, case-insensitively (e.g. \"Variable substitution syntax\" or \"variable-substitution-syntax\"). Sub-sections of the match are included. Requires topic"`
+
+	// Search runs a case-insensitive substring search over document bodies.
+	Search string `json:"search,omitempty" jsonschema:"case-insensitive substring search over every document's body; returns topic, nearest ##–#### heading and the matching line, capped at 20 hits. Combine with topic to search one document; cannot be combined with section"`
 }
 
 // docsToolDescription is the docs tool's tools/list description.
@@ -216,10 +237,16 @@ const docsToolDescription = "Self-service documentation, reference and help manu
 	"Call docs(topic=\"<tool name>\") for that tool's full reference — every tool name is a topic " +
 	"(proxy_start, proxy_stop, query, manage, macro, intercept, configure, security, " +
 	"resend_http, resend_ws, resend_grpc, resend_raw, fuzz_http, fuzz_ws, fuzz_grpc, fuzz_raw, " +
-	"plugin_introspect, grpc_schema), plus the concept topics getting-started, examples, template-syntax and docs. " +
+	"plugin_introspect, grpc_schema), plus the concept topics getting-started, examples, template-syntax, cli and docs. " +
+	"Guides cover configuration and setup (config-file, tls, upstream-proxy, codecs, flows, ca-certificate, multi-agent, proxychains, mcp-prompts), " +
+	"plugins (plugins, plugin-writing, plugin-hooks, plugin-data, plugin-examples) and each protocol " +
+	"(protocol-http, protocol-https-mitm, protocol-http2, protocol-grpc, protocol-grpc-web, protocol-websocket, protocol-sse, protocol-raw-tcp, protocol-socks5). " +
 	"Add section=\"<heading>\" to return one section of a large document instead of the whole thing; " +
 	"the heading text or its slug both work, case-insensitively, and sub-sections come with the match. " +
 	"An unknown topic or section returns the list of valid ones. " +
+	"To find a word that is not in the index, call docs(search=\"<term>\") for a case-insensitive search of every document's body " +
+	"(each hit gives its topic and nearest heading, ready to pass back as topic= and section=); " +
+	"add topic= to search one document; search cannot be combined with section. " +
 	"Prefer this over guessing parameter syntax — e.g. call docs(topic=\"macro\", section=\"Variable substitution syntax\") " +
 	"before writing a macro template, and docs(topic=\"getting-started\") before the first capture."
 
@@ -239,11 +266,11 @@ func (s *Server) registerDocs() {
 // StructuredContent branch entirely (mcp/server.go leaves elemZero nil when
 // Out is any and no OutputSchema is set, and only populates
 // StructuredContent for a non-nil out). Returning a struct instead would ship
-// a 20 KB markdown document twice — once JSON-escaped into
+// a large markdown document twice — once JSON-escaped into
 // StructuredContent, once duplicated into a TextContent block by the SDK.
 //
 // No output size cap is applied. The corpus is compile-time-bounded and the
-// largest document is under 20 KB (~5k est tokens), well below the project's
+// largest document is under 60 KB (~15k est tokens), well below the project's
 // own 256 KiB oversize advisory threshold; truncating a reference mid-
 // sentence produces worse agent behaviour than the token cost. section= and
 // the index's est_tokens are the mitigation.
@@ -253,7 +280,7 @@ func (s *Server) registerDocs() {
 // principle #7 scopes the Output Filter to recorded wire data on its way to
 // the AI agent; these are static in-repo authored documents with no
 // wire-controlled content. Applying it would actively corrupt them:
-// help_security.md documents the PII presets using sample card numbers and
+// docs/help/security.md documents the PII presets using sample card numbers and
 // e-mail addresses, which the credit-card and email presets would mask —
 // redacting the very documentation that explains the masking.
 func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input docsInput) (*gomcp.CallToolResult, any, error) {
@@ -262,6 +289,7 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 		"tool", "docs",
 		"topic", input.Topic,
 		"section", input.Section,
+		"search", input.Search,
 	)
 	defer func() {
 		slog.DebugContext(ctx, "MCP tool completed",
@@ -271,7 +299,7 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 		)
 	}()
 
-	body, err := docsBody(input.Topic, input.Section)
+	body, err := docsBody(input.Topic, input.Section, input.Search)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -280,14 +308,31 @@ func (s *Server) handleDocs(ctx context.Context, _ *gomcp.CallToolRequest, input
 	}, nil, nil
 }
 
-// docsBody resolves a (topic, section) pair to the text the tool returns.
+// docsBody resolves a (topic, section, search) triple to the text the tool returns.
 // Split out from handleDocs so the routing rules are unit-testable without an
 // MCP session.
-func docsBody(topic, section string) (string, error) {
+func docsBody(topic, section, search string) (string, error) {
 	topic = strings.TrimSpace(topic)
 	section = strings.TrimSpace(section)
+	search = strings.TrimSpace(search)
 
 	switch {
+	case search != "" && section != "":
+		// Checked before the section-without-topic rule: the caller wanted
+		// either a search or a section, and naming the conflict is the fix
+		// whether or not a topic was given.
+		name := topic
+		if name == "" {
+			name = "<name>"
+		}
+		return "", fmt.Errorf("search and section cannot be combined: drop section to search, "+
+			"or call docs(topic=%q, section=%q) without search", name, section)
+	case search != "":
+		res, err := DocsSearch(topic, search)
+		if err != nil {
+			return "", err
+		}
+		return RenderDocsSearchHits(res) + docsSearchFooter(res), nil
 	case topic == "" && section != "":
 		// A section with no topic is unresolvable — there is no "current
 		// document". Name the fix rather than silently returning the index.
@@ -298,4 +343,30 @@ func docsBody(topic, section string) (string, error) {
 	default:
 		return DocsSection(topic, section)
 	}
+}
+
+// docsSearchFooter is the MCP-specific guidance after a search result: how to
+// read a hit's section, how to narrow a capped result, and where to go when
+// nothing matched. The CLI has its own (docsCLISearchFooter) because these
+// call shapes mean nothing to a shell user.
+func docsSearchFooter(res DocsSearchResult) string {
+	var b strings.Builder
+	b.WriteString("\n")
+	switch {
+	case res.Total == 0:
+		b.WriteString("Call docs() to list every topic and its sections.")
+		if res.Topic != "" {
+			fmt.Fprintf(&b, " Or drop topic to search every document: docs(search=%q).", res.Query)
+		}
+		b.WriteString("\n")
+		return b.String()
+	default:
+		b.WriteString("Read a hit's section with docs(topic=\"<topic>\", section=\"<heading>\"), " +
+			"passing the topic and heading exactly as shown; a hit without a heading is in the " +
+			"document's introduction, so call docs(topic=\"<topic>\").\n")
+	}
+	if res.Truncated() && res.Topic == "" {
+		fmt.Fprintf(&b, "Too many to list: narrow to one topic with docs(topic=\"<topic>\", search=%q).\n", res.Query)
+	}
+	return b.String()
 }

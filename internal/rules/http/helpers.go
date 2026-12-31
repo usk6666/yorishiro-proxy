@@ -161,7 +161,7 @@ func containsCRLF(s string) bool {
 // in intercept/transform engines so direction:"both" rules with
 // path_pattern or methods conditions correctly gate on the paired
 // request's identity at response phase, matching user expectations
-// documented in help_configure.md.
+// documented in docs/help/configure.md.
 func effectivePathAndMethod(env *envelope.Envelope, msg *envelope.HTTPMessage, dir envelope.Direction) (path, method string, knowable bool) {
 	if dir == envelope.Send {
 		return msg.Path, msg.Method, true

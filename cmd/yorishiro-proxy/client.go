@@ -26,10 +26,13 @@ Parameters (key=value, or bare positional words):
   section=<heading>       Print only one section of that topic instead of the
                           whole document. Accepts the heading text or its slug,
                           case-insensitively; sub-sections come with the match.
+  search=<term>           Search every document's body (or only topic's) for
+                          this text, case-insensitively; prints each hit's
+                          topic and heading. Cannot be combined with section.
 
 Topics:
   Every MCP tool name is a topic, plus the concept topics getting-started,
-  examples, template-syntax and docs. Run 'yorishiro-proxy docs' for the
+  examples, template-syntax, cli and docs. Run 'yorishiro-proxy docs' for the
   current list -- an unknown topic also prints it, and an unknown section
   prints that topic's heading outline.
 
@@ -38,6 +41,7 @@ Examples:
   yorishiro-proxy client docs macro
   yorishiro-proxy client docs macro "Variable substitution syntax"
   yorishiro-proxy client docs topic=fuzz_http section="Macro hook scopes"
+  yorishiro-proxy client docs search=blocked_by
 
 No server running? The same documents are embedded in this binary and the
 subcommand takes bare words instead of key=value:
@@ -719,15 +723,8 @@ type listServersEntry struct {
 
 // runListServers handles the "client list-servers" subcommand.
 func runListServers(w io.Writer, args []string) error {
-	fs := flag.NewFlagSet("list-servers", flag.ContinueOnError)
 	var format string
-	fs.StringVar(&format, "format", "json", "output format: json or table")
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: yorishiro-proxy client list-servers [--format json|table]\n\n")
-		fmt.Fprintf(fs.Output(), "List running yorishiro-proxy server instances from server.json.\n\n")
-		fmt.Fprintf(fs.Output(), "Flags:\n")
-		fs.PrintDefaults()
-	}
+	fs := newListServersFlagSet(&format)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -766,6 +763,21 @@ func runListServers(w io.Writer, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format %q: must be \"json\" or \"table\"", format)
 	}
+}
+
+// newListServersFlagSet builds the "client list-servers" FlagSet, binding
+// --format. Shared by runListServers and the generated CLI reference
+// (docs/help/cli.md).
+func newListServersFlagSet(format *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("list-servers", flag.ContinueOnError)
+	fs.StringVar(format, "format", "json", "output format: json or table")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: yorishiro-proxy client list-servers [--format json|table]\n\n")
+		fmt.Fprintf(fs.Output(), "List running yorishiro-proxy server instances from server.json.\n\n")
+		fmt.Fprintf(fs.Output(), "Flags:\n")
+		fs.PrintDefaults()
+	}
+	return fs
 }
 
 // printListServersJSON outputs the server list as JSON.
@@ -938,22 +950,35 @@ func splitClientToolArgs(args []string) (connFlagArgs, toolParamArgs []string) {
 	return connFlagArgs, toolParamArgs
 }
 
+// clientToolFlags holds the connection and output flags of a client tool
+// call; newClientToolFlagSet binds them.
+type clientToolFlags struct {
+	addr, ca, token, format string
+	quiet, raw              bool
+}
+
+// newClientToolFlagSet builds the FlagSet runClientTool parses the
+// connection flags with. Shared with the generated CLI reference
+// (docs/help/cli.md). Usage is a no-op: `-h` on a tool prints the
+// hand-written help instead.
+func newClientToolFlagSet() (*flag.FlagSet, *clientToolFlags) {
+	f := &clientToolFlags{}
+	fs := flag.NewFlagSet("client-tool", flag.ContinueOnError)
+	fs.StringVar(&f.addr, "server-addr", "", "server address: host:port, http://host:port or https://host:port (env: YP_CLIENT_ADDR)")
+	fs.StringVar(&f.ca, "server-ca", "", "PEM file of the CA trusted for an https:// server; replaces the system CA pool (env: YP_CLIENT_CA; rejected for plain targets, so do not export it globally)")
+	fs.StringVar(&f.token, "token", "", "bearer token (env: YP_CLIENT_TOKEN; prefer the env var to keep the token out of process listings)")
+	fs.StringVar(&f.format, "format", "", "output format: json, table, raw, or text (env: YP_CLIENT_FORMAT; docs defaults to text)")
+	fs.BoolVar(&f.quiet, "quiet", false, "suppress output on success")
+	fs.BoolVar(&f.quiet, "q", false, "suppress output on success")
+	fs.BoolVar(&f.raw, "raw", false, "raw JSON output without indentation")
+	fs.Usage = func() {} // suppress default usage on error
+	return fs, f
+}
+
 // runClientTool connects to the MCP server and calls the given tool.
 func runClientTool(ctx context.Context, toolName string, args []string) error {
 	// Parse connection flags from args. Flags may appear anywhere in args.
-	fs := flag.NewFlagSet("client-tool", flag.ContinueOnError)
-	var flagAddr, flagCA, flagToken string
-	var flagFormat string
-	var flagQuiet bool
-	var flagRaw bool
-	fs.StringVar(&flagAddr, "server-addr", "", "server address: host:port, http://host:port or https://host:port")
-	fs.StringVar(&flagCA, "server-ca", "", "PEM file of the CA trusted for an https:// server; replaces the system CA pool (env: YP_CLIENT_CA; rejected for plain targets, so do not export it globally)")
-	fs.StringVar(&flagToken, "token", "", "bearer token (prefer YP_CLIENT_TOKEN env var to avoid token appearing in process list)")
-	fs.StringVar(&flagFormat, "format", "", "output format: json, table, raw, or text (env: YP_CLIENT_FORMAT; docs defaults to text)")
-	fs.BoolVar(&flagQuiet, "quiet", false, "suppress output on success")
-	fs.BoolVar(&flagQuiet, "q", false, "suppress output on success")
-	fs.BoolVar(&flagRaw, "raw", false, "raw JSON output without indentation")
-	fs.Usage = func() {} // suppress default usage on error
+	fs, f := newClientToolFlagSet()
 
 	// Separate connection flags from tool parameters.
 	connFlagArgs, toolParamArgs := splitClientToolArgs(args)
@@ -962,7 +987,7 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 		return err
 	}
 
-	addr, token, err := resolveClientConn(flagAddr, flagToken)
+	addr, token, err := resolveClientConn(f.addr, f.token)
 	if err != nil {
 		return err
 	}
@@ -976,7 +1001,7 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 	// Build MCP endpoint URL.
 	endpoint := scheme + "://" + hostport + "/mcp"
 
-	ca, err := resolveServerCA(flagCA, scheme, addr)
+	ca, err := resolveServerCA(f.ca, scheme, addr)
 	if err != nil {
 		return err
 	}
@@ -1056,8 +1081,8 @@ func runClientTool(ctx context.Context, toolName string, args []string) error {
 	// Resolve effective format and output the result. The tool name matters:
 	// with no explicit format, a prose tool (docs) renders as text rather than
 	// as an escaped JSON string.
-	format := resolveToolFormat(flagFormat, toolName)
-	return printToolResult(os.Stdout, toolName, result, format, flagQuiet, flagRaw)
+	format := resolveToolFormat(f.format, toolName)
+	return printToolResult(os.Stdout, toolName, result, format, f.quiet, f.raw)
 }
 
 // fetchToolSchema calls tools/list on the session and returns the parsed schema for toolName.

@@ -115,10 +115,11 @@ register_hook("http", "on_request", stamp_auth, phase="post_pipeline")
 
 ## Things that stay the same
 
-- The Starlark sandbox modules — `state`, `crypto`, `store`, `proxy`, `action`, `config` — are byte-identical to the legacy versions. Plugins that only use these modules need no changes beyond the registration call.
+- The Starlark sandbox modules — `state`, `crypto`, `store`, `action`, `config` — are byte-identical to the legacy versions. Plugins that only use these modules need no changes beyond the registration call.
 - Hook function signatures still take a single dict argument and return either `None` (CONTINUE), a result dict, or raise. The exact dict shape is being redesigned in USK-669 (snake-case keys, ordered headers list, `msg["raw"]` byte injection).
 - `state.set` / `state.get` / etc. are unchanged. Per-plugin state survives plugin reloads.
-- `proxy.shutdown(reason)` is unchanged.
+
+The legacy `proxy` module (`proxy.shutdown(reason)`) has been removed. It never reached a shutdown path in any release — a call returned `None` and did nothing. Starlark resolves names when the script is loaded, so a script that still references `proxy` anywhere, even inside a hook body that never runs, now fails to load with `undefined: proxy`. With the default `on_error: "skip"` the plugin is skipped with a Warn and the proxy starts without it; with `on_error: "abort"` the server fails to start. Delete the call.
 
 ## Resend / fuzz / macro-variant semantics
 

@@ -12,18 +12,8 @@ import (
 // It checks for a newer version on GitHub Releases and optionally downloads
 // and installs it to replace the running binary.
 func runUpgrade(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
-
 	var checkOnly bool
-	fs.BoolVar(&checkOnly, "check", false, "check for updates without downloading")
-
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: yorishiro-proxy upgrade [flags]\n\n")
-		fmt.Fprintf(fs.Output(), "Check for and install updates from GitHub Releases.\n\n")
-		fmt.Fprintf(fs.Output(), "Flags:\n")
-		fs.PrintDefaults()
-	}
-
+	fs := newUpgradeFlagSet(&checkOnly)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -69,4 +59,19 @@ func runUpgradeApply(ctx context.Context, updater *selfupdate.Updater) error {
 
 	fmt.Printf("Successfully updated: %s -> %s\n", result.CurrentVersion, result.LatestVersion)
 	return nil
+}
+
+// newUpgradeFlagSet builds the "upgrade" subcommand's FlagSet, binding -check
+// to checkOnly. Shared by runUpgrade and the generated CLI reference
+// (docs/help/cli.md), so the two cannot list different flags.
+func newUpgradeFlagSet(checkOnly *bool) *flag.FlagSet {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	fs.BoolVar(checkOnly, "check", false, "check for updates without downloading")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: yorishiro-proxy upgrade [flags]\n\n")
+		fmt.Fprintf(fs.Output(), "Check for and install updates from GitHub Releases.\n\n")
+		fmt.Fprintf(fs.Output(), "Flags:\n")
+		fs.PrintDefaults()
+	}
+	return fs
 }

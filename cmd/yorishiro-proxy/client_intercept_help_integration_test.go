@@ -179,7 +179,7 @@ func TestE2E_ClientInterceptHelp_ModifyAndForwardExamples(t *testing.T) {
 	// that is what a user following the help gets. forward_as_received
 	// keeps the client's absolute-form target, and a rewritten path /
 	// raw_query is then spliced behind its "scheme://authority" — the
-	// other half of what help_intercept.md documents for http.path /
+	// other half of what docs/help/intercept.md documents for http.path /
 	// http.raw_query.
 	for _, mode := range []struct {
 		name              string

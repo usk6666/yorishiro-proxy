@@ -23,11 +23,14 @@ const docsCLIIndexHeader = `# yorishiro-proxy documentation index
   yorishiro-proxy docs <topic>                     print a whole document
   yorishiro-proxy docs <topic> "<heading>"         print one section of it
   yorishiro-proxy docs <topic> --section "<slug>"  the same, as a flag
+  yorishiro-proxy docs [topic] --search "<term>"   search document bodies
 
 A section accepts the heading text or its GitHub-style slug, case-insensitively:
 'yorishiro-proxy docs macro "Variable substitution syntax"' and
 'yorishiro-proxy docs macro variable-substitution-syntax' are equivalent. A
-section brings its sub-sections with it.
+section brings its sub-sections with it. --search finds a word that is not in
+this index; it cannot be combined with a section. A topic listed without a
+sections: line still has sections: an unknown section prints its headings.
 
 These documents are embedded in this binary. No server needs to be running.
 
@@ -86,11 +89,8 @@ func runDocs(w io.Writer, args []string) error {
 		return err
 	}
 
-	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
-	var sectionFlag string
-	fs.StringVar(&sectionFlag, "section", "",
-		"print only this section of the topic (heading text or slug, case-insensitive)")
-	fs.Usage = func() { printDocsUsage(fs.Output()) }
+	var sectionFlag, searchFlag string
+	fs := newDocsFlagSet(&sectionFlag, &searchFlag)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func runDocs(w io.Writer, args []string) error {
 		section = sectionFlag
 	}
 
-	body, err := docsCLIBody(topic, section)
+	body, err := docsCLIBody(topic, section, searchFlag)
 	if err != nil {
 		return err
 	}
@@ -119,14 +119,44 @@ func runDocs(w io.Writer, args []string) error {
 	return nil
 }
 
-// docsCLIBody resolves a (topic, section) pair to the text the subcommand
-// prints. Split out from runDocs so the routing rules are testable without
-// going through flag parsing.
-func docsCLIBody(topic, section string) (string, error) {
+// newDocsFlagSet builds the "docs" subcommand's FlagSet, binding --section
+// and --search. Shared by runDocs and the generated CLI reference
+// (docs/help/cli.md).
+func newDocsFlagSet(section, search *string) *flag.FlagSet {
+	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
+	fs.StringVar(section, "section", "",
+		"print only this section of the topic (heading text or slug, case-insensitive)")
+	fs.StringVar(search, "search", "",
+		"search every document's body for this text (case-insensitive substring)")
+	fs.Usage = func() { printDocsUsage(fs.Output()) }
+	return fs
+}
+
+// docsCLIBody resolves a (topic, section, search) triple to the text the
+// subcommand prints. Split out from runDocs so the routing rules are testable
+// without going through flag parsing.
+func docsCLIBody(topic, section, search string) (string, error) {
 	topic = strings.TrimSpace(topic)
 	section = strings.TrimSpace(section)
+	search = strings.TrimSpace(search)
 
 	switch {
+	case search != "" && section != "":
+		// Mirrors internal/mcp's search-with-section rule, checked before the
+		// section-without-topic rule for the same reason.
+		name := topic
+		if name == "" {
+			name = "<topic>"
+		}
+		return "", fmt.Errorf("--search cannot be combined with a section: drop the section "+
+			"(the second positional word or --section) to search, or run "+
+			"'yorishiro-proxy docs %s %q' without --search", name, section)
+	case search != "":
+		res, err := mcp.DocsSearch(topic, search)
+		if err != nil {
+			return "", docsTopicHint(topic, err)
+		}
+		return mcp.RenderDocsSearchHits(res) + docsCLISearchFooter(res), nil
 	case topic == "" && section != "":
 		// Mirrors internal/mcp's section-without-topic rule in CLI idiom:
 		// there is no "current document" for a bare section to apply to.
@@ -156,18 +186,33 @@ func docsTopicHint(topic string, err error) error {
 		"(the %s=<value> form is for 'yorishiro-proxy client docs')", err, value, key)
 }
 
-// renderDocsCLIIndex formats the topic index for the CLI. The bullet shape
-// matches the MCP index so the two read alike; the data is mcp.DocsIndex().
-func renderDocsCLIIndex() string {
-	var b strings.Builder
-	b.WriteString(docsCLIIndexHeader)
-	for _, t := range mcp.DocsIndex() {
-		fmt.Fprintf(&b, "\n- **%s** (~%d tok) — %s\n", t.Name, t.EstTokens, t.Description)
-		if len(t.Sections) > 0 {
-			fmt.Fprintf(&b, "  sections: %s\n", strings.Join(t.Sections, " | "))
+// docsCLISearchFooter is the CLI counterpart of internal/mcp's MCP search
+// footer: the same guidance, spelled as shell commands rather than tool
+// calls. The hit list above it is mcp.RenderDocsSearchHits, shared verbatim.
+// It ends without a newline because runDocs prints with Fprintln.
+func docsCLISearchFooter(res mcp.DocsSearchResult) string {
+	var lines []string
+	if res.Total == 0 {
+		lines = append(lines, "Run 'yorishiro-proxy docs' to list every topic and its sections.")
+		if res.Topic != "" {
+			lines = append(lines, fmt.Sprintf("Or drop the topic to search every document: yorishiro-proxy docs --search %q", res.Query))
+		}
+	} else {
+		lines = append(lines, "Read a hit's section with: yorishiro-proxy docs <topic> \"<heading>\" "+
+			"(the heading's slug works too, which avoids quoting); a hit without a heading is in the "+
+			"document's introduction: yorishiro-proxy docs <topic>")
+		if res.Truncated() && res.Topic == "" {
+			lines = append(lines, fmt.Sprintf("Too many to list: narrow to one topic with yorishiro-proxy docs <topic> --search %q", res.Query))
 		}
 	}
-	return b.String()
+	return "\n" + strings.Join(lines, "\n")
+}
+
+// renderDocsCLIIndex formats the topic index for the CLI. Only the header is
+// CLI-specific; the entries come from mcp.RenderDocsIndexEntries, the same
+// renderer the MCP index uses, so the two cannot drift.
+func renderDocsCLIIndex() string {
+	return docsCLIIndexHeader + mcp.RenderDocsIndexEntries(mcp.DocsIndex())
 }
 
 // printDocsUsage writes the docs subcommand usage to w.
@@ -178,17 +223,23 @@ func printDocsUsage(w io.Writer) {
 	fmt.Fprintf(w, "Arguments:\n")
 	fmt.Fprintf(w, "  topic     Document to print. Omit to list every topic.\n")
 	fmt.Fprintf(w, "            Every MCP tool name is a topic (query, macro, fuzz_http, ...),\n")
-	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax and docs.\n")
+	fmt.Fprintf(w, "            plus getting-started, examples, template-syntax, cli and docs,\n")
+	fmt.Fprintf(w, "            and guides such as config-file, tls, plugins and protocol-http.\n")
 	fmt.Fprintf(w, "  section   Print only this section instead of the whole document. Accepts\n")
 	fmt.Fprintf(w, "            the heading text or its slug, case-insensitively; sub-sections\n")
 	fmt.Fprintf(w, "            come with the match.\n\n")
 	fmt.Fprintf(w, "Flags:\n")
-	fmt.Fprintf(w, "  --section <heading>  Same as the second positional argument.\n\n")
+	fmt.Fprintf(w, "  --section <heading>  Same as the second positional argument.\n")
+	fmt.Fprintf(w, "  --search <term>      Search the body of every document (or only the given\n")
+	fmt.Fprintf(w, "                       topic) for this text, case-insensitively. Prints each\n")
+	fmt.Fprintf(w, "                       hit's topic, nearest heading and line, at most 20.\n")
+	fmt.Fprintf(w, "                       Cannot be combined with a section.\n\n")
 	fmt.Fprintf(w, "Examples:\n")
 	fmt.Fprintf(w, "  yorishiro-proxy docs                     # list every topic\n")
 	fmt.Fprintf(w, "  yorishiro-proxy docs macro               # the whole macro reference\n")
 	fmt.Fprintf(w, "  yorishiro-proxy docs macro \"Variable substitution syntax\"\n")
-	fmt.Fprintf(w, "  yorishiro-proxy docs macro --section variable-substitution-syntax\n\n")
+	fmt.Fprintf(w, "  yorishiro-proxy docs macro --section variable-substitution-syntax\n")
+	fmt.Fprintf(w, "  yorishiro-proxy docs --search blocked_by # find a word in every document\n\n")
 	fmt.Fprintf(w, "An unknown topic lists every valid topic; an unknown section prints that\n")
 	fmt.Fprintf(w, "topic's heading outline. Both exit non-zero.\n")
 }

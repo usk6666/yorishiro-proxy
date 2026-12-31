@@ -56,6 +56,7 @@ func TestListResources_AllRegistered(t *testing.T) {
 	expectedHelpURIs := []string{
 		"yorishiro://help/getting-started",
 		"yorishiro://help/template-syntax",
+		"yorishiro://help/cli",
 		"yorishiro://help/docs",
 		"yorishiro://help/proxy_start",
 		"yorishiro://help/proxy_stop",
@@ -76,6 +77,33 @@ func TestListResources_AllRegistered(t *testing.T) {
 		"yorishiro://help/fuzz_raw",
 		"yorishiro://help/plugin_introspect",
 		"yorishiro://help/grpc_schema",
+		// Moved in from the former documentation site (USK-1101).
+		"yorishiro://help/config-file",
+		"yorishiro://help/tls",
+		"yorishiro://help/upstream-proxy",
+		"yorishiro://help/codecs",
+		"yorishiro://help/flows",
+		"yorishiro://help/ca-certificate",
+		"yorishiro://help/multi-agent",
+		"yorishiro://help/proxychains",
+		"yorishiro://help/mcp-prompts",
+		"yorishiro://help/plugins",
+		"yorishiro://help/plugin-writing",
+		"yorishiro://help/plugin-hooks",
+		"yorishiro://help/plugin-data",
+		"yorishiro://help/plugin-examples",
+		"yorishiro://help/protocol-http",
+		"yorishiro://help/protocol-https-mitm",
+		"yorishiro://help/protocol-http2",
+		"yorishiro://help/protocol-grpc",
+		"yorishiro://help/protocol-grpc-web",
+		"yorishiro://help/protocol-websocket",
+		"yorishiro://help/protocol-sse",
+		"yorishiro://help/protocol-raw-tcp",
+		"yorishiro://help/protocol-socks5",
+	}
+	if len(expectedHelpURIs) != 46 {
+		t.Fatalf("expectedHelpURIs has %d entries, want 46", len(expectedHelpURIs))
 	}
 	for _, uri := range expectedHelpURIs {
 		if !gotURIs[uri] {
@@ -237,7 +265,7 @@ func TestResourceMetadata(t *testing.T) {
 
 func TestMakeResourceHandler_ReturnsContent(t *testing.T) {
 	// Unit test the handler factory function directly.
-	handler := makeResourceHandler("yorishiro://test/resource", "text/plain", "resources/help_proxy_stop.md")
+	handler := makeResourceHandler("yorishiro://test/resource", "text/plain", "proxy_stop.md")
 
 	result, err := handler(context.Background(), &gomcp.ReadResourceRequest{})
 	if err != nil {
@@ -262,7 +290,7 @@ func TestMakeResourceHandler_ReturnsContent(t *testing.T) {
 
 func TestMakeResourceHandler_InvalidFilename(t *testing.T) {
 	// Verify that a handler for a nonexistent file returns an error.
-	handler := makeResourceHandler("yorishiro://test/nonexistent", "text/plain", "resources/nonexistent.md")
+	handler := makeResourceHandler("yorishiro://test/nonexistent", "text/plain", "nonexistent.md")
 
 	_, err := handler(context.Background(), &gomcp.ReadResourceRequest{})
 	if err == nil {
@@ -332,14 +360,14 @@ func TestHelpResources_NonEmpty(t *testing.T) {
 // registry entry resolves to a file, this one proves every embedded file is
 // reachable through the registry.
 //
-// Without it, dropping a new resources/*.md into the tree and forgetting the
+// Without it, dropping a new docs/help/*.md into the tree and forgetting the
 // helpResources entry compiles, passes every existing test, and silently
 // ships a document no agent can reach — which is the class of failure
 // USK-1036 exists to close.
 func TestResourceDefinitions_EveryEmbeddedFileIsRegistered(t *testing.T) {
-	entries, err := resourcesFS.ReadDir("resources")
+	entries, err := resourcesFS.ReadDir(".")
 	if err != nil {
-		t.Fatalf("read embedded resources dir: %v", err)
+		t.Fatalf("read embedded help corpus root: %v", err)
 	}
 
 	helpByFile := make(map[string]resourceDef, len(helpResources))
@@ -354,7 +382,7 @@ func TestResourceDefinitions_EveryEmbeddedFileIsRegistered(t *testing.T) {
 		if e.IsDir() {
 			continue
 		}
-		name := "resources/" + e.Name()
+		name := e.Name()
 		switch {
 		case strings.HasSuffix(e.Name(), ".md"):
 			seenMD++
@@ -396,7 +424,7 @@ func TestResourceDefinitions_TopicFieldPopulation(t *testing.T) {
 		if want := "yorishiro://help/" + rd.topic; rd.uri != want {
 			t.Errorf("resource %s: uri = %q, want %q to match topic %q", rd.name, rd.uri, want, rd.topic)
 		}
-		if want := "resources/help_" + rd.topic + ".md"; rd.filename != want {
+		if want := rd.topic + ".md"; rd.filename != want {
 			t.Errorf("resource %s: filename = %q, want %q to match topic %q", rd.name, rd.filename, want, rd.topic)
 		}
 	}
@@ -404,7 +432,7 @@ func TestResourceDefinitions_TopicFieldPopulation(t *testing.T) {
 
 // TestHelpResources_ValidUTF8NoControlBytes guards the delivery path.
 //
-// help_fuzz_ws.md shipped a raw NUL byte inside a JSON example for months
+// docs/help/fuzz_ws.md shipped a raw NUL byte inside a JSON example for months
 // (file(1) classified it as "data", and grep treated it as binary, which hid
 // a stale cross-link in the same file). The docs tool makes these documents
 // the primary reference surface for every agent, so a control byte is no
@@ -412,15 +440,15 @@ func TestResourceDefinitions_TopicFieldPopulation(t *testing.T) {
 //
 // Tab, LF and CR are the only control characters markdown legitimately needs.
 func TestHelpResources_ValidUTF8NoControlBytes(t *testing.T) {
-	entries, err := resourcesFS.ReadDir("resources")
+	entries, err := resourcesFS.ReadDir(".")
 	if err != nil {
-		t.Fatalf("read embedded resources dir: %v", err)
+		t.Fatalf("read embedded help corpus root: %v", err)
 	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
-		name := "resources/" + e.Name()
+		name := e.Name()
 		t.Run(e.Name(), func(t *testing.T) {
 			data, err := resourcesFS.ReadFile(name)
 			if err != nil {
@@ -442,7 +470,7 @@ func TestHelpResources_ValidUTF8NoControlBytes(t *testing.T) {
 }
 
 // TestHelpResources_HeadingDepthWithinOutline is a corpus invariant, not a
-// unit test: it constrains what may be written into resources/*.md.
+// unit test: it constrains what may be written into docs/help/*.md.
 //
 // extractDocsSection can address any heading from H2 down, but only H2 appears
 // in the docs() index and only H2–H4 in the unknown-section outline
@@ -451,7 +479,7 @@ func TestHelpResources_ValidUTF8NoControlBytes(t *testing.T) {
 // only reach it by guessing the exact text, which is precisely the failure
 // class the docs tool exists to remove (USK-1036).
 //
-// help_docs.md states the H2–H4 range to agents as a contract; this test is
+// docs/help/docs.md states the H2–H4 range to agents as a contract; this test is
 // what keeps that statement true. To introduce H5, raise docsOutlineMaxLevel
 // and update that sentence — do not delete this test.
 func TestHelpResources_HeadingDepthWithinOutline(t *testing.T) {

@@ -118,7 +118,7 @@ type BudgetManager struct {
 	// safely while a new session uses a fresh one. (USK-828)
 	shutdownOnce *sync.Once
 
-	// onShutdown is called when a budget is exhausted or plugin triggers shutdown.
+	// onShutdown is called when a budget is exhausted.
 	onShutdown func(reason string)
 
 	// durationTimer fires when max_duration is reached.
@@ -294,12 +294,6 @@ func (bm *BudgetManager) ShutdownReason() string {
 	return bm.shutdownReason
 }
 
-// TriggerShutdown triggers a shutdown with the given reason.
-// This is used by the plugin shutdown API.
-func (bm *BudgetManager) TriggerShutdown(reason string) {
-	bm.triggerShutdown(reason)
-}
-
 // Stop cancels the duration timer and cleans up resources.
 func (bm *BudgetManager) Stop() {
 	bm.mu.Lock()
@@ -316,7 +310,7 @@ func (bm *BudgetManager) Stop() {
 // at call time, then passed to triggerShutdownOnce.
 //
 // Use this on code paths that observe the current session (RecordRequest
-// exhaustion, plugin-initiated shutdown). For asynchronous code paths
+// exhaustion). For asynchronous code paths
 // (duration timer fire) that were *armed* against a particular session,
 // use triggerShutdownOnce with the once pointer captured at arm time.
 func (bm *BudgetManager) triggerShutdown(reason string) {

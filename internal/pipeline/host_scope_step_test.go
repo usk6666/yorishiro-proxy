@@ -288,7 +288,7 @@ func TestHostScopeStep_DeniedHost_HTTPMessage_Respond(t *testing.T) {
 //   - allow side: a Schemes-bearing allow rule never matched, so
 //     CheckTarget step 3 ("policy allow rules exist and none match")
 //     blocked every connection — including the example rule published
-//     verbatim in internal/mcp/resources/help_security.md.
+//     verbatim in docs/help/security.md.
 //   - deny side: a Schemes-bearing deny rule never matched, so the
 //     connection sailed through the host-level gate.
 //
@@ -313,7 +313,7 @@ func TestHostScopeStep_SchemeDerivedFromTLS(t *testing.T) {
 		wantAction   Action
 	}{
 		{
-			// The allow-rule shape published in help_security.md
+			// The allow-rule shape published in docs/help/security.md
 			// (hostname + ports + schemes). Pre-fix this returned Respond
 			// + a synthetic 403 on every request, so an operator who
 			// copied our own documentation proxied nothing. The doc writes

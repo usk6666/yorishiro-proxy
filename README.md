@@ -234,7 +234,7 @@ yorishiro-proxy docs macro            # full reference for the macro tool
 yorishiro-proxy docs macro --section "Variable substitution syntax"
 ```
 
-For the full list of server flags, client options, and environment variables, run `yorishiro-proxy server -help` or `yorishiro-proxy client -help`, or see the [documentation](https://usk6666.github.io/yorishiro-proxy-docs/).
+Every flag of every subcommand (server flags, client connection options) and their environment variables is listed in [`docs/help/cli.md`](docs/help/cli.md), generated from the flag definitions; the binary prints the same file with `yorishiro-proxy docs cli`.
 
 ## Architecture
 
@@ -256,7 +256,7 @@ For the design rationale and data model, see [RFC-001 Envelope + Layered Connect
 
 ## Documentation
 
-Full documentation is available at **[usk6666.github.io/yorishiro-proxy-docs](https://usk6666.github.io/yorishiro-proxy-docs/)**.
+The documentation lives in this repository: start from the table of contents in [`docs/README.md`](docs/README.md). The help topics are also built into the binary, so `yorishiro-proxy docs` lists them and `yorishiro-proxy docs <topic>` prints one with no server running; agents read the same topics through the MCP `docs` tool.
 
 ## Contributing
 

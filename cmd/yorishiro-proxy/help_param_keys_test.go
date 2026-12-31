@@ -9,17 +9,13 @@ package main
 // override_status / override_response_body — fields the server has never
 // accepted (the go-sdk rejects unknown properties) — long after the
 // examples were fixed. These tests tie the listing lines, and the JSON
-// examples of help_intercept.md, to the live InputSchema.
+// examples of docs/help/intercept.md, to the live InputSchema.
 
 import (
-	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-
-	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // helpParamLine matches a parameter-listing line of a clientToolHelp entry:
@@ -140,40 +136,31 @@ func TestClientToolHelpParamKeys_Controls(t *testing.T) {
 // jsonFence matches a ```json fenced block in a Markdown document.
 var jsonFence = regexp.MustCompile("(?s)```json\n(.*?)\n```")
 
-// TestHelpInterceptJSONExamples_AcceptedByLiveSchema: every ```json block
-// in help_intercept.md is a complete intercept argument object, and each
-// one must pass the server's InputSchema validation.
-func TestHelpInterceptJSONExamples_AcceptedByLiveSchema(t *testing.T) {
-	ctx, session := newValidationSession(t)
-
-	path := filepath.Join("..", "..", "internal", "mcp", "resources", "help_intercept.md")
-	blocks := jsonFence.FindAllStringSubmatch(readDoc(t, path), -1)
+// TestHelpInterceptJSONExamples_CoverTypedPayloads: docs/help/intercept.md
+// must keep an example for the http and the ws payload objects. That each
+// example passes the server's InputSchema validation is checked for every
+// topic by TestHelpToolJSONExamples_AcceptedByLiveSchema, and that each one
+// is marked by TestHelpToolTopics_CallExamplesAreMarked.
+func TestHelpInterceptJSONExamples_CoverTypedPayloads(t *testing.T) {
+	path := filepath.Join("..", "..", "docs", "help", "intercept.md")
+	examples := helpJSONExamples("intercept", readDoc(t, path))
 
 	withHTTP, withWS := 0, 0
-	for i, m := range blocks {
-		t.Run(fmt.Sprintf("block%02d", i+1), func(t *testing.T) {
-			var args map[string]any
-			if err := json.Unmarshal([]byte(m[1]), &args); err != nil {
-				t.Fatalf("not a JSON object: %v\n%s", err, m[1])
-			}
-			if _, err := session.CallTool(ctx, &gomcp.CallToolParams{Name: "intercept", Arguments: args}); err != nil {
-				t.Errorf("server rejects the example: %v\n%s", err, m[1])
-			}
-		})
-		if strings.Contains(m[1], `"http"`) {
+	for _, ex := range examples {
+		if strings.Contains(ex.Body, `"http"`) {
 			withHTTP++
 		}
-		if strings.Contains(m[1], `"ws"`) {
+		if strings.Contains(ex.Body, `"ws"`) {
 			withWS++
 		}
 	}
-	if len(blocks) < 4 {
-		t.Errorf("help_intercept.md has %d ```json examples, want >= 4", len(blocks))
+	if len(examples) < 4 {
+		t.Errorf("docs/help/intercept.md has %d marked ```json examples, want >= 4", len(examples))
 	}
 	if withHTTP == 0 {
-		t.Error("help_intercept.md has no ```json example using the http payload")
+		t.Error("docs/help/intercept.md has no ```json example using the http payload")
 	}
 	if withWS == 0 {
-		t.Error("help_intercept.md has no ```json example using the ws payload")
+		t.Error("docs/help/intercept.md has no ```json example using the ws payload")
 	}
 }

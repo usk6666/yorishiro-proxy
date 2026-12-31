@@ -207,32 +207,32 @@ func TestBudgetManager_EffectiveBudget_StricterWins(t *testing.T) {
 	}
 }
 
-func TestBudgetManager_TriggerShutdown(t *testing.T) {
+func TestBudgetManager_triggerShutdown(t *testing.T) {
 	bm := NewBudgetManager()
 
 	var reason string
 	bm.Start(func(r string) { reason = r })
 	defer bm.Stop()
 
-	bm.TriggerShutdown("plugin: too many errors")
+	bm.triggerShutdown("manual shutdown")
 
-	if reason != "plugin: too many errors" {
-		t.Errorf("reason = %q, want %q", reason, "plugin: too many errors")
+	if reason != "manual shutdown" {
+		t.Errorf("reason = %q, want %q", reason, "manual shutdown")
 	}
-	if bm.ShutdownReason() != "plugin: too many errors" {
-		t.Errorf("ShutdownReason() = %q, want %q", bm.ShutdownReason(), "plugin: too many errors")
+	if bm.ShutdownReason() != "manual shutdown" {
+		t.Errorf("ShutdownReason() = %q, want %q", bm.ShutdownReason(), "manual shutdown")
 	}
 }
 
-func TestBudgetManager_TriggerShutdownOnlyOnce(t *testing.T) {
+func TestBudgetManager_triggerShutdownOnlyOnce(t *testing.T) {
 	bm := NewBudgetManager()
 
 	var count atomic.Int32
 	bm.Start(func(_ string) { count.Add(1) })
 	defer bm.Stop()
 
-	bm.TriggerShutdown("first")
-	bm.TriggerShutdown("second")
+	bm.triggerShutdown("first")
+	bm.triggerShutdown("second")
 
 	if count.Load() != 1 {
 		t.Errorf("shutdown called %d times, want 1", count.Load())
@@ -329,9 +329,9 @@ func TestBudgetManager_SetAgentBudget_ResetsState(t *testing.T) {
 		t.Errorf("startTime did not advance: before=%v after=%v", startBefore, startAfter)
 	}
 
-	// shutdownOnce must be re-armed: TriggerShutdown after reset should fire
+	// shutdownOnce must be re-armed: triggerShutdown after reset should fire
 	// the callback again (count goes from 1 → 2) and ShutdownReason updates.
-	bm.TriggerShutdown("post-reset trigger")
+	bm.triggerShutdown("post-reset trigger")
 	if shutdownCount.Load() != 2 {
 		t.Errorf("shutdown callback fired %d times after reset, want 2 (was 1 before reset)", shutdownCount.Load())
 	}
@@ -384,7 +384,7 @@ func TestBudgetManager_SetAgentBudget_ResetsAfterDurationExhaustion(t *testing.T
 	}
 
 	// Sanity: shutdownOnce re-armed.
-	bm.TriggerShutdown("manual after duration reset")
+	bm.triggerShutdown("manual after duration reset")
 	if shutdownCount.Load() != 2 {
 		t.Errorf("shutdown callback fired %d times after reset+trigger, want 2", shutdownCount.Load())
 	}
@@ -450,7 +450,7 @@ func TestBudgetManager_StaleTimerFire_AfterReset(t *testing.T) {
 	}
 
 	// Sanity: a session-2 trigger still works.
-	bm.TriggerShutdown("session 2 explicit")
+	bm.triggerShutdown("session 2 explicit")
 	if got := bm.ShutdownReason(); got != "session 2 explicit" {
 		t.Errorf("ShutdownReason after session-2 trigger = %q, want %q", got, "session 2 explicit")
 	}
