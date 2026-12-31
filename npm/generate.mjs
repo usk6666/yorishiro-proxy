@@ -130,9 +130,12 @@ function main() {
       author: 'usk6666',
       os: [p.os],
       cpu: [p.cpu],
-      bin: {
-        'yorishiro-proxy': `bin/${binFile}`,
-      },
+      // No `bin` here: only the parent declares the `yorishiro-proxy` command.
+      // npm drops the children whose os/cpu do not match and removes their bin
+      // links with them, so a child declaring the same command name takes the
+      // parent's link away. `npx @usk6666/yorishiro-proxy` and a local install
+      // then fail with "yorishiro-proxy: not found". The shim finds the binary
+      // by path (parent/bin/cli.js) and does not need the field.
       files: ['bin', LICENSES_FILE],
       publishConfig: {
         access: 'public',

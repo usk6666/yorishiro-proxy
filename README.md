@@ -280,4 +280,4 @@ Do not use it for a gitleaks false positive: add a `gitleaks:allow` comment on t
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full license text.
 
-The binaries also contain third-party Go modules and npm packages. Releases after v0.25.0 ship their licenses as `THIRD_PARTY_LICENSES.txt`, attached to the GitHub Release and included in each npm platform package.
+The binaries also contain third-party Go modules and npm packages. From v0.25.0 on, releases ship their licenses as `THIRD_PARTY_LICENSES.txt`, attached to the GitHub Release and included in each npm platform package.

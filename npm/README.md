@@ -9,7 +9,10 @@ the **optionalDependencies pattern** (the same approach as esbuild / Biome / swc
   postinstall.
 - `@usk6666/yorishiro-proxy-<os>-<cpu>` — five platform packages, each declaring
   `os`/`cpu` and bundling exactly one prebuilt binary plus
-  `THIRD_PARTY_LICENSES.txt`, the licenses of what is built into it.
+  `THIRD_PARTY_LICENSES.txt`, the licenses of what is built into it. They
+  declare no `bin`: with the same command name as the parent, npm would remove
+  the parent's link along with the platform packages it skips, and `npx` would
+  not find the command.
 
 npm installs exactly the one child whose `os`/`cpu` match the host and silently
 skips the rest. `bin/cli.js` resolves that child's binary via `require.resolve`
