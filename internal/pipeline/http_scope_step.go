@@ -157,7 +157,7 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 		allowed, _ = s.scope.CheckAbsoluteFormAuthority(scheme, env.Context.AbsoluteFormAuthority, path, dialTarget)
 	}
 	if allowed && env.Context.ConnectAuthority != "" {
-		allowed = s.checkConnectAuthority(env.Context.ConnectAuthority, bindTo != nil)
+		allowed, _ = s.checkConnectAuthority(env.Context.ConnectAuthority, bindTo != nil)
 	}
 	if allowed && bindTo != nil {
 		// The DNS binding runs last, on names every allow / deny check
@@ -181,16 +181,46 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 // destination was admitted only by DNS-binding a name (boundByName) may
 // not open a tunnel at all: the binding vouches for the proxy, not for
 // whatever it connects to, so the proxy must be allow-listed itself.
-func (s *HTTPScopeStep) checkConnectAuthority(target string, boundByName bool) bool {
+//
+// The same check re-judges the open tunnel on every policy change
+// (Pipeline.ConnectTunnelAdmit, USK-1513); reason is what that logs.
+func (s *HTTPScopeStep) checkConnectAuthority(target string, boundByName bool) (allowed bool, reason string) {
 	if boundByName {
-		return false
+		return false, "transparent destination admitted only by a bound name cannot open a CONNECT tunnel"
 	}
 	host, port, err := connector.SplitTargetHostPort(target)
 	if err != nil {
-		return false
+		return false, "invalid CONNECT target: " + err.Error()
 	}
-	allowed, _ := s.scope.CheckOpaqueTarget("https", host, port)
-	return allowed
+	allowed, reason = s.scope.CheckOpaqueTarget("https", host, port)
+	if !allowed && reason == "" {
+		reason = "CONNECT target not in scope"
+	}
+	return allowed, reason
+}
+
+// connectTunnelAdmit is the CONNECT authority check of env re-run against
+// the current scope (see Pipeline.ConnectTunnelAdmit).
+func (s *HTTPScopeStep) connectTunnelAdmit(ctx context.Context, env *envelope.Envelope) connector.LiveConnAdmitFunc {
+	target := env.Context.ConnectAuthority
+	dialTarget := env.Context.TargetHost
+	transparent := connector.TransparentScopeFromContext(ctx) != nil
+	scheme := transportScopeScheme(env)
+	var path string
+	if msg, ok := env.Message.(*envelope.HTTPMessage); ok {
+		path = msg.Path
+	}
+	return func() (bool, string) {
+		if !s.scope.HasRules() {
+			return true, ""
+		}
+		// processRequest's DNS-binding branch (checkTransparentDial): a
+		// transparent destination no allow rule admits with the request
+		// path was admitted only by a bound name. The binding itself is
+		// not re-run here; such a tunnel is refused as at admission.
+		boundByName := transparent && dialTarget != "" && !s.checkHostPort(scheme, dialTarget, path)
+		return s.checkConnectAuthority(target, boundByName)
+	}
 }
 
 // checkHostPort checks scheme, the host and port of hostPort (a port-less

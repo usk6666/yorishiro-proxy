@@ -151,18 +151,45 @@ type liveConnEntry struct {
 	// from then on admitFunc returns the strict AdmitOpaque check. Set from
 	// the relay goroutine, read by Reconcile / Settle; never cleared.
 	opaque atomic.Bool
+	// tunnel is the check of the target a relayed HTTP/1 CONNECT opened a
+	// tunnel to through an upstream proxy (LiveConnHandle.ResolveOpaqueWith,
+	// USK-1513). Kept outside info so Retarget does not drop it. Set once
+	// from the relay goroutine before the relay starts; never cleared.
+	tunnel atomic.Pointer[liveConnTunnel]
+}
+
+// liveConnTunnel is a CONNECT tunnel's target and the check that admits it.
+type liveConnTunnel struct {
+	target string
+	check  LiveConnAdmitFunc
 }
 
 // admitFunc returns the check that decides whether the connection is still
-// admitted: the gate's strict AdmitOpaque once the route resolved to raw
-// bytes (and the gate registered one), its Admit otherwise. Nil means the
-// connection is never cut.
+// admitted. The base check is the gate's strict AdmitOpaque once the route
+// resolved to raw bytes (and the gate registered one), its Admit
+// otherwise. When a CONNECT tunnel check is attached (USK-1513) both must
+// pass: the base check runs first, so a denied gate target keeps its own
+// reason, and the tunnel check after it. Nil means the connection is never
+// cut.
 func (e *liveConnEntry) admitFunc() LiveConnAdmitFunc {
 	info := e.info.Load()
+	base := info.Admit
 	if e.opaque.Load() && info.AdmitOpaque != nil {
-		return info.AdmitOpaque
+		base = info.AdmitOpaque
 	}
-	return info.Admit
+	t := e.tunnel.Load()
+	if t == nil {
+		return base
+	}
+	if base == nil {
+		return t.check
+	}
+	return func() (bool, string) {
+		if allowed, reason := base(); !allowed {
+			return false, reason
+		}
+		return t.check()
+	}
 }
 
 // LiveConns is the process-wide registry of admitted live connections. The
@@ -289,7 +316,7 @@ func (r *LiveConns) ReconcileWithDeferred(trigger string) (revoked, deferred int
 	r.mu.Lock()
 	snapshot := make([]*liveConnEntry, 0, len(r.conns))
 	for _, e := range r.conns {
-		if !e.cut.Load() && e.info.Load().Admit != nil {
+		if !e.cut.Load() && e.admitFunc() != nil {
 			snapshot = append(snapshot, e)
 		}
 	}
@@ -298,7 +325,7 @@ func (r *LiveConns) ReconcileWithDeferred(trigger string) (revoked, deferred int
 	// The predicates take the TargetScope read lock; evaluate them outside
 	// r.mu so a slow scope read never stalls Register / release / Pin.
 	// admitFunc picks the strict check for a connection a raw relay
-	// resolved (USK-1283); it is non-nil whenever Admit is.
+	// resolved (USK-1283) and adds a CONNECT tunnel's check (USK-1513).
 	for _, e := range snapshot {
 		admit := e.admitFunc()
 		if admit == nil {
@@ -356,12 +383,16 @@ func (r *LiveConns) ReconcileWithDeferred(trigger string) (revoked, deferred int
 // logAttrs returns the per-connection log attributes followed by extra.
 func (r *LiveConns) logAttrs(e *liveConnEntry, extra ...any) []any {
 	info := e.info.Load()
-	return append([]any{
+	attrs := []any{
 		"conn_id", info.ConnID,
 		"listener", info.Listener,
 		"via", info.Via,
 		"target", info.Target,
-	}, extra...)
+	}
+	if t := e.tunnel.Load(); t != nil {
+		attrs = append(attrs, "tunnel_target", t.target)
+	}
+	return append(attrs, extra...)
 }
 
 // Len returns the number of registered live connections.
@@ -516,8 +547,36 @@ func (h *LiveConnHandle) RevokePending() bool {
 // The check falls back to the gate's own check when the gate registered no
 // strict variant (Admit is then already strict); a nil handle allows.
 func (h *LiveConnHandle) ResolveOpaque() (allowed bool, reason string) {
+	return h.ResolveOpaqueWith("", nil)
+}
+
+// ResolveOpaqueWith is ResolveOpaque for an HTTP/1 CONNECT that an
+// upstream proxy answered 2xx (USK-1513). The relay then carries bytes to
+// two targets: the proxy the gate admitted and tunnelTarget, the CONNECT's
+// own target, which tunnel checks (HTTPScopeStep's CONNECT authority
+// check). Both are re-evaluated from then on — Reconcile,
+// ReconcileWithDeferred and Settle cut the tunnel when either fails — and
+// the returned verdict is both checks run now (the gate's strictly).
+//
+// Ordering is ResolveOpaque's: the tunnel check and the opaque mark are
+// both stored before the checks run, and the relay starts only after this
+// returns. A scope writer changes the rules and then calls Reconcile, which
+// loads both per entry; either its load sees them, or it ran before the
+// stores — and then the narrowed rules were already written when the
+// checks below read them, so the tunnel is refused before it relays a
+// byte.
+//
+// A nil tunnel is ResolveOpaque. A nil handle runs tunnel alone (allows
+// when tunnel is nil).
+func (h *LiveConnHandle) ResolveOpaqueWith(tunnelTarget string, tunnel LiveConnAdmitFunc) (allowed bool, reason string) {
 	if h == nil {
+		if tunnel != nil {
+			return tunnel()
+		}
 		return true, ""
+	}
+	if tunnel != nil {
+		h.e.tunnel.Store(&liveConnTunnel{target: tunnelTarget, check: tunnel})
 	}
 	h.e.opaque.Store(true)
 	if admit := h.e.admitFunc(); admit != nil {

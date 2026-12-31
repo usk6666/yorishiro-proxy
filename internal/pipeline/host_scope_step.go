@@ -181,6 +181,27 @@ func (p *Pipeline) AdmitsRawRelay(ctx context.Context, envCtx envelope.EnvelopeC
 	return true
 }
 
+// ConnectTunnelAdmit returns the check that keeps a relayed HTTP/1 CONNECT
+// tunnel admitted (USK-1513): the CONNECT authority check HTTPScopeStep
+// ran on env before it was forwarded, re-run against the scope as it is
+// when called. The session attaches it to the live connection when an
+// upstream proxy's 2xx swaps the exchange to a tunnel
+// (connector.LiveConnHandle.ResolveOpaqueWith), so a policy change that
+// denies the tunnel target cuts the open tunnel as it refuses an
+// identical new CONNECT. Nil when the Pipeline has no HTTPScopeStep (or
+// one without a scope), or env carries no CONNECT authority.
+func (p *Pipeline) ConnectTunnelAdmit(ctx context.Context, env *envelope.Envelope) connector.LiveConnAdmitFunc {
+	if p == nil || env == nil || env.Context.ConnectAuthority == "" {
+		return nil
+	}
+	for _, step := range p.steps {
+		if hs, ok := step.(*HTTPScopeStep); ok && hs.scope != nil {
+			return hs.connectTunnelAdmit(ctx, env)
+		}
+	}
+	return nil
+}
+
 // requestPathChecked reports whether every Send envelope of protocol p is
 // covered by an HTTPScopeStep request check (USK-1130): HTTP requests
 // directly, WebSocket frames through the upgrade request, and gRPC /

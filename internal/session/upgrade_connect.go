@@ -103,6 +103,11 @@ func runUpgradeConnect(
 	// The relay session is a fresh one on the swapped stack.
 	userOpt.preDialed = nil
 	userOpt.onClientEnd = nil
+	// The tunnel reaches the CONNECT's target as well as the proxy the
+	// gate admitted: the raw-relay gate attaches the target's check to
+	// the live connection so a policy change re-judges both (USK-1513).
+	userOpt.tunnelTarget = reqCtx.ConnectAuthority
+	userOpt.tunnelCheck = p.ConnectTunnelAdmit(ctx, connectReq)
 	return RunRawRelaySession(ctx, stack, p, userOpt)
 }
 
@@ -195,6 +200,10 @@ func RunRawRelaySession(ctx context.Context, stack *connector.ConnectionStack, p
 //     starts, so every later policy-change re-evaluation (Reconcile /
 //     Settle) is strict too and narrowing the scope to a path-scoped
 //     allow cuts the relay (USK-1283);
+//   - for a CONNECT tunnel (USK-1513), the tunnel target's check
+//     (SessionOptions.tunnelCheck), attached to the live connection the
+//     same way so every later re-evaluation judges the tunnel target too
+//     (LiveConnHandle.ResolveOpaqueWith);
 //   - HostScopeStep's verdict on the first client chunk, evaluated now
 //     rather than when the client first writes (Pipeline.AdmitsRawRelay),
 //     since a server-first upstream would otherwise reach a silent client.
@@ -203,15 +212,18 @@ func RunRawRelaySession(ctx context.Context, stack *connector.ConnectionStack, p
 // target_scope) through the session's OnPipelineDrop hook; the caller
 // returns without relaying and its deferred stack.Close drops both legs.
 func RefuseRawRelay(ctx context.Context, envCtx envelope.EnvelopeContext, p *pipeline.Pipeline, opts SessionOptions) bool {
-	allowed, reason := connector.LiveConnFromContext(ctx).ResolveOpaque()
+	allowed, reason := connector.LiveConnFromContext(ctx).ResolveOpaqueWith(opts.tunnelTarget, opts.tunnelCheck)
 	if allowed && p.AdmitsRawRelay(ctx, envCtx) {
 		return false
 	}
 	if reason == "" {
 		reason = "target scope does not admit a raw relay"
 	}
-	connector.LoggerFromContext(ctx, slog.Default()).Info("raw relay target blocked by scope",
-		"target", envCtx.TargetHost, "reason", reason)
+	attrs := []any{"target", envCtx.TargetHost, "reason", reason}
+	if opts.tunnelCheck != nil {
+		attrs = append(attrs, "tunnel_target", opts.tunnelTarget)
+	}
+	connector.LoggerFromContext(ctx, slog.Default()).Info("raw relay target blocked by scope", attrs...)
 	if opts.OnPipelineDrop != nil {
 		opts.OnPipelineDrop(ctx, &envelope.Envelope{
 			Direction: envelope.Send,
