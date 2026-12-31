@@ -155,38 +155,51 @@ func TestRaceFirstSpeaker_CtxCancelNoDeadline(t *testing.T) {
 	}
 }
 
-// TestClassifyTunnelNoALPNClientBytes: any request-line-shaped prefix is
-// HTTP/1.x on the CONNECT / SOCKS5 no-ALPN TLS route; a TLS record, the
-// h2c preface and non-token bytes are not; a token prefix waits for more
-// bytes, but only up to tunnelMethodTokenMax.
+// TestClassifyTunnelNoALPNClientBytes: on the CONNECT / SOCKS5 no-ALPN TLS
+// route an HTTP/1.x request line (by the shared tunnel request-line rule)
+// is HTTP/1.x; a TLS record, the h2c preface, other line protocols and
+// non-token bytes are not; an unfinished first line waits for more bytes.
 func TestClassifyTunnelNoALPNClientBytes(t *testing.T) {
-	long := strings.Repeat("A", tunnelMethodTokenMax)
+	long := strings.Repeat("A", 32)
+	long40 := strings.Repeat("B", 40)
 	tests := []struct {
 		in        string
+		end       peekEnd
 		wantRoute TransparentRoute
 		decided   bool
 	}{
-		{"GET / HTTP/1.1\r\n", TransparentRouteHTTP, true},
-		{"PROPFIND /dav/ HTTP/1.1\r\n", TransparentRouteHTTP, true},
-		{"get / HTTP/1.1\r\n", TransparentRouteHTTP, true},
-		{"M-SEARCH * HTTP/1.1\r\n", TransparentRouteHTTP, true},
-		{long + " ", TransparentRouteHTTP, true},
-		{"PROPF", "", false},
-		{"G", "", false},
-		{long, "", false},
-		{long + "A", TransparentRouteOpaque, true},
-		{" GET /", TransparentRouteOpaque, true},
-		{"\x00\x01bin", TransparentRouteOpaque, true},
-		{"GE\r\n", TransparentRouteOpaque, true},
-		{"\x16\x03\x01", TransparentRouteTLS, true},
-		{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", TransparentRouteH2C, true},
-		{"PRI * HTTP", "", false},
-		{"PRI /x HTTP/1.1\r\n", TransparentRouteHTTP, true},
+		{"GET / HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{"PROPFIND /dav/ HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{"get / HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{"M-SEARCH * HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{long + " ", peekMore, "", false},
+		{long + " / HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{long40 + " / HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{"PROPF", peekMore, "", false},
+		{"G", peekMore, "", false},
+		{long, peekMore, "", false},
+		{long + "A", peekMore, "", false},
+		{" GET /", peekMore, TransparentRouteOpaque, true},
+		{"\x00\x01bin", peekMore, TransparentRouteOpaque, true},
+		{"GE\r\n", peekMore, TransparentRouteOpaque, true},
+		{"\x16\x03\x01", peekMore, TransparentRouteTLS, true},
+		{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", peekMore, TransparentRouteH2C, true},
+		{"PRI * HTTP", peekMore, "", false},
+		{"PRI /x HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{"\r\nPOST / HTTP/1.1\r\n", peekMore, TransparentRouteHTTP, true},
+		{"\r", peekMore, "", false},
+		{"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n", peekMore, TransparentRouteOpaque, true},
+		{"get foo\r\n", peekMore, TransparentRouteOpaque, true},
+		{"SET k v\r\n", peekMore, TransparentRouteOpaque, true},
+		{"NICK x\r\n", peekMore, TransparentRouteOpaque, true},
+		{"PROPFIND /", peekTimedOut, TransparentRouteHTTP, true},
+		{"PROPFIND x", peekTimedOut, TransparentRouteOpaque, true},
+		{"\r\n", peekTimedOut, TransparentRouteOpaque, true},
 	}
 	for _, tt := range tests {
-		route, decided := classifyTunnelNoALPNClientBytes([]byte(tt.in))
+		route, decided := classifyTunnelNoALPNClientBytes([]byte(tt.in), tt.end)
 		if route != tt.wantRoute || decided != tt.decided {
-			t.Errorf("classify(%q) = (%q, %v), want (%q, %v)", tt.in, route, decided, tt.wantRoute, tt.decided)
+			t.Errorf("classify(%q, %v) = (%q, %v), want (%q, %v)", tt.in, tt.end, route, decided, tt.wantRoute, tt.decided)
 		}
 	}
 }

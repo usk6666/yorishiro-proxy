@@ -306,13 +306,13 @@ func peekClientRouteUntil(pc *PeekConn, deadline time.Time) TransparentRoute {
 		n := pc.Buffered()
 		if n > 0 {
 			b, _ := pc.Peek(n)
-			if route, ok := classifyTunnelNoALPNClientBytes(b); ok {
+			if route, ok := classifyTunnelNoALPNClientBytes(b, peekMore); ok {
 				return route
 			}
 		}
 		if _, err := pc.Peek(n + 1); err != nil {
 			if b, _ := pc.Peek(pc.Buffered()); len(b) > 0 {
-				if route, ok := classifyTunnelNoALPNClientBytes(b); ok {
+				if route, ok := classifyTunnelNoALPNClientBytes(b, peekTimedOut); ok {
 					return route
 				}
 			}
@@ -334,7 +334,7 @@ const tunnelMethodTokenMax = 32
 // http1 route before USK-1533. A TLS record or the h2c preface keeps its
 // classifyTransparentBytes route (not HTTP, so bytechunk). The transparent
 // listener and plaintext CONNECT keep their own method lists.
-func classifyTunnelNoALPNClientBytes(b []byte) (TransparentRoute, bool) {
+func classifyTunnelNoALPNClientBytes(b []byte, _ peekEnd) (TransparentRoute, bool) {
 	route, ok := classifyTransparentBytes(b)
 	if !ok || route != TransparentRouteOpaque {
 		return route, ok

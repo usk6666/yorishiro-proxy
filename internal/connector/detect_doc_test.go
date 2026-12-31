@@ -87,3 +87,36 @@ func TestProtocolHTTPDoc_DetectedMethodsMatchDetector(t *testing.T) {
 		t.Errorf("DetectKind(CONNECT ...) is not ProtocolHTTPConnect")
 	}
 }
+
+// docBacktick matches any backticked span.
+var docBacktick = regexp.MustCompile("`([^`]+)`")
+
+// TestProtocolHTTPDoc_TunnelRequestLineRule checks the tunnel paragraph of
+// the detection section against the tunnel request-line rule: it names
+// ` HTTP/`, and the sentence about the request target lists exactly
+// requestTargetStarts (in that order).
+func TestProtocolHTTPDoc_TunnelRequestLineRule(t *testing.T) {
+	section := protocolHTTPDetectionSection(t)
+	para := ""
+	for _, line := range section {
+		if strings.Contains(line, "` HTTP/`") {
+			para = line
+			break
+		}
+	}
+	if para == "" {
+		t.Fatalf("%s: detection section has no paragraph naming ` HTTP/` (the tunnel request-line rule)", protocolHTTPDoc)
+	}
+	_, after, ok := strings.Cut(para, "request target")
+	if !ok {
+		t.Fatalf("%s: tunnel paragraph does not say what the request target decides", protocolHTTPDoc)
+	}
+	sentence, _, _ := strings.Cut(after, ". ")
+	var documented []string
+	for _, m := range docBacktick.FindAllStringSubmatch(sentence, -1) {
+		documented = append(documented, m[1])
+	}
+	if strings.Join(documented, "|") != strings.Join(requestTargetStarts, "|") {
+		t.Errorf("%s: request-target sentence lists %q; the router matches %q", protocolHTTPDoc, documented, requestTargetStarts)
+	}
+}
