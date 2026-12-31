@@ -2,15 +2,15 @@
 
 yorishiro-proxy includes a built-in SOCKS5 proxy (RFC 1928) that enables routing arbitrary TCP traffic through the proxy. This is particularly useful with tools like `proxychains` that can redirect any program's network traffic through a SOCKS5 proxy.
 
-SOCKS5 is a transport — not an application Layer. The handshake lives in the connector (`internal/connector/socks5_handler.go`), not under `internal/layer/`. Once the SOCKS5 CONNECT completes, the connector runs the same protocol detection it uses on a direct listener, so the post-handshake byte stream is wrapped in whichever Layer matches (HTTP/1.x, HTTP/2 over TLS via `tlslayer/`, or `bytechunk/`).
+SOCKS5 is a transport, not a recorded protocol. The proxy accepts SOCKS5 on the same listener as HTTP and `CONNECT` (it is not accepted on a `transparent_mode` listener). Once the SOCKS5 CONNECT completes, the tunneled bytes get the same handling as inside an HTTP `CONNECT` tunnel: HTTP/1.x, TLS MITM followed by ALPN routing, or a raw relay.
 
 ## SOCKS5 handshake
 
-The connector implements the SOCKS5 protocol as defined in RFC 1928 and RFC 1929:
+The proxy implements the SOCKS5 protocol as defined in RFC 1928 and RFC 1929:
 
 ### Detection
 
-SOCKS5 connections are identified by the first byte: `0x05` (the SOCKS version number). The connector uses a quick single-byte peek for fast detection, avoiding the latency of waiting for more bytes.
+SOCKS5 connections are identified by the first byte: `0x05` (the SOCKS version number). The proxy uses a quick single-byte peek for fast detection, avoiding the latency of waiting for more bytes.
 
 ### Method negotiation
 
@@ -30,7 +30,7 @@ The proxy supports two authentication methods:
 | NO AUTH | `0x00` | No authentication required |
 | USERNAME/PASSWORD | `0x02` | RFC 1929 username/password authentication |
 
-If an authenticator is configured, `USERNAME/PASSWORD` is preferred. If the client does not offer the required method, the proxy responds with `0xFF` (no acceptable methods) and closes the connection.
+When password authentication is configured for the listener, `USERNAME/PASSWORD` is required; otherwise only `NO AUTH` is accepted. If the client does not offer the required method, the proxy responds with `0xFF` (no acceptable methods) and closes the connection. The whole handshake must complete within 30 seconds.
 
 ### Authentication (RFC 1929)
 
@@ -55,10 +55,12 @@ After authentication (or method negotiation if no auth), the client sends a CONN
 Client                              Proxy
   |                                   |
   |── VER + CMD(0x01) + ATYP + DST ─>|
-  |                                   |  Dial upstream
+  |                                   |  Check target scope and rate limits
   |<── VER + REP + BND ──────────────|
   |                                   |
 ```
+
+The proxy replies after the target scope and rate-limit checks and before it contacts the target, so a success reply carries `BND` = `0.0.0.0:0`. If the target then cannot be reached, the tunnel is closed and the attempt is recorded as an `error` Stream: `failure_reason: "upstream_dial_failed"` for plaintext in the tunnel, `upstream_tls_error` when the client spoke TLS (see [query](query.md#flow)).
 
 The proxy supports three address types:
 
@@ -72,28 +74,16 @@ Only the `CONNECT` command (`0x01`) is supported. `BIND` and `UDP ASSOCIATE` ret
 
 ## Post-handshake protocol detection
 
-After the SOCKS5 handshake completes, the connector runs the same detect logic it uses on a direct listener and builds a `ConnectionStack` accordingly:
+After the handshake, the tunnel is handled exactly like an HTTP `CONNECT` tunnel to the same target:
 
-```mermaid
-flowchart TD
-    A[SOCKS5 handshake complete] --> B{Peek bytes}
-    B -->|TLS ClientHello<br>0x16 0x03| C{Passthrough?}
-    C -->|Yes| D[bytechunk Layer]
-    C -->|No| E[tlslayer + ALPN]
-    E --> F{ALPN}
-    F -->|h2| G[HTTP/2 Layer]
-    F -->|http/1.1| H[HTTP/1.x Layer]
-    F -->|other| D
-    B -->|HTTP method prefix| H
-    B -->|HTTP/2 preface| G
-    B -->|Other| D
-```
+- A target on the TLS passthrough list is relayed encrypted, with handshake metadata only.
+- An HTTP/1.x request is proxied as [HTTP/1.x](protocol-http.md), and the HTTP/2 connection preface as h2c.
+- A TLS ClientHello goes through TLS MITM, and ALPN routing picks HTTP/1.x, HTTP/2 or raw bytes.
+- Any other bytes are relayed as [raw TCP](protocol-raw-tcp.md).
 
-1. **TLS ClientHello** (bytes `0x16 0x03`): if the target is in the passthrough list, the connector wires `bytechunk/` for opaque relay. Otherwise, the connector closes the pre-established upstream connection and runs the standard CONNECT-style flow: `tlslayer/` for client + upstream, ALPN routing for the inner Layer.
+A service where the server speaks first (SMTP, FTP, POP3, IMAP, SSH banners) also works with no configuration and is recorded as raw. After STARTTLS, the rest of the connection stays encrypted in the record.
 
-2. **HTTP method prefix**: the connector wires the [HTTP/1.x](protocol-http.md) Layer. The SOCKS5 target is stored in the context so the Layer can reconstruct absolute URLs.
-
-3. **Other traffic**: the connector falls through to the `bytechunk/` Layer.
+For the step-by-step tunnel flow and its timeouts see [protocol-https-mitm](protocol-https-mitm.md#connect-tunnel-flow).
 
 ## Username/password authentication
 
@@ -112,15 +102,9 @@ Configure SOCKS5 authentication via the `configure` tool:
 
 Per-listener authentication is also supported -- you can configure different credentials for different SOCKS5 listeners.
 
-## Recorded envelopes
+## Recorded flows
 
-`Envelope.Protocol` reflects the inner Layer (e.g. `http`, `ws`, `grpc`, `raw`) — SOCKS5 itself is a transport, not a Message protocol. The original SOCKS5 CONNECT target and authentication state ride on flow tags / context:
-
-| Tag | Description |
-|-----|-------------|
-| `socks5_target` | The original SOCKS5 CONNECT target (e.g., `example.com:443`) |
-| `socks5_auth_method` | `none` or `username_password` |
-| `socks5_auth_user` | The authenticated username (if auth was used) |
+Each flow is recorded under the protocol carried inside the tunnel (`http`, `ws`, `grpc`, `raw`, ...) — SOCKS5 itself is never a flow's protocol. The flow carries no SOCKS5-specific field or tag; `listener_name` tells you which listener accepted it.
 
 ## Using with proxychains
 
@@ -160,23 +144,25 @@ All TCP traffic from the proxied command flows through yorishiro-proxy. HTTPS tr
 
 ### Step 4: Query SOCKS5-tunneled flows
 
-Filter by the inner Layer's protocol (e.g. `http` for HTTPS-via-SOCKS5) and use the `socks5_target` flow tag to scope to a specific tunnel target:
+Filter by the protocol carried inside the tunnel (e.g. `http` for HTTPS through SOCKS5) and by the tunnel's target host:
 
 ```json
 // query
 {
   "resource": "flows",
-  "filter": {"protocol": "http"}
+  "filter": {"protocol": "http", "host": "httpbin.org"}
 }
 ```
 
+To see only what one SOCKS5 listener accepted, filter by `listener_name` (see [proxychains](proxychains.md)).
+
 ## Plugin hooks
 
-The SOCKS5 handler dispatches the `(socks5, on_connect)` lifecycle hook after a successful SOCKS5 CONNECT and **before** the connector builds the inner ConnectionStack. A `DROP` action returned from this hook closes the tunnel before any inner Layer is wired up. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
+The `(socks5, on_connect)` lifecycle hook fires after a successful SOCKS5 CONNECT and **before** the tunnel is relayed or its protocol is handled. A `DROP` action returned from this hook closes the tunnel before any tunneled byte is handled. See the [Hook reference](plugin-hooks.md#socks5on_connect) for its keys.
 
 ## Target scope and rate limiting
 
-The SOCKS5 negotiator enforces target scope and rate limit rules before establishing the upstream connection. If a target is blocked by scope rules, the negotiator responds with SOCKS5 reply code `0x02` (connection not allowed by ruleset). Rate-limited targets also receive the same error reply.
+The proxy enforces target scope and rate limit rules before it contacts the target. If a target is blocked by scope rules, the proxy responds with SOCKS5 reply code `0x02` (connection not allowed by ruleset). Rate-limited targets also receive the same error reply.
 
 Because the check runs before any tunneled byte is observed, a SOCKS5 target has no scheme: target scope rules that carry `schemes` do not match it. Scope SOCKS5 targets by `hostname` and `ports`. Admitted tunnels are re-checked when the scope changes (a `SIGHUP` policy reload or a `security` call) and closed if they would no longer be admitted.
 
@@ -184,7 +170,8 @@ Because the check runs before any tunneled byte is observed, a SOCKS5 target has
 
 - **CONNECT only** -- `BIND` (0x02) and `UDP ASSOCIATE` (0x03) commands are not supported
 - **No GSSAPI** -- only NO AUTH and USERNAME/PASSWORD authentication methods are supported
-- **Single hop** -- the SOCKS5 proxy does not support chaining through another SOCKS5 proxy
+
+To send SOCKS5-tunneled traffic on through another HTTP or SOCKS5 proxy, set `upstream_proxy`; see [upstream-proxy](upstream-proxy.md).
 
 ## Related pages
 
@@ -192,4 +179,4 @@ Because the check runs before any tunneled byte is observed, a SOCKS5 target has
 - [protocol-http](protocol-http.md) -- plaintext HTTP through SOCKS5
 - [protocol-raw-tcp](protocol-raw-tcp.md) -- fallback relay for unrecognized protocols
 - [proxychains](proxychains.md) -- detailed proxychains setup guide
-- [plugin-hooks](plugin-hooks.md) -- `on_socks5_connect` hook details
+- [plugin-hooks](plugin-hooks.md#socks5on_connect) -- `(socks5, on_connect)` hook details

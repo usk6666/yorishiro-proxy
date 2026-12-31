@@ -1,43 +1,22 @@
 # Raw TCP
 
-yorishiro-proxy includes a `bytechunk` Layer (`internal/layer/bytechunk/`) that wraps a `net.Conn` and yields one `RawMessage` envelope per `Read()` call. This is the identity Layer for raw TCP passthrough and TLS-terminate-only diagnostic mode (HTTP request smuggling).
+Raw TCP is how yorishiro-proxy relays and records a byte stream it does not parse at L7. Each read from a connection is relayed as is and recorded as one chunk, so database protocols, mail protocols and anything else without an L7 parser can still be observed byte for byte.
 
-L7 structured view: not applicable. L4 raw bytes: yes. The Layer is smuggling-safe: no accumulation or framing is applied, so chunk boundaries are determined by the OS TCP stack — the proxy observes wire reality without imposing its own segmentation.
+L7 structured view: not applicable. L4 raw bytes: yes. The relay is smuggling-safe: chunks are neither accumulated nor reframed, so chunk boundaries are those the OS TCP stack delivered. For the internal design see [RFC-001 §3.4.2 "TCP Forward L7 Dispatch"](https://github.com/usk6666/yorishiro-proxy/blob/main/docs/rfc/envelope.md#342-tcp-forward-l7-dispatch).
 
-## Fallback protocol
+## Where raw TCP comes from
 
-The connector's protocol detector applies the following priority order on the peeked bytes:
+The proxy listener itself never treats unrecognised bytes as raw TCP. A connection is relayed as raw TCP in these cases:
 
-```
-1. SOCKS5  (first byte = 0x05)
-2. HTTP/2  (preface: "PRI * HTTP/2.0\r\n")
-3. HTTP    (method prefix: GET, POST, PUT, etc.)
-4. bytechunk Layer  (fallback for everything else)
-```
+- **`tcp_forwards`** — an entry with `protocol: "raw"` (or the plain string form), or `protocol: "auto"` when the client's first bytes are not HTTP/1.x. See [TCP forwards](#tcp-forwards).
+- **Inside a CONNECT or SOCKS5 tunnel** — when the tunneled bytes are neither HTTP/1.x, the HTTP/2 preface nor TLS, or when the server speaks first. See [Server-speaks-first services](#server-speaks-first-services).
+- **After TLS MITM** — when the upstream selected an ALPN protocol other than `h2` / `http/1.1`, or the target is in `raw_passthrough_hosts`, or, inside a CONNECT or SOCKS5 tunnel, the client offered no ALPN and the server speaks first or the client's first bytes are not an HTTP/1.x request. The decrypted bytes are relayed and recorded as raw chunks. See [protocol-https-mitm](protocol-https-mitm.md#alpn-negotiation).
+- **A CONNECT relayed to another proxy** — after a `2xx` answer, the connection becomes a raw tunnel recorded on the CONNECT's Stream. See [CONNECT relayed to another proxy](protocol-http.md#connect-relayed-to-another-proxy).
+- **A transparent listener** — a TLS connection without an ALPN extension is decrypted, and its bytes are relayed as raw unless they are an HTTP/1.x request. See [proxy_start](proxy_start.md#transparent-mode-egress-gateway).
 
-If none of the specific protocols match, the ConnectionStack is built around the bytechunk Layer.
+## TCP forwards
 
-## TCP forwarding mappings
-
-Raw TCP forwarding requires explicit configuration. Each mapping associates a local listen port with an upstream target address. Connections arriving on a port without a configured mapping are closed immediately.
-
-Configure TCP forwarding via the `proxy_start` tool:
-
-```json
-// proxy_start
-{
-  "listen_addr": "127.0.0.1:8080",
-  "tcp_forwards": {
-    "3306": "db.example.com:3306"
-  }
-}
-```
-
-This forwards all traffic arriving on port 3306 to `db.example.com:3306`, recording everything along the way.
-
-### Multiple forwards
-
-You can configure multiple forwarding targets:
+A `tcp_forwards` entry binds one extra local port that relays every connection to a fixed target. Each entry is its own listener; the proxy does not accept forwarded traffic on any other port.
 
 ```json
 // proxy_start
@@ -45,69 +24,35 @@ You can configure multiple forwarding targets:
   "listen_addr": "127.0.0.1:8080",
   "tcp_forwards": {
     "3306": "db.example.com:3306",
-    "6379": "redis.example.com:6379",
-    "5432": "postgres.example.com:5432"
+    "6379": {"target": "redis.example.com:6379", "protocol": "raw"}
   }
 }
 ```
 
-Forward mappings can be updated dynamically -- new mappings are merged with existing ones, so previously configured forwards remain active.
+The full entry reference (`target`, `protocol`, `tls`, `upstream_tls`, `upstream_insecure_skip_verify`) is in [proxy_start](proxy_start.md#tcp_forwards-object-optional). The points that decide whether a forward is relayed as raw TCP:
 
-### Structured ForwardConfig format
+- A **string value** (`"3306": "db.example.com:3306"`) is a raw forward, the same as `protocol: "raw"`.
+- An **object without `protocol`** uses `"auto"`.
+- `protocol: "raw"` relays the bytes with no L7 parsing at all.
 
-In addition to the legacy string format, you can use a ForwardConfig object to control protocol detection and TLS termination per port:
+`tcp_forwards` is set by `proxy_start` only; `configure` cannot change it. To change the forwards, call `proxy_stop` and then `proxy_start` with the full new set. A `proxy_start` without `tcp_forwards` starts only the forwards in the `-config` file, if any.
 
-```json
-// proxy_start
-{
-  "tcp_forwards": {
-    "50051": {
-      "target": "api.example.com:50051",
-      "protocol": "grpc"
-    },
-    "8443": {
-      "target": "secure.example.com:443",
-      "protocol": "http2",
-      "tls": true
-    },
-    "3306": "db.example.com:3306"
-  }
-}
-```
+### Auto detection
 
-See [proxy_start](proxy_start.md#tcp_forwards-object-optional) for the full ForwardConfig reference.
+With `protocol: "auto"` the proxy waits up to 5 seconds for the client's first bytes and routes by them:
 
-## Protocol detection on TCP forwards
+- An HTTP/1.x request — the connection is handled as [HTTP/1.x](protocol-http.md).
+- The HTTP/2 connection preface — the connection is closed. Set `protocol: "http2"` for an h2c forward.
+- A TLS ClientHello on an entry without `tls: true` — relayed as raw bytes, still encrypted, and a warning is logged. Set `tls: true` to decrypt it.
+- Anything else, or no bytes within 5 seconds — relayed as raw bytes.
 
-When you configure a TCP forward with the ForwardConfig object format, the `protocol` field controls which Layer the connector wraps the connection in at L7.
+For a service where the server speaks first (SMTP, FTP, MySQL, IMAP, POP3 banners), set `protocol: "raw"`.
 
-### Auto detection (default)
+### TLS on a forward
 
-When `protocol` is `"auto"` (or omitted), the connector peeks at the initial bytes of the connection to choose a Layer. The detection logic follows the same priority as the main listener:
+`tls` and `upstream_tls` are independent: `tls: true` terminates the client's TLS on the forward port, and `upstream_tls: true` encrypts the leg to `target`. Neither is inferred from the other or from the target's port; see the `tls` × `upstream_tls` table in [proxy_start](proxy_start.md#tcp_forwards-object-optional).
 
-1. If the bytes match the HTTP/2 connection preface, the connection is wrapped in the HTTP/2 Layer
-2. If the bytes match an HTTP method prefix, the connection is wrapped in the HTTP/1.x Layer
-3. Otherwise, the connection falls through to the `bytechunk` Layer
-
-This allows a single forwarded port to handle multiple protocols automatically.
-
-### Explicit protocol
-
-When `protocol` is set to a specific value (`"http"`, `"http2"`, `"grpc"`, `"websocket"`), the connector wires the corresponding Layer directly without peeking. This is useful when you know the upstream protocol in advance and want to skip detection overhead.
-
-### Raw mode
-
-When `protocol` is `"raw"`, the connector wires the `bytechunk` Layer with no further L7 parsing. This is the same behavior as the legacy string format (`"3306": "db.example.com:3306"`).
-
-## TLS MITM on TCP forwards
-
-When `tls` is `true` in a ForwardConfig, the connector wires the `tlslayer/` Layer between the listener and the chosen inner Layer:
-
-1. The TLS Layer accepts the inbound TLS connection, issuing a certificate using the target hostname
-2. The decrypted byte stream feeds the inner Layer (chosen by `protocol`)
-3. A separate upstream TLS connection is dialed and its cleartext stream feeds back through the inner Layer's `Send` direction
-
-This enables inspection of TLS-wrapped services such as gRPC-over-TLS or HTTPS backends that are accessed via TCP forwarding rather than through the HTTP CONNECT proxy.
+With `tls: true`, the certificate presented to the client is issued for the SNI in the client's ClientHello, or for the target host when the client sends no SNI. With `tls: true` and `protocol: "raw"`, the decrypted bytes are relayed and recorded as raw chunks — useful for observing a TLS-wrapped protocol the proxy does not parse, or for HTTP request smuggling diagnosis where no HTTP parsing must happen.
 
 ```json
 // proxy_start
@@ -115,58 +60,58 @@ This enables inspection of TLS-wrapped services such as gRPC-over-TLS or HTTPS b
   "tcp_forwards": {
     "8443": {
       "target": "secure.example.com:443",
-      "protocol": "auto",
-      "tls": true
+      "protocol": "raw",
+      "tls": true,
+      "upstream_tls": true
     }
   }
 }
 ```
 
-> [!NOTE]
-> Setting `tls: true` with `protocol: "raw"` is valid -- TLS is terminated but the decrypted payload is relayed as raw bytes without L7 parsing.
+### Target scope
+
+Every forward target is checked against the target scope when `proxy_start` runs and again on every accepted connection, before the target is contacted; a denied connection receives nothing. Raw chunks also pass the per-message host check, and a live connection is closed when a scope change denies its target. See [security](security.md#tcp_forwards-gate).
+
+## Server-speaks-first services
+
+Inside a CONNECT or SOCKS5 tunnel, a service where the server speaks first (SMTP, FTP, POP3, IMAP, SSH banners) works with no configuration and is recorded as raw. When the client sends nothing for 300 ms, the proxy connects to the target; if the server then speaks first, the tunnel is relayed as raw bytes. After STARTTLS, the rest of the connection stays encrypted in the record.
+
+On a `tcp_forwards` entry, set `protocol: "raw"` for such a service (see [Auto detection](#auto-detection)).
 
 ## Data recording
 
-Each `Read()` from the underlying connection produces exactly one `RawMessage` envelope:
+Each read from either side becomes one recorded message (up to 32 KB):
 
-- **Protocol**: `raw`
-- **Flow type**: `bidirectional`
-- **Direction**: `send` (client to upstream) or `receive` (upstream to client)
+- **Protocol**: `raw` (filter with `query` `filter.protocol: "raw"`).
+- **Direction**: `send` (client to upstream) or `receive` (upstream to client).
+- **Bytes**: the chunk exactly as read from the wire.
+- **Sequence**: counted separately for each direction, from 0. Order the two directions by `timestamp`. A tunnel after a relayed CONNECT continues the CONNECT's Stream, so its chunks start at sequence 2.
 
-`Envelope.Raw` carries the raw chunk bytes verbatim. Sequence is a monotonically increasing counter shared across both directions, preserving the interleaved ordering of the conversation.
+Read the chunks with `query` `messages`:
 
-## Connection lifecycle
-
-```
-1. Client connects to proxy on a configured port
-2. Proxy resolves the forwarding target from the local port
-3. Proxy dials the upstream target (30-second timeout)
-4. Flow record is created (State: "active")
-5. Bidirectional relay starts with recording
-6. Connection closes (either side EOF, error, or context cancellation)
-7. Flow record is updated (State: "complete" or "error")
+```json
+// query
+{"resource": "messages", "id": "<flow-id>", "limit": 50}
 ```
 
-If the upstream dial fails, the flow is not created and the client connection is closed.
-
-Because the upstream is connected before the relay starts, both directions are read from the beginning. Server-speaks-first protocols — SMTP, FTP, MySQL, IMAP, and POP3 banners, for example — reach the client without the client sending anything first. This applies to the `raw` forward mode, the `auto` mode's raw fallback, and raw relays inside CONNECT / SOCKS5 tunnels (raw-passthrough hosts and unknown ALPN after TLS MITM).
+The Stream is recorded when the first chunk arrives in either direction. Its state is `active` while the connection is open and becomes `complete` when it closes, or `error` when the relay ends with an error. A plain upstream that cannot be dialed is recorded as an `error` Stream with `failure_reason: "upstream_dial_failed"`; a TLS upstream that fails is `upstream_tls_error`. See [query](query.md#flow).
 
 ## Plugin hooks
 
-The bytechunk Layer participates in the standard Pipeline. Plugin authors register hooks via the pluginv2 engine using the `(protocol, event, phase)` triple — for example `(raw, on_chunk, pre)` to observe each `RawMessage` envelope before intercept. See the [Plugin hook reference](plugin-hooks.md) for the full surface.
+Raw chunks run through the standard Pipeline. A plugin observes each chunk with the `(raw, on_chunk)` hook, phase `pre_pipeline` or `post_pipeline`. See the [Hook reference](plugin-hooks.md) for the full surface.
 
 Plugin errors are logged but do not interrupt the relay (fail-open behavior).
 
 ## Limitations
 
-- **No protocol awareness in raw mode** -- when `protocol` is `"raw"` (or using the legacy string format), the bytechunk Layer treats all traffic as opaque bytes with no protocol-specific parsing. Use ForwardConfig with `protocol: "auto"` or an explicit protocol to enable L7 parsing.
-- **No TLS termination in raw mode** -- without `tls: true` in ForwardConfig, encrypted TCP connections pass through as raw bytes without decryption
-- **Explicit mapping required** -- connections to unmapped ports are closed immediately
-- **No target scope enforcement** -- raw forwarding does not apply target scope rules (the mapping itself acts as the scope)
-- **No safety filter** -- since there is no L7 understanding in raw mode, safety filter rules do not apply
+- **No protocol awareness** -- raw chunks are opaque bytes with no protocol-specific parsing. Use `protocol: "auto"` or an explicit protocol on a forward to get an L7 view.
+- **No decryption without TLS termination** -- on a forward without `tls: true`, encrypted traffic is relayed and recorded still encrypted.
+- **No Input safety filter, intercept or transform** -- these rules act on L7 messages, so they do not apply to raw chunks. Output Filter masking still applies when an MCP tool returns recorded data (see [security](security.md#safetyfilter-output-filter)).
 
 ## Related pages
 
-- [protocol-socks5](protocol-socks5.md) -- SOCKS5 tunnels that may fall through to raw TCP relay
+- [protocol-socks5](protocol-socks5.md) -- SOCKS5 tunnels that may be relayed as raw TCP
+- [protocol-https-mitm](protocol-https-mitm.md) -- CONNECT tunnels and ALPN routing
+- [resend_raw](resend_raw.md) -- resending recorded raw bytes
 - [plugin-hooks](plugin-hooks.md) -- detailed hook documentation
 - [proxy_start](proxy_start.md) -- configuring TCP forwards

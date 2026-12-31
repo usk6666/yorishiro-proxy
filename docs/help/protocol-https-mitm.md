@@ -24,6 +24,9 @@ The HTTPS interception follows the standard HTTP CONNECT proxy protocol:
    - the HTTP/2 preface       → proxied as h2c
    - a TLS ClientHello        → continue with TLS MITM
    - anything else            → relayed as raw bytes
+   - nothing within 300 ms    → the proxy connects to example.com:443;
+                                if the server speaks first, the tunnel
+                                is relayed as raw bytes
    (raw_passthrough_hosts targets skip this peek and go to TLS MITM)
 6. the proxy reads the ClientHello (SNI, ALPN offer, JA3 / JA4) without consuming it
 7. the proxy dials example.com:443 and completes TLS with it,
@@ -34,9 +37,9 @@ The HTTPS interception follows the standard HTTP CONNECT proxy protocol:
    and the traffic runs through the standard Pipeline
 ```
 
-The CONNECT request and the client-side TLS handshake are both bounded by `request_timeout_ms`, so a client that stalls mid-handshake cannot hold a connection slot indefinitely.
+The CONNECT request and the client-side TLS handshake are both bounded by [`request_timeout_ms`](proxy_start.md#request_timeout_ms-integer-optional), so a client that stalls mid-handshake cannot hold a connection slot indefinitely. The same bound applies to the wait for either side to speak first in step 5.
 
-For services where the server speaks first (SMTP, FTP, MySQL banners), use a `tcp_forwards` entry with `protocol: "raw"` (see [proxy_start](proxy_start.md#tcp_forwards-object-optional)).
+A service where the server speaks first (SMTP, FTP, POP3, IMAP, SSH banners) works through a CONNECT or SOCKS5 tunnel with no configuration and is recorded as [raw TCP](protocol-raw-tcp.md). After STARTTLS, the rest of the connection stays encrypted in the record.
 
 ## Dynamic certificate issuance
 
@@ -87,7 +90,8 @@ This keeps the end-to-end protocol faithful even when an upstream violates RFC 7
 
 ALPN routing then picks how the decrypted traffic is handled:
 
-- `http/1.1` (or no ALPN) — [HTTP/1.x](protocol-http.md)
+- `http/1.1` — [HTTP/1.x](protocol-http.md)
+- No ALPN — HTTP/1.x when the client sends an HTTP/1.x request line first; raw bytes when the server speaks first or the client sends anything else
 - `h2` — [HTTP/2](protocol-http2.md)
 - Anything else — raw bytes ([raw TCP](protocol-raw-tcp.md)), decrypted and recorded with the TLS details
 
