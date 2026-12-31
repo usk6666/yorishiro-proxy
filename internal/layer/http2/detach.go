@@ -338,7 +338,7 @@ func (w *detachWriter) Write(p []byte) (int, error) {
 		endStream: false,
 		done:      done,
 	}})
-	if err := waitDone(context.Background(), done, w.layer.shutdown); err != nil {
+	if err := waitDone(context.Background(), done, w.layer.shutdown, w.layer.writerDone); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -362,7 +362,7 @@ func (w *detachWriter) Close() error {
 		endStream: true,
 		done:      done,
 	}})
-	if err := waitDone(context.Background(), done, w.layer.shutdown); err != nil {
+	if err := waitDone(context.Background(), done, w.layer.shutdown, w.layer.writerDone); err != nil {
 		return err
 	}
 	w.channel.mu.Lock()
