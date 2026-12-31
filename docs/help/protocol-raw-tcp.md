@@ -10,7 +10,7 @@ The proxy listener itself never treats unrecognised bytes as raw TCP. A connecti
 
 - **`tcp_forwards`** — an entry with `protocol: "raw"` (or the plain string form), or `protocol: "auto"` when the client's first bytes are not HTTP/1.x. See [TCP forwards](#tcp-forwards).
 - **Inside a CONNECT or SOCKS5 tunnel** — when the tunneled bytes are neither HTTP/1.x, the HTTP/2 preface nor TLS, or when the server speaks first. See [Server-speaks-first services](#server-speaks-first-services).
-- **After TLS MITM** — when the upstream selected an ALPN protocol other than `h2` / `http/1.1`, or the target is in `raw_passthrough_hosts`. The decrypted bytes are relayed and recorded as raw chunks. See [protocol-https-mitm](protocol-https-mitm.md#alpn-negotiation).
+- **After TLS MITM** — when the upstream selected an ALPN protocol other than `h2` / `http/1.1`, or the target is in `raw_passthrough_hosts`, or, inside a CONNECT or SOCKS5 tunnel, the client offered no ALPN and the server speaks first or the client's first bytes are not an HTTP/1.x request. The decrypted bytes are relayed and recorded as raw chunks. See [protocol-https-mitm](protocol-https-mitm.md#alpn-negotiation).
 - **A CONNECT relayed to another proxy** — after a `2xx` answer, the connection becomes a raw tunnel recorded on the CONNECT's Stream. See [CONNECT relayed to another proxy](protocol-http.md#connect-relayed-to-another-proxy).
 - **A transparent listener** — a TLS connection without an ALPN extension is decrypted, and its bytes are relayed as raw unless they are an HTTP/1.x request. See [proxy_start](proxy_start.md#transparent-mode-egress-gateway).
 
@@ -35,7 +35,7 @@ The full entry reference (`target`, `protocol`, `tls`, `upstream_tls`, `upstream
 - An **object without `protocol`** uses `"auto"`.
 - `protocol: "raw"` relays the bytes with no L7 parsing at all.
 
-`tcp_forwards` is set by `proxy_start` only; `configure` cannot change it. To change the forwards, call `proxy_stop` and then `proxy_start` with the full new set (`proxy_start` resets every setting it is not given).
+`tcp_forwards` is set by `proxy_start` only; `configure` cannot change it. To change the forwards, call `proxy_stop` and then `proxy_start` with the full new set. A `proxy_start` without `tcp_forwards` starts only the forwards in the `-config` file, if any.
 
 ### Auto detection
 
@@ -46,7 +46,7 @@ With `protocol: "auto"` the proxy waits up to 5 seconds for the client's first b
 - A TLS ClientHello on an entry without `tls: true` — relayed as raw bytes, still encrypted, and a warning is logged. Set `tls: true` to decrypt it.
 - Anything else, or no bytes within 5 seconds — relayed as raw bytes.
 
-For a service where the server speaks first (SMTP, FTP, MySQL, IMAP, POP3 banners), set `protocol: "raw"`. With `"auto"` the server's greeting reaches the client only after the 5-second wait.
+For a service where the server speaks first (SMTP, FTP, MySQL, IMAP, POP3 banners), set `protocol: "raw"`.
 
 ### TLS on a forward
 
