@@ -35,9 +35,9 @@ func TestClassifyInnerByte(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := classifyInnerByte(tt.peek)
-			if got != tt.want {
-				t.Errorf("classifyInnerByte(%q) = %v, want %v", tt.peek, got, tt.want)
+			got, decided := classifyInnerBytes(tt.peek, peekTimedOut)
+			if got != tt.want || !decided {
+				t.Errorf("classifyInnerBytes(%q, peekTimedOut) = (%v, %v), want (%v, true)", tt.peek, got, decided, tt.want)
 			}
 		})
 	}

@@ -29,8 +29,8 @@ import (
 //   - TLS whose client negotiated no ALPN: after both handshakes the
 //     decrypted streams are raced the same way (no innerClientFirstWait
 //     phase): upstream first, or client first with bytes that are not an
-//     HTTP/1.x request line → bytechunk; a request line (any method
-//     token, see classifyTunnelNoALPNClientBytes) → http1.
+//     HTTP/1.x request line → bytechunk; a request line (the tunnel
+//     request-line rule, see tunnel_request_line.go) → http1.
 //
 // Both silent until the deadline keeps today's routing (close for
 // plaintext, http1 for TLS): a timeout alone never makes a relay raw.
@@ -154,9 +154,10 @@ func isTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// peekInnerClientFirst peeks the client's first inner bytes within wait.
-// Unlike peekInnerProtocol it keeps the error, so the caller can tell a
-// silent client (timeout) from one that closed (EOF / error).
+// peekInnerClientFirst waits up to wait for the client's first inner byte
+// and then classifies its first bytes (peekInnerKind). Unlike
+// peekInnerProtocol it keeps the error, so the caller can tell a silent
+// client (timeout) from one that closed (EOF / error).
 func peekInnerClientFirst(pc *PeekConn, wait time.Duration) (InnerProtocolKind, []byte, error) {
 	_ = pc.SetReadDeadline(time.Now().Add(wait))
 	peek, err := pc.Peek(QuickPeekSize)
@@ -164,20 +165,8 @@ func peekInnerClientFirst(pc *PeekConn, wait time.Duration) (InnerProtocolKind, 
 	if len(peek) == 0 {
 		return InnerUnknown, nil, err
 	}
-	peek = widenInnerPeek(pc, peek)
-	return classifyInnerByte(peek), peek, nil
-}
-
-// widenInnerPeek returns up to PeekSize bytes already buffered in pc
-// without blocking, or peek when nothing more is buffered.
-func widenInnerPeek(pc *PeekConn, peek []byte) []byte {
-	if buffered := pc.Buffered(); buffered > len(peek) {
-		n := min(buffered, PeekSize)
-		if wide, err := pc.Peek(n); err == nil && len(wide) > 0 {
-			return wide
-		}
-	}
-	return peek
+	kind := peekInnerKind(pc, time.Time{})
+	return kind, bufferedPeek(pc), nil
 }
 
 // dispatchSilentClient handles a plaintext tunnel whose client sent
@@ -220,11 +209,9 @@ func dispatchSilentClient(
 		dispatchInnerBytechunk(ctx, pc, up, target, cfg, logger)
 		return false
 	case speakerClient:
-		peek, _ := pc.Peek(QuickPeekSize)
-		peek = widenInnerPeek(pc, peek)
-		kind := classifyInnerByte(peek)
+		kind := peekInnerKind(pc, deadline)
 		logger.Debug("inner-byte peek classified",
-			"target", target, "inner_kind", kind.String(), "peek_len", len(peek))
+			"target", target, "inner_kind", kind.String(), "peek_len", pc.Buffered())
 		if kind == InnerTLS {
 			_ = up.Close()
 			return true
@@ -260,9 +247,9 @@ func tunnelNoALPNRace(ctx context.Context) bool {
 // whose client negotiated no ALPN, from the decrypted streams. It wraps
 // both conns in PeekConn (the returned conns must replace them) and races
 // them within the client request-head bound: upstream first, or client
-// first with anything but an HTTP/1.x request line → "bytechunk"; a
-// request line or both silent → "http1" (the route before USK-1533). It
-// never writes.
+// first with anything but an HTTP/1.x request line (tunnel request-line
+// rule) → "bytechunk"; a request line or both silent → "http1" (the route
+// before USK-1533). It never writes.
 //
 // The race and the http1 Layer's own request-head wait are separate: a
 // client that stays silent is held for the race's request_timeout_ms and
@@ -295,62 +282,37 @@ func raceTunnelNoALPNRoute(
 	return route, cpc, upc
 }
 
-// peekClientRouteUntil classifies the client's buffered first bytes with
-// classifyTunnelNoALPNClientBytes, reading more until they decide or
-// deadline (zero: none) passes. Bytes that never decide are
-// TransparentRouteOpaque.
+// peekClientRouteUntil classifies the client's first decrypted bytes with
+// classifyTunnelNoALPNClientBytes, reading more while they are undecided
+// for up to requestLineWait, or until deadline (zero: none) when that is
+// earlier (peekUntilDecided). The caller must already hold a client byte.
 func peekClientRouteUntil(pc *PeekConn, deadline time.Time) TransparentRoute {
-	_ = pc.SetReadDeadline(deadline)
-	defer func() { _ = pc.SetReadDeadline(time.Time{}) }()
-	for {
-		n := pc.Buffered()
-		if n > 0 {
-			b, _ := pc.Peek(n)
-			if route, ok := classifyTunnelNoALPNClientBytes(b); ok {
-				return route
-			}
-		}
-		if _, err := pc.Peek(n + 1); err != nil {
-			if b, _ := pc.Peek(pc.Buffered()); len(b) > 0 {
-				if route, ok := classifyTunnelNoALPNClientBytes(b); ok {
-					return route
-				}
-			}
-			return TransparentRouteOpaque
-		}
-	}
+	return peekUntilDecided(pc, deadline, classifyTunnelNoALPNClientBytes)
 }
 
-// tunnelMethodTokenMax bounds the method token classifyTunnelNoALPNClientBytes
-// accepts. It keeps the peek bounded: a longer token without SP decides
-// opaque. Registered methods are far shorter (UPDATEREDIRECTREF is 17).
-const tunnelMethodTokenMax = 32
-
 // classifyTunnelNoALPNClientBytes classifies a CONNECT / SOCKS5 no-ALPN TLS
-// client's first decrypted bytes. It differs from classifyTransparentBytes
-// on purpose: any request-line-shaped prefix — an RFC 9110 token of up to
-// tunnelMethodTokenMax characters (any case) followed by SP — is HTTP/1.x,
-// as the http1 parser accepts any method and every such stream took the
-// http1 route before USK-1533. A TLS record or the h2c preface keeps its
-// classifyTransparentBytes route (not HTTP, so bytechunk). The transparent
-// listener and plaintext CONNECT keep their own method lists.
-func classifyTunnelNoALPNClientBytes(b []byte) (TransparentRoute, bool) {
+// client's first decrypted bytes. A TLS record, the h2c preface and the
+// transparent listener's method list keep their classifyTransparentBytes
+// route (only an HTTP route is relayed as HTTP/1.x); everything else
+// follows the tunnel request-line rule (classifyTunnelRequestStart), the
+// same as the plaintext tunnel.
+func classifyTunnelNoALPNClientBytes(b []byte, end peekEnd) (TransparentRoute, bool) {
 	route, ok := classifyTransparentBytes(b)
-	if !ok || route != TransparentRouteOpaque {
-		return route, ok
+	if ok && route != TransparentRouteOpaque {
+		return route, true
 	}
-	for i, c := range b {
-		switch {
-		case c == ' ':
-			if i == 0 {
-				return TransparentRouteOpaque, true
-			}
-			return TransparentRouteHTTP, true
-		case i >= tunnelMethodTokenMax || !isMethodTokenChar(c):
-			return TransparentRouteOpaque, true
-		}
+	if !ok && end == peekMore {
+		return "", false
 	}
-	return "", false
+	http1, decided := classifyTunnelRequestStart(b, end)
+	switch {
+	case !decided:
+		return "", false
+	case http1:
+		return TransparentRouteHTTP, true
+	default:
+		return TransparentRouteOpaque, true
+	}
 }
 
 // isMethodTokenChar reports whether c is an RFC 9110 §5.6.2 tchar.

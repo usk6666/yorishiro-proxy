@@ -20,7 +20,7 @@ The HTTPS interception follows the standard HTTP CONNECT proxy protocol:
 3. proxy ──200 Connection Established──> Client
 4. a target on the TLS passthrough list is relayed without decryption (see below)
 5. the proxy peeks the first bytes the client sends in the tunnel:
-   - an HTTP/1.x request      → proxied as plain HTTP
+   - an HTTP/1.x request line → proxied as plain HTTP
    - the HTTP/2 preface       → proxied as h2c
    - a TLS ClientHello        → continue with TLS MITM
    - anything else            → relayed as raw bytes
@@ -91,7 +91,7 @@ This keeps the end-to-end protocol faithful even when an upstream violates RFC 7
 ALPN routing then picks how the decrypted traffic is handled:
 
 - `http/1.1` — [HTTP/1.x](protocol-http.md)
-- No ALPN — HTTP/1.x when the client sends an HTTP/1.x request line first; raw bytes when the server speaks first or the client sends anything else
+- No ALPN — HTTP/1.x when the client sends an HTTP/1.x request line first (the tunnel rule in [How detection works](protocol-http.md#how-detection-works)); raw bytes when the server speaks first or the client sends anything else
 - `h2` — [HTTP/2](protocol-http2.md)
 - Anything else — raw bytes ([raw TCP](protocol-raw-tcp.md)), decrypted and recorded with the TLS details
 

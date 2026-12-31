@@ -382,6 +382,11 @@ func forwardScopeCheck(scope *TargetScope, target string) (allowed bool, reason 
 // indefinitely (FullListener's peek deadline already capped the first
 // detection peek; after detection that deadline was cleared, but the
 // per-iteration step keeps progress).
+//
+// The request line is taken from byte 0: peekForwardTarget is reached only
+// from the direct listener, whose DetectKind admits a connection only when
+// it starts with a method, so no CR / LF run precedes it here. Tunnels use
+// the tunnel request-line rule (tunnel_request_line.go) and never get here.
 func peekForwardTarget(pc *PeekConn) (string, error) {
 	// Step up the peek size in chunks until we find end-of-headers or hit
 	// the cap. Start at 256 (request line + a few headers usually fit) and

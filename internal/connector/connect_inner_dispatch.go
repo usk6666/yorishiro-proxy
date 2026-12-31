@@ -71,100 +71,40 @@ func (k InnerProtocolKind) String() string {
 // short enough to release the goroutine quickly when the latter happens.
 const DefaultInnerPeekTimeout = 5 * time.Second
 
-// classifyInnerByte maps a peeked-bytes prefix to an InnerProtocolKind. The
-// rules are:
+// peekInnerProtocol waits up to timeout for the client's first inner byte,
+// then classifies the first bytes with classifyInnerBytes, reading more for
+// up to requestLineWait while they are undecided (peekUntilDecided). The
+// caller MUST have negotiated the tunnel (CONNECT or SOCKS5), or accepted a
+// tcp_forwards "auto" connection, before invoking it.
 //
-//  1. peek[0] == 0x16 → TLS Handshake (existing MITM path).
-//  2. DetectKind result == ProtocolHTTP1 → plain-HTTP-over-CONNECT.
-//  3. DetectKind result == ProtocolHTTP2 → h2c-over-CONNECT.
-//  4. else → bytechunk passthrough.
+// Errors are not propagated separately from the kind: a failed or empty
+// peek collapses to InnerUnknown so the caller can fall through to
+// bytechunk recording (or close the connection). The returned bytes are the
+// ones held when the kind was decided.
 //
-// SOCKS5 / HTTP CONNECT prefixes that DetectKind returns are not legal inner
-// protocols (we already negotiated CONNECT or SOCKS5 to get here) so they
-// fold into the bytechunk fallback rather than re-entering the negotiator.
-//
-// classifyInnerByte never returns InnerUnknown; callers separately detect the
-// "no bytes peeked" case and return InnerUnknown themselves.
-func classifyInnerByte(peek []byte) InnerProtocolKind {
-	if len(peek) == 0 {
-		// Defensive — callers should have returned InnerUnknown already,
-		// but classify-with-empty-peek is safe to treat as bytechunk.
-		return InnerBytechunk
-	}
-	// TLS Handshake content type (RFC 8446 §5). One byte is sufficient: no
-	// HTTP method or h2c preface starts with 0x16.
-	if peek[0] == 0x16 {
-		return InnerTLS
-	}
-	switch DetectKind(peek) {
-	case ProtocolHTTP1:
-		return InnerHTTP1
-	case ProtocolHTTP2:
-		return InnerH2C
-	default:
-		return InnerBytechunk
-	}
-}
-
-// peekInnerProtocol peeks up to PeekSize bytes from pc with a bounded
-// deadline and returns the InnerProtocolKind. The caller MUST have negotiated
-// the tunnel (CONNECT or SOCKS5) before invoking peekInnerProtocol; the peek
-// happens on the inner byte stream the client sends after the 200 reply.
-//
-// The deadline is set on the underlying conn only for the first single-byte
-// peek; it is cleared before the optional larger-window peek so a partial
-// read does not contaminate the bufio.Reader's sticky error field. After the
-// function returns the conn has no deadline so the inner Layer's own reads
-// behave normally.
-//
-// Errors are not propagated separately from the kind: a failed or empty peek
-// collapses to InnerUnknown so the caller can fall through to bytechunk
-// recording (or close the connection).
-//
-// This function does NOT consume any bytes — bytes peeked via PeekConn remain
-// in the buffer and are read again by the inner Layer's reader.
-//
-// Why two stages: bufio.Reader.Peek(n) blocks until n bytes are available OR
-// an error occurs. Asking for PeekSize (16) bytes when the client only sends
-// a 6-byte payload would block until the deadline fires, AND would leave the
-// bufio.Reader's internal err field set to the timeout error — making every
-// subsequent Read return "i/o timeout" even after we clear the conn deadline.
-// Stage 1 asks for 1 byte (always succeeds when any byte is present); stage 2
-// uses Buffered() to inspect bytes the kernel already delivered without
-// triggering a second blocking read.
+// This function does NOT consume any bytes — bytes peeked via PeekConn
+// remain in the buffer and are read again by the inner Layer's reader. The
+// read deadline is cleared before it returns.
 func peekInnerProtocol(pc *PeekConn, timeout time.Duration) (InnerProtocolKind, []byte) {
-	// Stage 1: bound the wait for the first byte by the deadline. Once a
-	// byte arrives the deadline serves no further purpose; reset it before
-	// the second peek so a stage-1 timeout does not stick to the bufio
-	// reader's err field via partial-read semantics.
 	if timeout > 0 {
 		_ = pc.SetReadDeadline(time.Now().Add(timeout))
 	}
-	peek, err := pc.Peek(QuickPeekSize)
+	peek, _ := pc.Peek(QuickPeekSize)
 	if timeout > 0 {
 		_ = pc.SetReadDeadline(time.Time{})
 	}
 	if len(peek) == 0 {
-		_ = err
 		return InnerUnknown, nil
 	}
+	kind := peekInnerKind(pc, time.Time{})
+	return kind, bufferedPeek(pc)
+}
 
-	// Stage 2: opportunistically widen the peek using bytes the kernel has
-	// already delivered into the bufio buffer (no extra Read syscall). We
-	// never block here: Peek(buffered) returns instantly because the bytes
-	// are already in memory. This lets us disambiguate "GE" vs "GET" /
-	// "PRI * HT" vs "PRI" when more than one byte arrived in the same TCP
-	// segment, which is the common case.
-	if buffered := pc.Buffered(); buffered > QuickPeekSize {
-		n := buffered
-		if n > PeekSize {
-			n = PeekSize
-		}
-		if widePeek, werr := pc.Peek(n); werr == nil && len(widePeek) > 0 {
-			peek = widePeek
-		}
-	}
-	return classifyInnerByte(peek), peek
+// bufferedPeek returns the bytes pc holds, up to requestLinePeekWindow,
+// without reading.
+func bufferedPeek(pc *PeekConn) []byte {
+	b, _ := pc.Peek(min(pc.Buffered(), requestLinePeekWindow))
+	return b
 }
 
 // errInnerPeekFailed is returned by dispatchInnerProtocol when the peek
@@ -395,7 +335,7 @@ type innerDispatchConfig struct {
 // resolveInnerPeekTimeout returns the effective inner-byte peek deadline.
 // Precedence (USK-844):
 //  0. cfg.PeekTimeoutDisabled reporting true → 0: no deadline at all
-//     (request_timeout_ms: 0, USK-1185; peekInnerProtocol arms none for 0).
+//     (request_timeout_ms: 0, USK-1185; the silent-client race arms none for 0).
 //  1. cfg.PeekTimeoutProvider (runtime hot-reload via Manager).
 //  2. cfg.PeekTimeout (boot-time / static value).
 //  3. DefaultInnerPeekTimeout package default.

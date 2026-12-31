@@ -8,8 +8,8 @@ L7 structured view: not applicable. L4 raw bytes: yes. The relay is smuggling-sa
 
 The proxy listener itself never treats unrecognised bytes as raw TCP. A connection is relayed as raw TCP in these cases:
 
-- **`tcp_forwards`** — an entry with `protocol: "raw"` (or the plain string form), or `protocol: "auto"` when the client's first bytes are not HTTP/1.x. See [TCP forwards](#tcp-forwards).
-- **Inside a CONNECT or SOCKS5 tunnel** — when the tunneled bytes are neither HTTP/1.x, the HTTP/2 preface nor TLS, or when the server speaks first. See [Server-speaks-first services](#server-speaks-first-services).
+- **`tcp_forwards`** — an entry with `protocol: "raw"` (or the plain string form), or `protocol: "auto"` when the client's first bytes are not an HTTP/1.x request line. See [TCP forwards](#tcp-forwards).
+- **Inside a CONNECT or SOCKS5 tunnel** — when the tunneled bytes are neither an HTTP/1.x request line, the HTTP/2 preface nor TLS, or when the server speaks first. See [Server-speaks-first services](#server-speaks-first-services). What counts as a request line is in [How detection works](protocol-http.md#how-detection-works).
 - **After TLS MITM** — when the upstream selected an ALPN protocol other than `h2` / `http/1.1`, or the target is in `raw_passthrough_hosts`, or, inside a CONNECT or SOCKS5 tunnel, the client offered no ALPN and the server speaks first or the client's first bytes are not an HTTP/1.x request. The decrypted bytes are relayed and recorded as raw chunks. See [protocol-https-mitm](protocol-https-mitm.md#alpn-negotiation).
 - **A CONNECT relayed to another proxy** — after a `2xx` answer, the connection becomes a raw tunnel recorded on the CONNECT's Stream. See [CONNECT relayed to another proxy](protocol-http.md#connect-relayed-to-another-proxy).
 - **A transparent listener** — a TLS connection without an ALPN extension is decrypted, and its bytes are relayed as raw unless they are an HTTP/1.x request. See [proxy_start](proxy_start.md#transparent-mode-egress-gateway).
@@ -41,7 +41,7 @@ The full entry reference (`target`, `protocol`, `tls`, `upstream_tls`, `upstream
 
 With `protocol: "auto"` the proxy waits up to 5 seconds for the client's first bytes and routes by them:
 
-- An HTTP/1.x request — the connection is handled as [HTTP/1.x](protocol-http.md).
+- An HTTP/1.x request line, by the same rule as inside a CONNECT tunnel ([How detection works](protocol-http.md#how-detection-works)) — the connection is handled as [HTTP/1.x](protocol-http.md).
 - The HTTP/2 connection preface — the connection is closed. Set `protocol: "http2"` for an h2c forward.
 - A TLS ClientHello on an entry without `tls: true` — relayed as raw bytes, still encrypted, and a warning is logged. Set `tls: true` to decrypt it.
 - Anything else, or no bytes within 5 seconds — relayed as raw bytes.
