@@ -140,13 +140,13 @@ func gateRefusalCallback(r *blockedConnRecorder) connector.OnGateRefusalFunc {
 }
 
 // gateRefusalProtocolScheme maps a refusing gate to its Stream protocol
-// and scheme. A CONNECT and a plain-HTTP forward are HTTP exchanges; only
-// the forward has a known scheme (the CONNECT tunnel's inner transport
-// was never established). A SOCKS5 tunnel is a transport, recorded raw
-// with no scheme.
+// and scheme. A CONNECT, a plain-HTTP forward and a listener h2c
+// connection are HTTP exchanges; only the forward and h2c have a known
+// scheme (the CONNECT tunnel's inner transport was never established). A
+// SOCKS5 tunnel is a transport, recorded raw with no scheme.
 func gateRefusalProtocolScheme(via string) (protocol, scheme string) {
 	switch via {
-	case "http1-forward":
+	case "http1-forward", "h2c-forward":
 		return string(envelope.ProtocolHTTP), "http"
 	case "connect":
 		return string(envelope.ProtocolHTTP), ""
