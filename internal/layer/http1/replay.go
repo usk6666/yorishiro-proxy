@@ -192,7 +192,8 @@ func SentAbsoluteFormAuthority(env *envelope.Envelope) string {
 		if a := absoluteFormAuthority(target); a != "" || changed {
 			return a
 		}
-		return wireStartLineAbsoluteFormAuthority(opaque.rawReq.WireHead)
+		_, startHead := splitLeadingEmptyLines(opaque.rawReq)
+		return wireStartLineAbsoluteFormAuthority(startHead)
 	}
 	return SyntheticAbsoluteFormAuthority(msg)
 }

@@ -71,6 +71,12 @@ const (
 	// Envelope.Raw is a prefix only. The wire was still sent the complete
 	// header section.
 	AnomalyRawHeaderTruncated AnomalyType = "RawHeaderTruncated"
+	// AnomalyLeadingEmptyLines indicates that CR / LF bytes preceded the
+	// HTTP/1.x request line (RFC 9112 §2.2). The parser skipped them to
+	// find the request line; Envelope.Raw keeps them and they were
+	// forwarded as received. Detail is "N CR/LF bytes before the request
+	// line".
+	AnomalyLeadingEmptyLines AnomalyType = "LeadingEmptyLines"
 	// AnomalyBodyTooLarge indicates that a message body which had to be
 	// buffered whole exceeded max_body_size, so the body held is its
 	// leading max_body_size bytes only (USK-1422). Detail is

@@ -249,7 +249,7 @@ func ParseRequestWithOptions(r *bufio.Reader, opts ParseOptions) (*RawRequest, e
 	cw := &captureWriter{cap: capInt(opts.MaxRawCapture)}
 
 	// Parse request line.
-	method, requestURI, proto, lineTerminated, err := parseRequestLineTerm(r, cw)
+	method, requestURI, proto, skipped, lineTerminated, err := parseRequestLineTerm(r, cw)
 	if err != nil {
 		return nil, &PartialRequestError{
 			Err:       fmt.Errorf("parse request line: %w", err),
@@ -284,6 +284,13 @@ func ParseRequestWithOptions(r *bufio.Reader, opts ParseOptions) (*RawRequest, e
 	}
 	req.Headers = headers
 	req.Anomalies = anomalies
+	req.StartLineOffset = skipped
+	if skipped > 0 {
+		req.Anomalies = append(req.Anomalies, Anomaly{
+			Type:   AnomalyLeadingEmptyLines,
+			Detail: fmt.Sprintf("%d CR/LF bytes before the request line", skipped),
+		})
+	}
 
 	// Detect smuggling anomalies from headers.
 	detectSmugglingAnomalies(req.Headers, &req.Anomalies)
@@ -390,20 +397,37 @@ func ParseRequestLine(r *bufio.Reader) (method, requestTarget, proto string, err
 
 // parseRequestLine reads the request line (e.g., "GET /path HTTP/1.1\r\n").
 func parseRequestLine(r *bufio.Reader, cw rawSink) (method, requestURI, proto string, err error) {
-	method, requestURI, proto, _, err = parseRequestLineTerm(r, cw)
+	method, requestURI, proto, _, _, err = parseRequestLineTerm(r, cw)
 	return method, requestURI, proto, err
 }
 
-// parseRequestLineTerm is parseRequestLine that also reports whether the
-// line ended with its terminator (false for a partial line cut by EOF or a
-// read error).
-func parseRequestLineTerm(r *bufio.Reader, cw rawSink) (method, requestURI, proto string, terminated bool, err error) {
-	line, terminated, err := readLineTerm(r, cw, maxRequestLineSize)
+// parseRequestLineTerm is parseRequestLine that also reports how many CR /
+// LF bytes preceded the request line (skipped) and whether the line ended
+// with its terminator (false for a partial line cut by EOF or a read
+// error).
+//
+// RFC 9112 §2.2: a server SHOULD ignore at least one empty line received
+// before the request line. Every CR / LF byte there is skipped — not only
+// whole CRLF lines — as nginx, haproxy and http_parser do, so the line
+// read here is the one such an upstream acts on. The skipped bytes go to
+// cw (they are part of the head as read, sent and recorded verbatim) and
+// share the request-line budget: skipped + request line must fit
+// maxRequestLineSize, or the read fails with ErrRequestLineTooLong.
+func parseRequestLineTerm(r *bufio.Reader, cw rawSink) (method, requestURI, proto string, skipped int, terminated bool, err error) {
+	skipped, err = skipLeadingEmptyLines(r, cw, maxRequestLineSize)
 	if err != nil {
 		if errors.Is(err, errLineTooLong) {
-			return "", "", "", false, fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
+			return "", "", "", skipped, false, fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
 		}
-		return "", "", "", false, fmt.Errorf("read request line: %w", err)
+		return "", "", "", skipped, false, fmt.Errorf("read request line: %w", err)
+	}
+
+	line, terminated, err := readLineTerm(r, cw, maxRequestLineSize-skipped)
+	if err != nil {
+		if errors.Is(err, errLineTooLong) {
+			return "", "", "", skipped, false, fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
+		}
+		return "", "", "", skipped, false, fmt.Errorf("read request line: %w", err)
 	}
 
 	// Split into exactly 3 parts: METHOD SP REQUEST-URI SP HTTP-VERSION
@@ -416,10 +440,53 @@ func parseRequestLineTerm(r *bufio.Reader, cw rawSink) (method, requestURI, prot
 		if len(parts) >= 2 {
 			requestURI = parts[1]
 		}
-		return method, requestURI, "HTTP/1.1", terminated, nil
+		return method, requestURI, "HTTP/1.1", skipped, terminated, nil
 	}
 
-	return parts[0], parts[1], parts[2], terminated, nil
+	return parts[0], parts[1], parts[2], skipped, terminated, nil
+}
+
+// skipLeadingEmptyLines consumes the CR (0x0D) and LF (0x0A) bytes at the
+// front of r, writing them to cw, and returns how many it consumed. It
+// reads in buffered chunks (Peek / Discard), not a byte per read. When
+// more than limit such bytes are present it consumes limit of them and
+// returns errLineTooLong. A read error (EOF included) that ends the run
+// is returned as is; the caller's next read reports it again if no byte
+// follows.
+func skipLeadingEmptyLines(r *bufio.Reader, cw rawSink, limit int) (int, error) {
+	n := 0
+	for {
+		if _, err := r.Peek(1); err != nil {
+			if n > 0 && errors.Is(err, io.EOF) {
+				// The request line read that follows reports the EOF.
+				return n, nil
+			}
+			return n, err
+		}
+		buf, _ := r.Peek(r.Buffered())
+		k := 0
+		for k < len(buf) && (buf[k] == '\r' || buf[k] == '\n') {
+			k++
+		}
+		if n+k > limit {
+			k = limit - n
+			if cw != nil {
+				cw.write(buf[:k])
+			}
+			_, _ = r.Discard(k)
+			return limit, fmt.Errorf("%w %d", errLineTooLong, limit)
+		}
+		if k > 0 {
+			if cw != nil {
+				cw.write(buf[:k])
+			}
+			_, _ = r.Discard(k)
+			n += k
+		}
+		if k < len(buf) {
+			return n, nil
+		}
+	}
 }
 
 // parseStatusLine reads the status line (e.g., "HTTP/1.1 200 OK\r\n").

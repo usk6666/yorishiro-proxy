@@ -1943,15 +1943,19 @@ func opaqueRequestHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, 
 		d.zeroCopy = true
 		return rawReq.WireHead, d
 	}
+	// USK-1541: the CR / LF bytes the parser skipped before the request
+	// line are emitted verbatim ahead of the start line on every branch.
+	prefix, startHead := splitLeadingEmptyLines(rawReq)
 	if d.lineOnly() || d.canZeroCopy(rawReq.WireHead) {
-		if tail, ok := headerSectionAfterStartLine(rawReq.WireHead); ok {
+		if tail, ok := headerSectionAfterStartLine(startHead); ok {
 			var buf bytes.Buffer
+			buf.Write(prefix)
 			if lineChanged {
 				_ = serializeRequestLine(&buf, method, target, rawReq.Proto)
 			} else {
 				// Only the forward-proxy header filter applies: keep the
 				// start line as the wire carried it.
-				buf.Write(rawReq.WireHead[:len(rawReq.WireHead)-len(tail)])
+				buf.Write(startHead[:len(startHead)-len(tail)])
 			}
 			if opaque.forwardOriginForm {
 				tail = stripForwardProxyHeaders(tail)
@@ -1970,7 +1974,23 @@ func opaqueRequestHead(msg *envelope.HTTPMessage, opaque *opaqueHTTP1) ([]byte, 
 		Proto:      rawReq.Proto,
 		Headers:    headers,
 	}
-	return serializeRequestHeader(&head), d
+	serialized := serializeRequestHeader(&head)
+	if len(prefix) == 0 {
+		return serialized, d
+	}
+	return append(bytes.Clone(prefix), serialized...), d
+}
+
+// splitLeadingEmptyLines splits rawReq.WireHead at StartLineOffset into
+// the CR / LF bytes the parser skipped before the request line (RFC 9112
+// §2.2) and the head from the request line on (USK-1541). An offset
+// outside WireHead (a hand-built RawRequest) yields no prefix.
+func splitLeadingEmptyLines(rawReq *parser.RawRequest) (prefix, startHead []byte) {
+	off := rawReq.StartLineOffset
+	if off <= 0 || off > len(rawReq.WireHead) {
+		return nil, rawReq.WireHead
+	}
+	return rawReq.WireHead[:off], rawReq.WireHead[off:]
 }
 
 // opaqueResponseHead is the response-side twin of opaqueRequestHead. It

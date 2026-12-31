@@ -151,3 +151,52 @@ func TestQuery_RawHeaderTruncatedAnomaly_RoundTrip(t *testing.T) {
 	}
 	t.Fatalf("query flow anomalies = %+v, want %s", got.Anomalies, envelope.AnomalyRawHeaderTruncated)
 }
+
+// TestQuery_LeadingEmptyLinesAnomaly_RoundTrip records a request that had
+// CR / LF bytes before its request line (USK-1541) through the real
+// RecordStep and reads the LeadingEmptyLines anomaly back with the query
+// tool under its own type, not the namespaced fallback key.
+func TestQuery_LeadingEmptyLinesAnomaly_RoundTrip(t *testing.T) {
+	if key := pipeline.HTTPAnomalyMetadataKeys()[envelope.AnomalyLeadingEmptyLines]; key != "http_anomaly_leading_empty_lines" {
+		t.Errorf("RecordStep metadata key for LeadingEmptyLines = %q, want http_anomaly_leading_empty_lines", key)
+	}
+
+	ctx := context.Background()
+	store := newTestStore(t)
+	p := pipeline.New(pipeline.NewRecordStep(store, testutil.DiscardLogger()))
+
+	const streamID = "stream-usk1541-leading-empty-lines"
+	const detail = "2 CR/LF bytes before the request line"
+	p.Run(ctx, &envelope.Envelope{
+		StreamID:  streamID,
+		FlowID:    "flow-usk1541-req",
+		Direction: envelope.Send,
+		Protocol:  envelope.ProtocolHTTP,
+		Raw:       []byte("\r\nGET / HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+		Message: &envelope.HTTPMessage{
+			Method:    "GET",
+			Scheme:    "http",
+			Authority: "example.com",
+			Path:      "/",
+			Headers:   []envelope.KeyValue{{Name: "Host", Value: "example.com"}},
+			Anomalies: []envelope.Anomaly{{Type: envelope.AnomalyLeadingEmptyLines, Detail: detail}},
+		},
+	})
+
+	cs := setupQueryTestSession(t, store)
+	result := callQuery(t, cs, queryInput{Resource: "flow", ID: streamID})
+	if result.IsError {
+		t.Fatalf("query flow: %v", result.Content)
+	}
+	var got queryFlowResult
+	unmarshalQueryResult(t, result, &got)
+	for _, a := range got.Anomalies {
+		if a.Type == string(envelope.AnomalyLeadingEmptyLines) {
+			if a.Detail != detail {
+				t.Errorf("LeadingEmptyLines Detail = %q, want %q", a.Detail, detail)
+			}
+			return
+		}
+	}
+	t.Fatalf("query flow anomalies = %+v, want %s", got.Anomalies, envelope.AnomalyLeadingEmptyLines)
+}
