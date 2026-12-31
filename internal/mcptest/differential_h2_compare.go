@@ -70,6 +70,10 @@ type differentialH2Observation struct {
 	// connection, already fed that connection's earlier flows in wire
 	// order (AssertDifferentialH2Multi). nil means a fresh decoder.
 	SendDec, RecvDec *hpack.Decoder
+	// Scheme is the flow scheme the recording must carry; empty means
+	// "https" (the CONNECT + TLS legs). The direct h2c legs
+	// (DifferentialH2Spec.H2CPriorKnowledge) record "http".
+	Scheme string
 }
 
 // differentialH2Recording is what the oracle read back for the proxied
@@ -170,7 +174,7 @@ func compareDifferentialH2Tracked(obs differentialH2Observation) (recReq, recRes
 		allowH2RefusedAfterHeaders(r.ClientViaProxy, r.ClientViaDirect), r.ClientViaDirect)...)
 
 	rec := obs.Recorded
-	out = append(out, checkH2RecordingShape(rec, wantH2FlowState(obs.Response))...)
+	out = append(out, checkH2RecordingShape(rec, wantH2FlowState(obs.Response), obs.Scheme)...)
 	var ms []DifferentialMismatch
 	var sendLost, recvLost bool
 	recReq, ms, sendLost = rebuildH2Recorded("send", rec.RawRequest, rec.Messages, rec.State, obs.SendDec)
@@ -305,8 +309,11 @@ func allowH2RefusedAfterHeaders(viaProxy, direct H2Message) H2Message {
 // checkH2RecordingShape checks the flow metadata and message rows: the
 // wanted flow state, one semantic send and receive row, only h2-frame
 // overlays besides, and a bodyless semantic row's raw_bytes equal to its
-// raw dump.
-func checkH2RecordingShape(rec differentialH2Recording, wantState string) []DifferentialMismatch {
+// raw dump. wantScheme is the flow scheme; empty means "https".
+func checkH2RecordingShape(rec differentialH2Recording, wantState, wantScheme string) []DifferentialMismatch {
+	if wantScheme == "" {
+		wantScheme = "https"
+	}
 	var out []DifferentialMismatch
 	addIf := func(bad bool, format string, args ...any) {
 		if bad {
@@ -314,7 +321,7 @@ func checkH2RecordingShape(rec differentialH2Recording, wantState string) []Diff
 		}
 	}
 	addIf(rec.Protocol != "http", "flow protocol = %q, want http", rec.Protocol)
-	addIf(rec.Scheme != "https", "flow scheme = %q, want https", rec.Scheme)
+	addIf(rec.Scheme != wantScheme, "flow scheme = %q, want %s", rec.Scheme, wantScheme)
 	addIf(rec.State != wantState, "flow state = %q, want %s", rec.State, wantState)
 	addIf(rec.HasOriginalRequest, "original_request present: a request variant was recorded")
 	addIf(rec.HasOriginalResponse, "original_response present: a response variant was recorded")

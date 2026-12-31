@@ -30,12 +30,15 @@ type differentialH2Upstream struct {
 	// verifies the upstream against it.
 	roots *x509.CertPool
 
-	mu     sync.Mutex
-	hits   []H2Message
-	conns  []net.Conn
-	closed bool
-	notify chan struct{}
-	wg     sync.WaitGroup
+	mu    sync.Mutex
+	hits  []H2Message
+	conns []net.Conn
+	// accepted counts every accepted connection (conns is cleared on
+	// close).
+	accepted int
+	closed   bool
+	notify   chan struct{}
+	wg       sync.WaitGroup
 
 	// respond, when set (setRespond, guarded by mu), picks the response
 	// for each decoded request instead of response.
@@ -75,6 +78,23 @@ func startDifferentialH2Upstream(t *testing.T, response H2Message) *differential
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(leafCert)
+	return runDifferentialH2Upstream(t, ln, response, roots)
+}
+
+// startDifferentialH2CUpstream is startDifferentialH2Upstream on a
+// cleartext listener: the upstream speaks h2c with prior knowledge
+// (RFC 9113 §3.3) and roots is nil.
+func startDifferentialH2CUpstream(t *testing.T, response H2Message) *differentialH2Upstream {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("mcptest: differential h2c upstream listen: %v", err)
+	}
+	return runDifferentialH2Upstream(t, ln, response, nil)
+}
+
+func runDifferentialH2Upstream(t *testing.T, ln net.Listener, response H2Message, roots *x509.CertPool) *differentialH2Upstream {
+	t.Helper()
 	u := &differentialH2Upstream{ln: ln, response: response, roots: roots, notify: make(chan struct{}, 1)}
 	t.Cleanup(u.close)
 	u.wg.Add(1)
@@ -98,6 +118,7 @@ func (u *differentialH2Upstream) acceptLoop() {
 			return
 		}
 		u.conns = append(u.conns, c)
+		u.accepted++
 		u.wg.Add(1)
 		u.mu.Unlock()
 		go u.serve(c)
@@ -249,6 +270,13 @@ func (u *differentialH2Upstream) setScript(script h2ConnScript) {
 	u.mu.Lock()
 	u.script = script
 	u.mu.Unlock()
+}
+
+// connCount is how many connections the upstream accepted.
+func (u *differentialH2Upstream) connCount() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.accepted
 }
 
 func (u *differentialH2Upstream) hitCount() int {

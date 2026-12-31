@@ -4,7 +4,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"net"
 	"testing"
+	"time"
 )
 
 // Differential oracle for HTTP/2 (USK-1431).
@@ -54,6 +56,52 @@ type DifferentialH2Spec struct {
 	// reads. Each DATA entry is one DATA frame (at most 16384 bytes, at
 	// most 65535 in total so the default flow-control window suffices).
 	Response H2Message
+
+	// H2CPriorKnowledge runs both legs as cleartext HTTP/2 with prior
+	// knowledge (RFC 9113 §3.3) instead of CONNECT + TLS: the upstream
+	// listens without TLS, the proxy leg sends the h2c preface straight to
+	// proxyAddr (the listener's direct h2c path, USK-1536), and the
+	// recording must carry scheme "http". The Request should then use
+	// :scheme http.
+	H2CPriorKnowledge bool
+}
+
+// startUpstream starts the upstream spec's legs talk to: cleartext for
+// H2CPriorKnowledge, TLS otherwise.
+func (spec DifferentialH2Spec) startUpstream(t *testing.T) *differentialH2Upstream {
+	t.Helper()
+	if spec.H2CPriorKnowledge {
+		return startDifferentialH2CUpstream(t, spec.Response)
+	}
+	return startDifferentialH2Upstream(t, spec.Response)
+}
+
+// differentialH2SpecLeg runs one leg of spec against up: directly when
+// proxyAddr is empty, through the proxy on proxyAddr otherwise. roots
+// verifies the TLS peer (unused for H2CPriorKnowledge).
+func differentialH2SpecLeg(spec DifferentialH2Spec, up *differentialH2Upstream, roots *x509.CertPool, proxyAddr string, req H2Message) (H2Message, error) {
+	if spec.H2CPriorKnowledge {
+		return differentialH2CLeg(proxyAddr, up.addr(), req)
+	}
+	return differentialH2Leg(roots, proxyAddr, up.addr(), req)
+}
+
+// differentialH2ProxyRoots is the pool the proxy leg verifies the MITM
+// certificate against; nil for H2CPriorKnowledge, which has no TLS.
+func (h *Harness) differentialH2ProxyRoots(t *testing.T, spec DifferentialH2Spec) *x509.CertPool {
+	t.Helper()
+	if spec.H2CPriorKnowledge {
+		return nil
+	}
+	return h.differentialProxyCAPool(t)
+}
+
+// recordedScheme is the flow scheme spec's proxied request records.
+func (spec DifferentialH2Spec) recordedScheme() string {
+	if spec.H2CPriorKnowledge {
+		return "http"
+	}
+	return "https"
 }
 
 // DifferentialH2Result carries every decoded stream the oracle observed,
@@ -92,7 +140,7 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 	if spec.Request == nil {
 		t.Fatalf("mcptest: DifferentialH2Spec.Request is nil")
 	}
-	up := startDifferentialH2Upstream(t, spec.Response)
+	up := spec.startUpstream(t)
 	res := DifferentialH2Result{Request: spec.Request(up.addr())}
 	if err := validateDifferentialH2Spec(res.Request, spec.Response); err != nil {
 		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
@@ -101,13 +149,13 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 	// The legs run one after another, so the upstream's n-th hit belongs
 	// to leg n: 1 direct, 2 proxy.
 	var err error
-	if res.ClientViaDirect, err = differentialH2Leg(up.roots, "", up.addr(), res.Request); err != nil {
+	if res.ClientViaDirect, err = differentialH2SpecLeg(spec, up, up.roots, "", res.Request); err != nil {
 		t.Fatalf("mcptest: direct leg: %v", err)
 	}
 	res.UpstreamViaDirect = differentialH2WaitHit(t, up, 1)
 
 	seen := h.differentialFlowIDs(t)
-	if res.ClientViaProxy, err = differentialH2Leg(h.differentialProxyCAPool(t), proxyAddr, up.addr(), res.Request); err != nil {
+	if res.ClientViaProxy, err = differentialH2SpecLeg(spec, up, h.differentialH2ProxyRoots(t, spec), proxyAddr, res.Request); err != nil {
 		t.Fatalf("mcptest: proxy leg: %v", err)
 	}
 	res.UpstreamViaProxy = differentialH2WaitHit(t, up, 2)
@@ -122,6 +170,7 @@ func (h *Harness) AssertDifferentialH2(t *testing.T, proxyAddr string, spec Diff
 		Response: spec.Response,
 		Result:   res,
 		Recorded: rec,
+		Scheme:   spec.recordedScheme(),
 	})
 	reportDifferentialMismatches(t, ms)
 
@@ -143,16 +192,16 @@ func (h *Harness) DifferentialH2Legs(t *testing.T, proxyAddr string, spec Differ
 	if spec.Request == nil {
 		t.Fatalf("mcptest: DifferentialH2Spec.Request is nil")
 	}
-	up := startDifferentialH2Upstream(t, spec.Response)
+	up := spec.startUpstream(t)
 	req := spec.Request(up.addr())
 	if err := validateDifferentialH2Spec(req, spec.Response); err != nil {
 		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
 	}
 	var err error
-	if direct, err = differentialH2Leg(up.roots, "", up.addr(), req); err != nil {
+	if direct, err = differentialH2SpecLeg(spec, up, up.roots, "", req); err != nil {
 		t.Fatalf("mcptest: direct leg: %v", err)
 	}
-	if viaProxy, err = differentialH2Leg(h.differentialProxyCAPool(t), proxyAddr, up.addr(), req); err != nil {
+	if viaProxy, err = differentialH2SpecLeg(spec, up, h.differentialH2ProxyRoots(t, spec), proxyAddr, req); err != nil {
 		t.Fatalf("mcptest: proxy leg: %v", err)
 	}
 	return direct, viaProxy
@@ -191,20 +240,20 @@ func (h *Harness) DifferentialH2InterceptLegs(t *testing.T, proxyAddr string, sp
 	if release == nil {
 		t.Fatalf("mcptest: DifferentialH2InterceptLegs: release is nil")
 	}
-	up := startDifferentialH2Upstream(t, spec.Response)
+	up := spec.startUpstream(t)
 	res := DifferentialH2InterceptResult{Request: spec.Request(up.addr())}
 	if err := validateDifferentialH2Spec(res.Request, spec.Response); err != nil {
 		t.Fatalf("mcptest: unsupported DifferentialH2Spec: %v", err)
 	}
 
 	var err error
-	if res.ClientViaDirect, err = differentialH2Leg(up.roots, "", up.addr(), res.Request); err != nil {
+	if res.ClientViaDirect, err = differentialH2SpecLeg(spec, up, up.roots, "", res.Request); err != nil {
 		t.Fatalf("mcptest: direct leg: %v", err)
 	}
 	res.UpstreamViaDirect = differentialH2WaitHit(t, up, 1)
 
 	seen := h.differentialFlowIDs(t)
-	roots := h.differentialProxyCAPool(t)
+	roots := h.differentialH2ProxyRoots(t, spec)
 	type legResult struct {
 		msg H2Message
 		err error
@@ -213,7 +262,7 @@ func (h *Harness) DifferentialH2InterceptLegs(t *testing.T, proxyAddr string, sp
 	legDone := make(chan struct{})
 	go func() {
 		defer close(legDone)
-		m, err := differentialH2Leg(roots, proxyAddr, up.addr(), res.Request)
+		m, err := differentialH2SpecLeg(spec, up, roots, proxyAddr, res.Request)
 		done <- legResult{m, err}
 	}()
 	release(legDone)
@@ -235,6 +284,31 @@ func wantH2FlowState(resp H2Message) string {
 		return "error"
 	}
 	return "complete"
+}
+
+// differentialH2CLeg sends req as cleartext h2c with prior knowledge to
+// proxyAddr, or straight to target when proxyAddr is empty.
+func differentialH2CLeg(proxyAddr, target string, req H2Message) (H2Message, error) {
+	conn, err := differentialH2CDial(proxyAddr, target)
+	if err != nil {
+		return H2Message{}, err
+	}
+	return differentialH2RoundTrip(conn, req)
+}
+
+// differentialH2CDial opens the plain TCP connection an h2c leg speaks
+// on: to proxyAddr, or to target when proxyAddr is empty.
+func differentialH2CDial(proxyAddr, target string) (net.Conn, error) {
+	dialAddr := target
+	if proxyAddr != "" {
+		dialAddr = proxyAddr
+	}
+	conn, err := net.DialTimeout("tcp", dialAddr, 5*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", dialAddr, err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(h2ConnDeadline))
+	return conn, nil
 }
 
 func differentialH2Leg(roots *x509.CertPool, proxyAddr, target string, req H2Message) (H2Message, error) {

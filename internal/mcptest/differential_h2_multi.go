@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"testing"
 
 	"golang.org/x/net/http2/hpack"
@@ -28,6 +29,11 @@ import (
 // responses, must each fit the default 65535-byte window.
 type DifferentialH2MultiSpec struct {
 	Streams []DifferentialH2Spec
+
+	// H2CPriorKnowledge runs both legs as cleartext h2c with prior
+	// knowledge, as DifferentialH2Spec.H2CPriorKnowledge does; the
+	// Streams' own flag is ignored.
+	H2CPriorKnowledge bool
 }
 
 // DifferentialH2MultiResult is one DifferentialH2Result per stream (their
@@ -40,6 +46,9 @@ type DifferentialH2MultiResult struct {
 	RecordedUsesDynamicTable []bool
 	// UpstreamHits is how many requests the upstream read (2 per stream).
 	UpstreamHits int
+	// UpstreamConns is how many connections the upstream accepted: 1 for
+	// the direct leg plus however many the proxy opened.
+	UpstreamConns int
 }
 
 // AssertDifferentialH2Multi runs spec directly and through the proxy on
@@ -50,7 +59,8 @@ type DifferentialH2MultiResult struct {
 // must be the only proxy traffic on h while it runs.
 func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec DifferentialH2MultiSpec) DifferentialH2MultiResult {
 	t.Helper()
-	up := startDifferentialH2Upstream(t, H2Message{})
+	one := DifferentialH2Spec{H2CPriorKnowledge: spec.H2CPriorKnowledge}
+	up := one.startUpstream(t)
 	n := len(spec.Streams)
 	res := DifferentialH2MultiResult{Streams: make([]DifferentialH2Result, n), RecordedUsesDynamicTable: make([]bool, n)}
 	byPath := map[string]H2Message{}
@@ -73,7 +83,7 @@ func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec
 
 	// The legs run one after another: hits 1..n are the direct leg's
 	// streams, n+1..2n the proxy leg's.
-	direct := openH2MultiClient(t, up.roots, "", up.addr())
+	direct := openH2MultiClient(t, spec.H2CPriorKnowledge, up.roots, "", up.addr())
 	for i := range res.Streams {
 		r := &res.Streams[i]
 		var err error
@@ -84,7 +94,7 @@ func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec
 	}
 	_ = direct.conn.Close()
 
-	via := openH2MultiClient(t, h.differentialProxyCAPool(t), proxyAddr, up.addr())
+	via := openH2MultiClient(t, spec.H2CPriorKnowledge, h.differentialH2ProxyRoots(t, one), proxyAddr, up.addr())
 	sendDec, recvDec := hpack.NewDecoder(4096, nil), hpack.NewDecoder(4096, nil)
 	brokenAt := 0
 	for i := range res.Streams {
@@ -105,12 +115,14 @@ func (h *Harness) AssertDifferentialH2Multi(t *testing.T, proxyAddr string, spec
 		var lines []string
 		r.RecordedRequest, r.RecordedResponse, lines = checkDifferentialH2MultiStream(i, differentialH2Observation{
 			Response: spec.Streams[i].Response, Result: *r, Recorded: rec, SendDec: sendDec, RecvDec: recvDec,
+			Scheme: one.recordedScheme(),
 		}, &brokenAt)
 		for _, l := range lines {
 			t.Error(l)
 		}
 	}
 	res.UpstreamHits = up.hitCount()
+	res.UpstreamConns = up.connCount()
 	if res.UpstreamHits != 2*n {
 		t.Errorf("mcptest: h2 upstream decoded %d requests, want %d (each stream once per leg)", res.UpstreamHits, 2*n)
 	}
@@ -173,11 +185,17 @@ func h2HeadNeedsTable(dir string, raw []byte, msgs []differentialMessage) bool {
 	return err != nil
 }
 
-// openH2MultiClient dials (see differentialH2Dial) and opens an h2Client;
-// t.Cleanup closes the connection.
-func openH2MultiClient(t *testing.T, roots *x509.CertPool, proxyAddr, target string) *h2Client {
+// openH2MultiClient dials (see differentialH2Dial; a plain TCP dial for
+// h2c) and opens an h2Client; t.Cleanup closes the connection.
+func openH2MultiClient(t *testing.T, h2c bool, roots *x509.CertPool, proxyAddr, target string) *h2Client {
 	t.Helper()
-	conn, err := differentialH2Dial(roots, proxyAddr, target)
+	var conn net.Conn
+	var err error
+	if h2c {
+		conn, err = differentialH2CDial(proxyAddr, target)
+	} else {
+		conn, err = differentialH2Dial(roots, proxyAddr, target)
+	}
 	if err != nil {
 		t.Fatalf("mcptest: %v", err)
 	}
