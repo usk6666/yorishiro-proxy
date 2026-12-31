@@ -662,7 +662,7 @@ func (c *channel) sendHeadersEvent(ctx context.Context, env *envelope.Envelope, 
 		return err
 	}
 
-	if err := waitDone(ctx, done, c.layer.shutdown); err != nil {
+	if err := waitDone(ctx, done, c.layer.shutdown, c.layer.writerDone); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -813,7 +813,7 @@ func (c *channel) sendDataEvent(ctx context.Context, evt *H2DataEvent) error {
 		done:      done,
 	}
 	c.layer.enqueueWrite(writeRequest{dataEvent: req})
-	if err := waitDone(ctx, done, c.layer.shutdown); err != nil {
+	if err := waitDone(ctx, done, c.layer.shutdown, c.layer.writerDone); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 			// USK-1166: the caller gave up; withdraw whatever the writer
 			// has not written yet (e.g. DATA parked on flow control) so it
@@ -850,7 +850,7 @@ func (c *channel) sendTrailersEvent(ctx context.Context, evt *H2TrailersEvent) e
 		endStream: true, // trailers always END_STREAM
 		done:      done,
 	}})
-	if err := waitDone(ctx, done, c.layer.shutdown); err != nil {
+	if err := waitDone(ctx, done, c.layer.shutdown, c.layer.writerDone); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -1223,7 +1223,8 @@ func itoa3(n int) string {
 // This is the H2 close-vs-write twin of the HTTP/1.x USK-798 fix
 // (responseReadyMu mutex+atomic+sync.Once), simpler because the writer
 // goroutine itself owns the done channel and is the sole writer to it.
-func waitDone(ctx context.Context, done chan error, shutdown chan struct{}) error {
+func waitDone(ctx context.Context, done chan error, shutdown, writerDone <-chan struct{}) error {
+	_ = writerDone
 	select {
 	case err := <-done:
 		return err

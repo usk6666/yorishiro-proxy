@@ -53,6 +53,16 @@ type h2StreamProxyOpts struct {
 // engines) recording into store, and returns its address.
 func startH2StreamProxy(t *testing.T, ctx context.Context, store flow.Writer, o h2StreamProxyOpts) string {
 	t.Helper()
+	stack, _ := startH2StreamProxyStack(t, ctx, store, o)
+	return stack.Listener.Addr()
+}
+
+// startH2StreamProxyStack is startH2StreamProxy returning the whole stack
+// and a channel closed when the listener's Start returns (after ctx is
+// cancelled and every connection handler exited), for tests that observe
+// the listener's active connections and shutdown.
+func startH2StreamProxyStack(t *testing.T, ctx context.Context, store flow.Writer, o h2StreamProxyOpts) (*proxybuild.Stack, <-chan struct{}) {
+	t.Helper()
 	ca := &cert.CA{}
 	if err := ca.Generate(); err != nil {
 		t.Fatalf("CA.Generate: %v", err)
@@ -83,13 +93,17 @@ func startH2StreamProxy(t *testing.T, ctx context.Context, store flow.Writer, o 
 	if err != nil {
 		t.Fatalf("BuildLiveStack: %v", err)
 	}
-	go func() { _ = stack.Listener.Start(ctx) }()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = stack.Listener.Start(ctx)
+	}()
 	select {
 	case <-stack.Listener.Ready():
 	case <-time.After(5 * time.Second):
 		t.Fatal("listener not ready in 5s")
 	}
-	return stack.Listener.Addr()
+	return stack, stopped
 }
 
 // h2Ev is one non-control frame a frame peer read, copied out of the
