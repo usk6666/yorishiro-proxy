@@ -41,7 +41,8 @@ const (
 	// client byte, after the deadline, was 0x16.
 	TransparentRouteLateTLS TransparentRoute = "late_tls"
 	// TransparentRouteH2C: the client sent the HTTP/2 prior-knowledge
-	// preface; passthrough (h2c L7 is a follow-up).
+	// preface; relayed through the L7 HTTP/2 path to the original
+	// destination (USK-1539).
 	TransparentRouteH2C TransparentRoute = "h2c"
 	// TransparentRouteOpaque: any other client-first bytes; passthrough.
 	TransparentRouteOpaque TransparentRoute = "opaque"
@@ -132,6 +133,12 @@ type TransparentHandlerConfig struct {
 	// returned to the pool by the handler). Nil closes the stack.
 	OnStack      OnStackFunc
 	OnHTTP2Stack OnHTTP2StackFunc
+	// OnH2CStack runs the session of the h2c route's stack (USK-1539): a
+	// cleartext client ServerRole Layer and an h2c upstream Layer to the
+	// original destination. It must refuse a stream whose :scheme is not
+	// "http" (OnHTTP2Stack, the TLS MITM callback, relays https). Nil
+	// closes the stack.
+	OnH2CStack OnHTTP2StackFunc
 	// RateLimiter applies the Policy / Agent rate limits per connection at
 	// admission, after the scope gate, keyed by the original-destination
 	// IP (USK-1374). Nil (or no limits configured) admits every
@@ -204,7 +211,8 @@ var transparentDenyResponse = []byte("HTTP/1.1 403 Forbidden\r\n" +
 // (original destination, SNI, first request Host; name binding) → one
 // upstream dial to the original destination → the route (L7 HTTP/1
 // session, TLS MITM session — USK-1317 —, or the metadata-only
-// passthrough relay). A refused connection never reaches the upstream.
+// passthrough relay; the h2c route is an L7 HTTP/2 session, USK-1539). A
+// refused connection never reaches the upstream.
 // Construct with
 // NewTransparentHandler.
 type TransparentHandler struct {
@@ -278,6 +286,8 @@ func (h *TransparentHandler) Handle(ctx context.Context, pc *PeekConn) error {
 		return h.handleHTTP(ctx, pc, dst, logger)
 	case TransparentRouteTLS:
 		return h.handleTLS(ctx, pc, dst, logger)
+	case TransparentRouteH2C:
+		return h.handleH2C(ctx, pc, dst, logger)
 	default:
 		return h.handleOpaque(ctx, pc, dst, route, logger)
 	}
@@ -316,7 +326,7 @@ func (h *TransparentHandler) dstCheck(scheme string, dst netip.AddrPort, opaque 
 }
 
 // scopeOpaque is the gate of the routes that carry no name (server-first,
-// opaque, h2c, late TLS): the dial leg is plaintext TCP ("http") and the
+// opaque, late TLS): the dial leg is plaintext TCP ("http") and the
 // original destination itself must be allowed.
 func (h *TransparentHandler) scopeOpaque(dst netip.AddrPort) transparentVerdict {
 	full, denyOK, reason := h.dstCheck("http", dst, true)
@@ -409,7 +419,7 @@ func nameHost(v string) string {
 	return v
 }
 
-// handleOpaque runs the server-first / opaque / h2c routes.
+// handleOpaque runs the server-first / opaque routes.
 func (h *TransparentHandler) handleOpaque(ctx context.Context, pc *PeekConn, dst netip.AddrPort, route TransparentRoute, logger *slog.Logger) error {
 	v := h.scopeOpaque(dst)
 	if !v.allowed {
@@ -726,7 +736,8 @@ func (h *TransparentHandler) dialFailed(ctx context.Context, pc *PeekConn, dst n
 }
 
 // refuse answers a refused connection — a canned 403 on the HTTP route,
-// a silent close otherwise — and records it. Nothing reaches the
+// a silent close otherwise (the h2c route answers its first stream
+// itself, refuseH2C) — and records it. Nothing reaches the
 // upstream.
 func (h *TransparentHandler) refuse(ctx context.Context, pc *PeekConn, dst netip.AddrPort, route TransparentRoute, v transparentVerdict, name string, logger *slog.Logger) {
 	logger.Info("transparent target blocked by scope",
@@ -752,9 +763,10 @@ func (h *TransparentHandler) refuse(ctx context.Context, pc *PeekConn, dst netip
 // so a scope refusal consumes no token and a refused connection never
 // reaches the upstream. It is evaluated once per connection, keyed by the
 // original-destination IP (the transparent dial target). Over the limit,
-// the HTTP route gets the CONNECT / forward gate's 429; every other route
-// — TLS included, refused before any TLS byte is written — is reset with
-// no byte. The refusal is recorded (BlockedBy rate_limit) and true is
+// the HTTP route gets the CONNECT / forward gate's 429; the h2c route is
+// left open for its caller to answer the first stream 429; every other
+// route — TLS included, refused before any TLS byte is written — is reset
+// with no byte. The refusal is recorded (BlockedBy rate_limit) and true is
 // returned. name is the SNI / Host the connection carried, if any; hello
 // supplies a TLS route's fingerprints.
 func (h *TransparentHandler) rateLimited(ctx context.Context, pc *PeekConn, dst netip.AddrPort, route TransparentRoute, name string, hello ClientHelloPeek, logger *slog.Logger) bool {
@@ -768,10 +780,15 @@ func (h *TransparentHandler) rateLimited(ctx context.Context, pc *PeekConn, dst 
 	logger.Info("transparent target blocked by rate limit",
 		"route", string(route), "name", name,
 		"limit_type", denial.LimitType, "effective_rps", denial.EffectiveRPS)
-	if route == TransparentRouteHTTP {
+	switch route {
+	case TransparentRouteHTTP:
 		writeTransparentRefusal(pc, transparentRateLimitResponse)
-	} else if tc, ok := pc.Conn.(*net.TCPConn); ok {
-		_ = tc.SetLinger(0)
+	case TransparentRouteH2C:
+		// Answered at L7 by handleH2C.
+	default:
+		if tc, ok := pc.Conn.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
 	}
 	if h.cfg.Observer != nil {
 		h.cfg.Observer.OnBlocked(context.WithoutCancel(ctx), TransparentBlock{
