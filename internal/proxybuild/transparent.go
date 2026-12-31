@@ -56,7 +56,8 @@ func transparentModeOf(transparent bool) string {
 // with the connection.on_connect / on_disconnect hooks. The plain-HTTP
 // route runs the listener's non-h2 Pipeline p; the TLS MITM route
 // (USK-1317) runs the CONNECT handler's session callbacks — p for HTTP/1
-// and raw stacks, pH2 for h2 stacks.
+// and raw stacks, pH2 for h2 stacks; the h2c route (USK-1539) runs pH2
+// through the listener h2c path's session callback.
 func configureTransparentListener(flCfg *connector.FullListenerConfig, deps Deps, wrapper *Listener, p, pH2 *pipeline.Pipeline, headRecorder requestHeadRecorder, listenerName string, logger *slog.Logger) {
 	resolver := deps.OriginalDstResolver
 	if resolver == nil {
@@ -76,7 +77,11 @@ func configureTransparentListener(flCfg *connector.FullListenerConfig, deps Deps
 		PassthroughList: deps.PassthroughList,
 		OnStack:         buildOnStack(p, deps, headRecorder, logger),
 		OnHTTP2Stack:    buildOnHTTP2Stack(pH2, deps, logger),
-		Logger:          logger,
+		// USK-1539: h2c route, relayed L7 to the original destination
+		// through the listener h2c path's per-stream dispatch, which
+		// refuses a :scheme other than http.
+		OnH2CStack: buildOnHTTP2StackWith(pH2, deps, logger, h2StackOptions{refuseNonHTTPScheme: true}),
+		Logger:     logger,
 	})
 	flCfg.OriginalDst = resolver
 	flCfg.OnTransparent = wrapper.wrapHandler(handler.Handle)
@@ -156,7 +161,7 @@ func transparentProtocol(route connector.TransparentRoute) (protocol, scheme str
 		return string(envelope.ProtocolTLSHandshake), "https"
 	case connector.TransparentRouteLateTLS:
 		return string(envelope.ProtocolTLSHandshake), "http"
-	case connector.TransparentRouteHTTP:
+	case connector.TransparentRouteHTTP, connector.TransparentRouteH2C:
 		return string(envelope.ProtocolHTTP), "http"
 	default:
 		return string(envelope.ProtocolRaw), "http"
