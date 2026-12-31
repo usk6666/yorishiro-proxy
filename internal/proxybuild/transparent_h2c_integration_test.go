@@ -10,6 +10,7 @@
 package proxybuild_test
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
 	"github.com/usk6666/yorishiro-proxy/internal/flow"
@@ -255,6 +257,77 @@ func TestTransparentH2C_LaterStreamsPinnedToOriginalDst(t *testing.T) {
 		}
 	}
 	waitFoldedStreams(t, p, "blocked by target_scope", 1, func(st *flow.Stream) bool {
+		return st.BlockedBy == "target_scope" && st.State == "error"
+	})
+}
+
+// sendH2CGETNoName writes one :scheme http GET HEADERS (END_STREAM) that
+// carries neither :authority nor host.
+func sendH2CGETNoName(t *testing.T, c *rawH2Client, id uint32) {
+	t.Helper()
+	c.buf.Reset()
+	for _, f := range []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":scheme", Value: "http"},
+		{Name: ":path", Value: fmt.Sprintf("/req-%d", id)},
+	} {
+		if err := c.enc.WriteField(f); err != nil {
+			t.Fatalf("hpack: %v", err)
+		}
+	}
+	if err := c.fr.WriteHeaders(http2.HeadersFrameParam{
+		StreamID:      id,
+		BlockFragment: c.buf.Bytes(),
+		EndStream:     true,
+		EndHeaders:    true,
+	}); err != nil {
+		t.Fatalf("write HEADERS on stream %d: %v", id, err)
+	}
+}
+
+// TestTransparentH2C_NameAdmittedLaterStreamsBound: on a connection
+// admitted only by a DNS-bound :authority (the original destination's IP
+// is not allow-listed), every later stream's names must still be bound to
+// the original destination: an allowed name bound elsewhere and a stream
+// with no name at all are both refused and recorded blocked, and only the
+// first stream reaches the upstream.
+func TestTransparentH2C_NameAdmittedLaterStreamsBound(t *testing.T) {
+	ctx := transparentCtx(t)
+	up := startCountingH2CUpstream(t, nil)
+	p := startTransparentProxy(t, ctx, h2cOriginalDst(t, up), func(d *proxybuild.Deps) {
+		d.Scope = policyScope([]connector.TargetRule{
+			{Hostname: "allowed.example"}, {Hostname: "unbound.example"},
+		}, nil)
+		d.NameResolver = newFakeNameResolver(map[string][]netip.Addr{
+			"allowed.example": {netip.MustParseAddr("127.0.0.1")},
+			"unbound.example": {netip.MustParseAddr("192.0.2.77")},
+		})
+	})
+	c := dialTransparentH2C(t, p)
+
+	if r := transparentH2CGET(t, c, 1, "allowed.example"); finalStatus(r) != "200" {
+		t.Fatalf("stream 1 (:authority allowed.example): statuses=%v rst=%v, want 200", r.statuses, r.rst)
+	}
+	if r := transparentH2CGET(t, c, 3, "unbound.example"); finalStatus(r) != "403" {
+		t.Errorf("stream 3 (:authority unbound.example): statuses=%v rst=%v, want 403", r.statuses, r.rst)
+	}
+	sendH2CGETNoName(t, c, 5)
+	if r := c.collect(t, 5*time.Second, 5)[5]; finalStatus(r) != "403" {
+		t.Errorf("stream 5 (no :authority, no host): statuses=%v rst=%v, want 403", r.statuses, r.rst)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	if n := up.accepts.Load(); n != 1 {
+		t.Errorf("upstream accepted %d connections, want 1", n)
+	}
+	reqs := up.requests()
+	if len(reqs) != 1 || reqs[0].path != "/req-1" || reqs[0].authority != "allowed.example" {
+		t.Errorf("upstream requests %+v, want only /req-1 (allowed.example)", reqs)
+	}
+	waitFoldedStreams(t, p, "complete http", 1, func(st *flow.Stream) bool {
+		return st.Protocol == "http" && st.State == "complete" && st.BlockedBy == ""
+	})
+	waitFoldedStreams(t, p, "blocked by target_scope", 2, func(st *flow.Stream) bool {
 		return st.BlockedBy == "target_scope" && st.State == "error"
 	})
 }
