@@ -222,6 +222,12 @@ func TestH2CForwardHandler_ScopeDenialSpendsNoToken(t *testing.T) {
 	if calls := spy2.gate.calls(); len(calls) != 0 {
 		t.Errorf("refusals after lifting the deny = %+v, want none", calls)
 	}
+	// The accept loop counts after Accept returns, which can trail the
+	// handler's return.
+	deadline := time.Now().Add(2 * time.Second)
+	for accepted() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n := accepted(); n != 1 {
 		t.Errorf("upstream accepted %d connections, want 1", n)
 	}
