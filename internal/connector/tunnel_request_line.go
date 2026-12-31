@@ -18,11 +18,15 @@ import (
 //     (RFC 9112 §2.2).
 //  2. One of httpMethodsWithSpace is HTTP/1.x at once.
 //  3. Any other RFC 9110 token followed by SP is HTTP/1.x when the first
-//     line contains " HTTP/"; a first line that ends without it is not.
+//     line contains "HTTP/" after a SP or HTAB; a first line that ends
+//     without it is not.
 //  4. While the first line is unfinished, the router waits up to
 //     requestLineWait; then the byte after the SP decides: a request
 //     target starting with one of requestTargetStarts is HTTP/1.x,
-//     anything else is not.
+//     anything else is not. Bytes that are still a strict prefix of a
+//     listed method (rule 2) are HTTP/1.x.
+//  5. When requestLinePeekWindow bytes are held undecided, the stream is
+//     HTTP/1.x and the parser's limits apply.
 //
 // "token SP" alone does not decide: SSH identification strings, memcached,
 // Redis inline commands and IRC start the same way. The direct listener's
@@ -60,8 +64,8 @@ const requestLineWait = innerClientFirstWait
 
 // classifyTunnelRequestStart applies the tunnel request-line rule to the
 // client's first bytes b. decided is false only when end is peekMore and b
-// cannot be decided yet. With an undecided CR / LF run or bare token when
-// the window is full, it routes to HTTP/1.x so the parser's limits apply.
+// cannot be decided yet. Bytes still undecided when the window is full
+// route to HTTP/1.x so the parser's limits apply.
 func classifyTunnelRequestStart(b []byte, end peekEnd) (http1, decided bool) {
 	rest := bytes.TrimLeft(b, "\r\n")
 	for _, m := range httpMethodsWithSpace {
@@ -75,7 +79,7 @@ func classifyTunnelRequestStart(b []byte, end peekEnd) (http1, decided bool) {
 	}
 	if tok == len(rest) {
 		// Only CR / LF and a (possibly empty) token so far.
-		return classifyBareToken(end)
+		return classifyBareToken(rest, end)
 	}
 	if tok == 0 || rest[tok] != ' ' {
 		return false, true
@@ -84,37 +88,56 @@ func classifyTunnelRequestStart(b []byte, end peekEnd) (http1, decided bool) {
 }
 
 // classifyBareToken decides bytes holding only CR / LF and token
-// characters: undecided while more may come, HTTP/1.x when the window is
-// full (the parser then applies its own limits), raw when the client
-// stopped.
-func classifyBareToken(end peekEnd) (http1, decided bool) {
+// characters, rest being the part after the CR / LF run: undecided while
+// more may come, HTTP/1.x when the window is full (the parser then applies
+// its own limits), and when the client stopped HTTP/1.x only if rest is a
+// non-empty strict prefix of a listed method.
+func classifyBareToken(rest []byte, end peekEnd) (http1, decided bool) {
 	switch end {
 	case peekMore:
 		return false, false
 	case peekWindowFull:
 		return true, true
 	default:
-		return false, true
+		return isListedMethodPrefix(rest), true
 	}
 }
 
+// isListedMethodPrefix reports whether tok is a non-empty strict prefix of
+// one of httpMethodsWithSpace.
+func isListedMethodPrefix(tok []byte) bool {
+	if len(tok) == 0 {
+		return false
+	}
+	for _, m := range httpMethodsWithSpace {
+		if len(tok) < len(m) && bytes.HasPrefix(m, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyRequestLineAfterToken decides a first line rest that starts with
-// an unlisted token of length tok followed by a space.
+// an unlisted token of length tok followed by a space. A line still
+// unfinished when the window is full is HTTP/1.x (fail closed).
 func classifyRequestLineAfterToken(rest []byte, tok int, end peekEnd) (http1, decided bool) {
 	line, lineEnded := rest, false
 	if lf := bytes.IndexByte(rest, '\n'); lf >= 0 {
 		line, lineEnded = rest[:lf], true
 	}
-	if bytes.Contains(line, []byte(" HTTP/")) {
+	if bytes.Contains(line, []byte(" HTTP/")) || bytes.Contains(line, []byte("\tHTTP/")) {
 		return true, true
 	}
-	if lineEnded {
+	switch {
+	case lineEnded:
 		return false, true
-	}
-	if end == peekMore {
+	case end == peekMore:
 		return false, false
+	case end == peekWindowFull:
+		return true, true
+	default:
+		return startsRequestTarget(rest[tok+1:]), true
 	}
-	return startsRequestTarget(rest[tok+1:]), true
 }
 
 // startsRequestTarget reports whether target begins with one of
