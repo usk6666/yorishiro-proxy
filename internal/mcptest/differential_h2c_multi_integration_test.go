@@ -21,9 +21,9 @@ func diffH2CRequest(path, authority string) func(string) mcptest.H2Message {
 		return mcptest.H2Message{
 			Headers: []mcptest.H2Field{
 				{Name: ":method", Value: "GET"},
-				{Name: ":scheme", Value: "http"},
-				{Name: ":authority", Value: authority},
 				{Name: ":path", Value: "/differential/h2c/multi/" + path},
+				{Name: ":authority", Value: authority},
+				{Name: ":scheme", Value: "http"},
 				{Name: "user-agent", Value: "curl/8.5.0"},
 			},
 			End: mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},

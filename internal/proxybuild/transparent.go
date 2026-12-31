@@ -80,7 +80,7 @@ func configureTransparentListener(flCfg *connector.FullListenerConfig, deps Deps
 	})
 	flCfg.OriginalDst = resolver
 	flCfg.OnTransparent = wrapper.wrapHandler(handler.Handle)
-	flCfg.OnCONNECT, flCfg.OnSOCKS5, flCfg.OnHTTP1 = nil, nil, nil
+	flCfg.OnCONNECT, flCfg.OnSOCKS5, flCfg.OnHTTP1, flCfg.OnHTTP2 = nil, nil, nil, nil
 }
 
 // buildOnTransparentHTTPStack runs the HTTP route's [http1 → http1] stack:

@@ -168,7 +168,7 @@ func waitH2CStreams(t *testing.T, store *flowStoreCapture, want map[string]int) 
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		streams := store.Streams()
+		streams := h2cFoldedStreams(store)
 		got := streamOutcomes(streams)
 		if fmt.Sprint(got) == fmt.Sprint(want) {
 			return streams
@@ -180,7 +180,35 @@ func waitH2CStreams(t *testing.T, store *flowStoreCapture, want map[string]int) 
 	}
 }
 
-// flowsOf returns the Flows recorded for stream id, by direction.
+// h2cFoldedStreams returns copies of the recorded Streams with every
+// StreamUpdate applied in order (flowStoreCapture keeps updates apart).
+func h2cFoldedStreams(store *flowStoreCapture) []*flow.Stream {
+	var out []*flow.Stream
+	for _, st := range store.Streams() {
+		cp := *st
+		for _, upd := range store.StreamUpdates(st.ID) {
+			if upd.Protocol != "" {
+				cp.Protocol = upd.Protocol
+			}
+			if upd.Scheme != "" {
+				cp.Scheme = upd.Scheme
+			}
+			if upd.State != "" {
+				cp.State = upd.State
+			}
+			if upd.FailureReason != "" {
+				cp.FailureReason = upd.FailureReason
+			}
+			if upd.BlockedBy != "" {
+				cp.BlockedBy = upd.BlockedBy
+			}
+		}
+		out = append(out, &cp)
+	}
+	return out
+}
+
+// h2cFlowsOf returns the Flows recorded for stream id, by direction.
 func h2cFlowsOf(store *flowStoreCapture, id string) map[string]int {
 	out := map[string]int{}
 	for _, f := range store.Flows() {
@@ -465,7 +493,7 @@ func TestListenerH2C_HostScopeChecksPinnedTarget(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		blocked := 0
-		for _, st := range p.store.Streams() {
+		for _, st := range h2cFoldedStreams(p.store) {
 			if st.BlockedBy == "target_scope" {
 				blocked++
 			}
@@ -474,7 +502,7 @@ func TestListenerH2C_HostScopeChecksPinnedTarget(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d Streams blocked by target_scope, want 2: %v", blocked, p.store.Streams())
+			t.Fatalf("%d Streams blocked by target_scope, want 2: %v", blocked, h2cFoldedStreams(p.store))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

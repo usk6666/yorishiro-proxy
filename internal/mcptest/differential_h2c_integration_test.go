@@ -6,6 +6,8 @@ package mcptest_test
 // path. The client sends the h2c preface with prior knowledge straight to
 // the proxy listener (curl --http2-prior-knowledge); the proxy relays the
 // stream to a cleartext h2c upstream and records it with scheme "http".
+// Requests use the Firefox pseudo-header order, the harness's default
+// upstream fingerprint, as the other HTTP/2 differential fixtures do.
 //
 // This file is in the smoke tier (merge gate).
 
@@ -26,9 +28,9 @@ func TestE2E_DifferentialH2C_GET(t *testing.T) {
 			return mcptest.H2Message{
 				Headers: []mcptest.H2Field{
 					{Name: ":method", Value: "GET"},
-					{Name: ":scheme", Value: "http"},
-					{Name: ":authority", Value: up},
 					{Name: ":path", Value: "/differential/h2c/get?q=1"},
+					{Name: ":authority", Value: up},
+					{Name: ":scheme", Value: "http"},
 					{Name: "user-agent", Value: "curl/8.5.0"},
 					{Name: "accept", Value: "*/*"},
 					{Name: "x-a", Value: "One"},
@@ -57,9 +59,9 @@ func TestE2E_DifferentialH2C_POSTWithBody(t *testing.T) {
 			return mcptest.H2Message{
 				Headers: []mcptest.H2Field{
 					{Name: ":method", Value: "POST"},
-					{Name: ":scheme", Value: "http"},
-					{Name: ":authority", Value: up},
 					{Name: ":path", Value: "/differential/h2c/post"},
+					{Name: ":authority", Value: up},
+					{Name: ":scheme", Value: "http"},
 					{Name: "content-type", Value: "application/json"},
 					{Name: "content-length", Value: "15"},
 				},
