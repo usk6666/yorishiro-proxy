@@ -37,6 +37,7 @@ func TestClassifyTunnelRequestStart(t *testing.T) {
 		{"lower-case token with version", "get / HTTP/1.1\r\n", peekMore, true, true},
 		{"CONNECT with version", "CONNECT h:443 HTTP/1.1\r\n", peekMore, true, true},
 		{"40-char token with version", strings.Repeat("M", 40) + " / HTTP/1.1\r\n", peekMore, true, true},
+		{"other token, tab before version", "PROPFIND /dav/\tHTTP/1.1\r\n", peekMore, true, true},
 		{"other token, line without version", "PROPFIND /\r\n", peekMore, false, true},
 		{"version case-sensitive", "PROPFIND / http/1.1\r\n", peekMore, false, true},
 		{"other token, line unfinished", "PROPFIND /dav/", peekMore, false, false},
@@ -67,13 +68,18 @@ func TestClassifyTunnelRequestStart(t *testing.T) {
 		{"timeout, partial scheme", "PROPFIND ht", peekTimedOut, false, true},
 		{"timeout, nothing after SP", "PROPFIND ", peekTimedOut, false, true},
 		{"timeout, token only", "PROPFIND", peekTimedOut, false, true},
-		{"timeout, listed method prefix", "GET", peekTimedOut, false, true},
+		{"timeout, listed method without SP", "GET", peekTimedOut, true, true},
+		{"timeout, listed method prefix", "G", peekTimedOut, true, true},
+		{"timeout, listed method prefix behind CRLF", "\r\nPOS", peekTimedOut, true, true},
+		{"timeout, unlisted token prefix", "PROPF", peekTimedOut, false, true},
 		{"timeout, only CRLF", "\r\n", peekTimedOut, false, true},
 		{"timeout, empty", "", peekTimedOut, false, true},
 		// The window filled up while undecided.
 		{"window full of CR/LF", strings.Repeat("\r\n", window/2), peekWindowFull, true, true},
 		{"window full of token", strings.Repeat("A", window), peekWindowFull, true, true},
-		{"window full, redis inline value", "SET k " + strings.Repeat("v", window-6), peekWindowFull, false, true},
+		{"window full, token SP and unfinished line", "SET k " + strings.Repeat("v", window-6), peekWindowFull, true, true},
+		{"window full, two spaces before target", "PROPFIND  /" + strings.Repeat("a", window-11), peekWindowFull, true, true},
+		{"window full, other scheme", "PROPFIND ftp://" + strings.Repeat("a", window-15), peekWindowFull, true, true},
 		{"window full, origin-form", "PROPFIND /" + strings.Repeat("a", window-10), peekWindowFull, true, true},
 	}
 	for _, tt := range tests {
@@ -231,6 +237,42 @@ func TestPeekClientRouteUntil_RequestLineSplitWrites(t *testing.T) {
 	}
 }
 
+// TestPeekTunnelRequestLine_ListedMethodSplitPastWait: a listed method
+// whose first bytes arrive before the routing wait ends and the rest after
+// it is routed to HTTP/1.x on both tunnel routes.
+func TestPeekTunnelRequestLine_ListedMethodSplitPastWait(t *testing.T) {
+	chunks := []string{"G", "ET / HTTP/1.1\r\n"}
+	gap := requestLineWait + 200*time.Millisecond
+	t.Run("plaintext", func(t *testing.T) {
+		far, near := net.Pipe()
+		defer far.Close()
+		defer near.Close()
+		writeChunks(far, gap, chunks...)
+
+		kind, _, err := peekInnerClientFirst(NewPeekConn(near), innerClientFirstWait)
+		if err != nil {
+			t.Fatalf("peekInnerClientFirst error: %v", err)
+		}
+		if kind != InnerHTTP1 {
+			t.Errorf("peekInnerClientFirst = %v, want %v", kind, InnerHTTP1)
+		}
+	})
+	t.Run("no-ALPN", func(t *testing.T) {
+		far, near := net.Pipe()
+		defer far.Close()
+		defer near.Close()
+		writeChunks(far, gap, chunks...)
+
+		pc := NewPeekConn(near)
+		if _, err := pc.Peek(1); err != nil {
+			t.Fatalf("first byte: %v", err)
+		}
+		if route := peekClientRouteUntil(pc, time.Now().Add(5*time.Second)); route != TransparentRouteHTTP {
+			t.Errorf("peekClientRouteUntil = %q, want %q", route, TransparentRouteHTTP)
+		}
+	})
+}
+
 // TestPeekTunnelRequestLine_UnfinishedLineAfterWait: a first line that
 // stops before its end is decided by its request target once the routing
 // wait ends, well before the outer timeout, and also when no outer
@@ -246,6 +288,8 @@ func TestPeekTunnelRequestLine_UnfinishedLineAfterWait(t *testing.T) {
 		{"PROPFIND ", false},
 		{"PROPFIND", false},
 		{"PROPF", false},
+		{"G", true},
+		{"\r\nPOS", true},
 		{"\r\n", false},
 	}
 	for _, tt := range tests {
@@ -310,7 +354,7 @@ func TestPeekInnerProtocol_WindowFull(t *testing.T) {
 	}{
 		{"CR/LF run", strings.Repeat("\n", 5000), InnerHTTP1},
 		{"long token", strings.Repeat("A", 5000), InnerHTTP1},
-		{"redis inline value", "SET k " + strings.Repeat("v", 5000), InnerBytechunk},
+		{"token SP and long line", "SET k " + strings.Repeat("v", 5000), InnerHTTP1},
 		{"origin-form, long target", "PROPFIND /" + strings.Repeat("a", 5000), InnerHTTP1},
 	}
 	for _, tt := range tests {
