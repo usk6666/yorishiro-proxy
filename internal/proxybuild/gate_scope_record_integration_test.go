@@ -1,7 +1,7 @@
 //go:build e2e && !e2e_smoke
 
-// USK-1403 exhaustive tier: a CONNECT, plain-HTTP forward or SOCKS5
-// connection the main listener's scope gate refuses leaves one
+// USK-1403 exhaustive tier: a CONNECT, plain-HTTP forward, SOCKS5 or
+// listener h2c (USK-1537) connection the main listener's scope gate refuses leaves one
 // State="error", BlockedBy="target_scope" Stream (no Flow rows), while the
 // client still sees exactly the refusal bytes it saw before and the target
 // is never dialled. Driven through a real Manager + BuildLiveStack; the
@@ -138,6 +138,33 @@ func TestProxybuild_GateScopeRecord(t *testing.T) {
 			t.Fatalf("%d target_scope Streams, want 1; streams=%v", len(streams), p.store.Streams())
 		}
 		checkGateScopeStream(t, p, streams[0], "http", "http", "http1-forward", target, c)
+	})
+	// USK-1537: a listener h2c connection whose first stream names a
+	// denied :authority is refused at the same gate, before any dial, and
+	// recorded like the forward refusal above — only via differs. The
+	// client sees :status 403 on that stream, then GOAWAY.
+	t.Run("h2c", func(t *testing.T) {
+		target, accepts := acceptCountingUpstream(t)
+		p := startGateRateLimitProxy(t, nil, nil)
+		p.denyTarget(t, target)
+
+		c := dialListenerH2C(t, p.proxyAddr)
+		c.sendGETs(t, target, 1)
+		r := c.collect(t, 5*time.Second, 1)[1]
+		if len(r.statuses) == 0 || r.statuses[0] != "403" || !r.ended {
+			t.Errorf("denied h2c stream: statuses=%v ended=%v rst=%v, want :status 403 with END_STREAM", r.statuses, r.ended, r.rst)
+		}
+		if n := settleAccepts(accepts, 0, 300*time.Millisecond); n != 0 {
+			t.Errorf("upstream accepted %d connections, want 0", n)
+		}
+		streams := p.waitScopeStreams(1)
+		if len(streams) != 1 {
+			t.Fatalf("%d target_scope Streams, want 1; streams=%v", len(streams), p.store.Streams())
+		}
+		if all := p.store.Streams(); len(all) != 1 {
+			t.Errorf("%d Streams in total, want exactly the gate refusal: %v", len(all), all)
+		}
+		checkGateScopeStream(t, p, streams[0], "http", "http", "h2c-forward", target, c.conn)
 	})
 	t.Run("SOCKS5", func(t *testing.T) {
 		target, accepts := acceptCountingUpstream(t)

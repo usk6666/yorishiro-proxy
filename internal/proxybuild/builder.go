@@ -654,10 +654,16 @@ func BuildLiveStack(_ context.Context, deps Deps) (*Stack, error) {
 	// stream's :authority (else host) and every stream of the connection
 	// is relayed there over h2c, through the same per-stream dispatch as
 	// the h2 ALPN route. A stream whose :scheme is not http is refused
-	// after the pipeline (refuseNonHTTPScheme).
+	// after the pipeline (refuseNonHTTPScheme). USK-1537: the pinned
+	// target passes the plain-HTTP forward gate (scope, LiveConns, rate
+	// limit) before the dial; a refusal is recorded by onGateRefusal.
 	h2cForwardHandler := connector.NewH2CForwardHandler(connector.H2CForwardHandlerConfig{
 		BuildCfg:               deps.BuildConfig,
+		Scope:                  deps.Scope,
+		RateLimiter:            deps.RateLimiter,
+		LiveConns:              deps.LiveConns,
 		OnHTTP2Stack:           buildOnHTTP2StackWith(pH2, deps, logger, h2StackOptions{refuseNonHTTPScheme: true}),
+		OnGateRefusal:          onGateRefusal,
 		OnUpstreamDialFailure:  onUpstreamDialFailure,
 		RequestTimeout:         deps.RequestTimeout,
 		RequestTimeoutProvider: wrapper.RequestTimeout,

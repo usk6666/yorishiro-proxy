@@ -9,6 +9,7 @@ package proxybuild_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	gohttp "net/http"
@@ -32,16 +33,21 @@ const h2cSchemeRefusedReason = "h2c_scheme_not_relayable"
 
 // listenerH2CProxy is a BuildLiveStack listener recording into store.
 type listenerH2CProxy struct {
-	addr  string
-	store *flowStoreCapture
-	scope *connector.TargetScope
+	addr      string
+	store     *flowStoreCapture
+	scope     *connector.TargetScope
+	liveConns *connector.LiveConns
 }
 
 func startListenerH2CProxy(t *testing.T, engine *pluginv2.Engine) *listenerH2CProxy {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	p := &listenerH2CProxy{store: &flowStoreCapture{}, scope: connector.NewTargetScope()}
+	p := &listenerH2CProxy{
+		store:     &flowStoreCapture{},
+		scope:     connector.NewTargetScope(),
+		liveConns: connector.NewLiveConns(testutil.DiscardLogger()),
+	}
 	stack, err := proxybuild.BuildLiveStack(ctx, proxybuild.Deps{
 		Logger:         testutil.DiscardLogger(),
 		ListenerName:   proxybuild.DefaultListenerName,
@@ -49,6 +55,7 @@ func startListenerH2CProxy(t *testing.T, engine *pluginv2.Engine) *listenerH2CPr
 		FlowStore:      p.store,
 		BuildConfig:    rawWinsBuildConfig(t),
 		Scope:          p.scope,
+		LiveConns:      p.liveConns,
 		PluginV2Engine: engine,
 	})
 	if err != nil {
@@ -444,7 +451,10 @@ register_hook("http", "on_response", on_resp)
 
 // TestListenerH2C_UpstreamDialFailure: a first stream whose upstream
 // refuses the connection gets :status 502 and leaves one
-// upstream_dial_failed Stream with via h2c-forward.
+// upstream_dial_failed Stream with via h2c-forward. Its plain-HTTP forward
+// counterpart is TestProxybuild_UpstreamDialFailureRecord_Forward: both
+// are checked by checkDialFailureStreams, so the Stream shape is the same
+// but for via.
 func TestListenerH2C_UpstreamDialFailure(t *testing.T) {
 	p := startListenerH2CProxy(t, nil)
 	dead := deadTCPAddr(t)
@@ -463,11 +473,13 @@ func TestListenerH2C_UpstreamDialFailure(t *testing.T) {
 	})
 }
 
-// TestListenerH2C_HostScopeChecksPinnedTarget: HostScope checks every
-// stream against the pinned target. With the upstream denied, the first
-// stream and a later stream naming an allowed host are both blocked and
-// never reach the upstream.
-func TestListenerH2C_HostScopeChecksPinnedTarget(t *testing.T) {
+// TestListenerH2C_DeniedPinnedTargetRefusedAtGate: with the upstream
+// denied, the first stream is refused at the connection's entry gate —
+// :status 403, then GOAWAY — so the denied upstream is never dialed and
+// no later stream on the connection is served. The refusal is one
+// gate-shaped target_scope Stream (via h2c-forward, no Flow rows), not a
+// pipeline-blocked request.
+func TestListenerH2C_DeniedPinnedTargetRefusedAtGate(t *testing.T) {
 	up := startCountingH2CUpstream(t, nil)
 	p := startListenerH2CProxy(t, nil)
 	_, portStr, _ := net.SplitHostPort(up.addr)
@@ -477,33 +489,180 @@ func TestListenerH2C_HostScopeChecksPinnedTarget(t *testing.T) {
 	c := dialListenerH2C(t, p.addr)
 	c.sendGETs(t, up.addr, 1)
 	r1 := c.collect(t, 5*time.Second, 1)[1]
-	c.sendGETs(t, "allowed.example", 3)
-	r3 := c.collect(t, 5*time.Second, 3)[3]
-	for id, r := range map[uint32]*rawStreamResult{1: r1, 3: r3} {
-		if len(r.statuses) > 0 && r.statuses[0] == "200" {
-			t.Errorf("stream %d was answered 200: HostScope did not block the pinned target", id)
+	if len(r1.statuses) == 0 || r1.statuses[0] != "403" || !r1.ended {
+		t.Errorf("stream 1: statuses=%v ended=%v rst=%v, want :status 403 with END_STREAM", r1.statuses, r1.ended, r1.rst)
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		f, err := c.fr.ReadFrame()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatal("client connection still open 5s after the refusal")
+			}
+			break
 		}
-		if !r.done() {
-			t.Errorf("stream %d got no answer", id)
+		if _, ok := f.(*http2.GoAwayFrame); ok {
+			break
 		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := up.accepts.Load(); n != 0 {
+		t.Errorf("upstream accepted %d connections, want 0 (the denied target must not be dialed)", n)
 	}
 	if got := up.requests(); len(got) != 0 {
 		t.Errorf("upstream received %d requests, want 0: %+v", len(got), got)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		blocked := 0
-		for _, st := range h2cFoldedStreams(p.store) {
-			if st.BlockedBy == "target_scope" {
-				blocked++
+	waitH2CBlocked(t, p.store, "target_scope", 1)
+	streams := h2cFoldedStreams(p.store)
+	if len(streams) != 1 {
+		t.Fatalf("%d Streams, want exactly the gate refusal: %v", len(streams), streams)
+	}
+	st := streams[0]
+	if st.Tags["via"] != "h2c-forward" || st.Tags["target"] != up.addr {
+		t.Errorf("refusal Stream tags = %v, want via h2c-forward and target %s", st.Tags, up.addr)
+	}
+	if f := h2cFlowsOf(p.store, st.ID); len(f) != 0 {
+		t.Errorf("refusal Stream flows = %v, want none", f)
+	}
+}
+
+// TestListenerH2C_LaterStreamNameLegs (USK-1537): the target is pinned by
+// the first stream, but every later stream's :authority is still checked
+// as a name. A later stream naming a denied host is answered 403, never
+// reaches the upstream, and is recorded blocked by target_scope — like a
+// later keep-alive request naming a denied host on the plain-HTTP forward.
+// An allow that admitted the connection by IP does not require the later
+// name to be allowed too (vhost / Host injection testing stays possible).
+func TestListenerH2C_LaterStreamNameLegs(t *testing.T) {
+	t.Run("h2c denied name", func(t *testing.T) {
+		up := startCountingH2CUpstream(t, nil)
+		p := startListenerH2CProxy(t, nil)
+		p.scope.SetPolicyRules(nil, []connector.TargetRule{{Hostname: "denied.example"}})
+		c := dialListenerH2C(t, p.addr)
+
+		c.sendGETs(t, up.addr, 1)
+		if r := c.collect(t, 5*time.Second, 1)[1]; !r.ended || len(r.statuses) == 0 || r.statuses[0] != "200" {
+			t.Fatalf("stream 1: statuses=%v ended=%v rst=%v, want 200", r.statuses, r.ended, r.rst)
+		}
+		c.sendGETs(t, "denied.example", 3)
+		if r := c.collect(t, 5*time.Second, 3)[3]; len(r.statuses) == 0 || r.statuses[0] != "403" {
+			t.Errorf("stream 3 (denied :authority): statuses=%v ended=%v rst=%v, want 403", r.statuses, r.ended, r.rst)
+		}
+		if up.sawPath("/req-3") {
+			t.Error("the upstream received the stream naming a denied host")
+		}
+		if got := len(up.requests()); got != 1 {
+			t.Errorf("upstream served %d requests, want 1", got)
+		}
+		waitH2CBlocked(t, p.store, "target_scope", 1)
+	})
+	t.Run("http1-forward denied name", func(t *testing.T) {
+		a := startRTUpstream(t, "A", 0)
+		scope := connector.NewTargetScope()
+		scope.SetPolicyRules(nil, []connector.TargetRule{{Hostname: "denied.example"}})
+		store, proxyAddr := startRetargetProxy(t, func(d *proxybuild.Deps) { d.Scope = scope })
+		c, br := fwdDial(t, proxyAddr)
+
+		rtWrite(t, c, absGet(a.addr(), "/one"))
+		if r := readRTResponse(t, br); r.status != 200 || r.upstream != "A" {
+			t.Fatalf("first response = %+v, want 200 from A", r)
+		}
+		rtWrite(t, c, "GET http://denied.example/two HTTP/1.1\r\nHost: denied.example\r\n\r\n")
+		if r := readRTResponse(t, br); r.status != 403 {
+			t.Errorf("second response (denied host) = %+v, want 403", r)
+		}
+		expectLines(t, a, "GET /one HTTP/1.1")
+		waitBlocked(t, store, "target_scope")
+	})
+	t.Run("h2c IP allow does not require the name", func(t *testing.T) {
+		up := startCountingH2CUpstream(t, nil)
+		p := startListenerH2CProxy(t, nil)
+		p.scope.SetPolicyRules([]connector.TargetRule{{Hostname: "127.0.0.1"}}, nil)
+		c := dialListenerH2C(t, p.addr)
+
+		c.sendGETs(t, up.addr, 1)
+		if r := c.collect(t, 5*time.Second, 1)[1]; !r.ended || len(r.statuses) == 0 || r.statuses[0] != "200" {
+			t.Fatalf("stream 1: statuses=%v ended=%v rst=%v, want 200", r.statuses, r.ended, r.rst)
+		}
+		c.sendGETs(t, "vhost.example", 3)
+		if r := c.collect(t, 5*time.Second, 3)[3]; !r.ended || len(r.statuses) == 0 || r.statuses[0] != "200" {
+			t.Errorf("stream 3 (:authority vhost.example): statuses=%v ended=%v rst=%v, want 200", r.statuses, r.ended, r.rst)
+		}
+		var vhost bool
+		for _, rq := range up.requests() {
+			if rq.path == "/req-3" && rq.authority == "vhost.example" {
+				vhost = true
 			}
 		}
-		if blocked == 2 {
-			break
+		if !vhost {
+			t.Errorf("upstream requests %+v: want /req-3 with :authority vhost.example relayed verbatim", up.requests())
+		}
+		waitH2CStreams(t, p.store, map[string]int{"complete/": 2})
+	})
+}
+
+// waitH2CBlocked waits until want Streams are blocked by blockedBy.
+func waitH2CBlocked(t *testing.T, store *flowStoreCapture, blockedBy string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		n := 0
+		for _, st := range h2cFoldedStreams(store) {
+			if st.BlockedBy == blockedBy && st.State == "error" {
+				n++
+			}
+		}
+		if n == want {
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d Streams blocked by target_scope, want 2: %v", blocked, h2cFoldedStreams(p.store))
+			t.Fatalf("%d Streams error / blocked by %s, want %d: %v", n, blockedBy, want, h2cFoldedStreams(store))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestListenerH2C_LiveConnsCutOnPolicyDeny (USK-1537): an admitted h2c
+// connection is registered under its pinned target, so a policy deny of
+// that target followed by LiveConns.Reconcile closes it.
+func TestListenerH2C_LiveConnsCutOnPolicyDeny(t *testing.T) {
+	up := startCountingH2CUpstream(t, nil)
+	p := startListenerH2CProxy(t, nil)
+	c := dialListenerH2C(t, p.addr)
+
+	c.sendGETs(t, up.addr, 1)
+	if r := c.collect(t, 5*time.Second, 1)[1]; !r.ended || len(r.statuses) == 0 || r.statuses[0] != "200" {
+		t.Fatalf("stream 1: statuses=%v ended=%v rst=%v, want 200", r.statuses, r.ended, r.rst)
+	}
+	if n := p.liveConns.Len(); n != 1 {
+		t.Fatalf("LiveConns Len with the h2c connection open = %d, want 1", n)
+	}
+	_, portStr, _ := net.SplitHostPort(up.addr)
+	port, _ := strconv.Atoi(portStr)
+	p.scope.SetPolicyRules(nil, []connector.TargetRule{{Hostname: "127.0.0.1", Ports: []int{port}}})
+	if n := p.liveConns.Reconcile("test"); n != 1 {
+		t.Fatalf("Reconcile closed %d connections, want 1", n)
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		f, err := c.fr.ReadFrame()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatal("client connection still open 5s after the cut")
+			}
+			break
+		}
+		if _, ok := f.(*http2.GoAwayFrame); ok {
+			break
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for p.liveConns.Len() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := p.liveConns.Len(); n != 0 {
+		t.Errorf("LiveConns Len after the cut = %d, want 0", n)
 	}
 }

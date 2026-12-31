@@ -231,6 +231,35 @@ func TestProxybuild_GateRateLimitRecord_Forward(t *testing.T) {
 	checkGateRefusalStream(t, p, streams[0], "http", "http", "http1-forward", target, "global", c)
 }
 
+// TestProxybuild_GateRateLimitRecord_H2C (USK-1537): the listener h2c
+// counterpart of TestProxybuild_GateRateLimitRecord_Forward. An over-limit
+// connection gets :status 429 on its first stream, is never dialled, and
+// leaves one via=h2c-forward rate_limit Stream with scheme http.
+func TestProxybuild_GateRateLimitRecord_H2C(t *testing.T) {
+	target, accepts := acceptCountingUpstream(t)
+	rl := burstOneLimiter(false)
+	p := startGateRateLimitProxy(t, rl, nil)
+	if d := rl.Check("spend.example"); d != nil {
+		t.Fatalf("pre-spend denied: %+v", d)
+	}
+
+	c := dialListenerH2C(t, p.proxyAddr)
+	c.sendGETs(t, target, 1)
+	r := c.collect(t, 5*time.Second, 1)[1]
+	if len(r.statuses) == 0 || r.statuses[0] != "429" || !r.ended {
+		t.Errorf("over-limit h2c stream: statuses=%v ended=%v rst=%v, want :status 429 with END_STREAM", r.statuses, r.ended, r.rst)
+	}
+	if n := settleAccepts(accepts, 0, 300*time.Millisecond); n != 0 {
+		t.Errorf("upstream accepted %d connections, want 0", n)
+	}
+
+	streams := p.waitRateLimitStreams(1)
+	if len(streams) != 1 {
+		t.Fatalf("%d rate_limit Streams, want 1; streams=%v", len(streams), p.store.Streams())
+	}
+	checkGateRefusalStream(t, p, streams[0], "http", "http", "h2c-forward", target, "global", c.conn)
+}
+
 // TestProxybuild_GateRateLimitRecord_SOCKS5 is test-plan 3: an over-limit
 // SOCKS5 CONNECT gets REP=0x02 and one via=socks5 rate_limit Stream with
 // protocol raw.

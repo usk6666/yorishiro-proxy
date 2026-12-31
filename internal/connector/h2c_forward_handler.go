@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -38,6 +39,26 @@ type H2CForwardHandlerConfig struct {
 	// upstream ClientRole Layer, both cleartext) and serves every stream.
 	// Nil closes the stack immediately.
 	OnHTTP2Stack OnHTTP2StackFunc
+
+	// Scope validates the pinned target against policy rules, with the
+	// plain-HTTP forward gate's check (forwardScopeCheck). Nil disables.
+	Scope *TargetScope
+
+	// RateLimiter checks the per-host rate limit once per connection,
+	// keyed on the pinned target's host. Nil disables.
+	RateLimiter *RateLimiter
+
+	// LiveConns, when non-nil, tracks every admitted connection under its
+	// pinned target so a policy change that no longer admits the target
+	// closes it (USK-1160).
+	LiveConns *LiveConns
+
+	// OnGateRefusal is invoked after a connection the scope gate (or
+	// LiveConns.Register's admission re-check) refused has been answered
+	// 403, or one the rate-limit gate refused has been answered 429, on
+	// its first stream (Via "h2c-forward"). Nil disables — the refusal is
+	// only logged.
+	OnGateRefusal OnGateRefusalFunc
 
 	// OnUpstreamDialFailure records a connection whose upstream dial
 	// failed (Via "h2c-forward"). Nil only logs.
@@ -81,10 +102,14 @@ func resolveH2CFirstHeadersTimeout(cfg H2CForwardHandlerConfig) time.Duration {
 //     default. No usable target (missing, invalid, userinfo, classic
 //     CONNECT): RST_STREAM(PROTOCOL_ERROR) on the first stream, GOAWAY,
 //     nothing recorded.
-//  4. Stamp the target as TargetHost on every envelope, then dial it as
-//     h2c prior knowledge. A failed dial answers the first stream 502,
-//     reports an UpstreamDialFailure and closes.
-//  5. Hand the stack to OnHTTP2Stack. Every stream of the connection goes
+//  4. Stamp the target as TargetHost on every envelope and run the
+//     plain-HTTP forward handler's entry gate on it (h2cAdmit): scope,
+//     LiveConns registration, rate limit. A refusal answers the first
+//     stream 403 or 429, reports a GateRefusal (Via "h2c-forward") and
+//     closes (GOAWAY); nothing is dialed.
+//  5. Dial the target as h2c prior knowledge. A failed dial answers the
+//     first stream 502, reports an UpstreamDialFailure and closes.
+//  6. Hand the stack to OnHTTP2Stack. Every stream of the connection goes
 //     to this upstream whatever its :authority, which is relayed verbatim.
 //     The target is pinned from the first stream regardless of :scheme;
 //     the per-stream :scheme check lives in the OnHTTP2Stack callback.
@@ -119,22 +144,29 @@ func NewH2CForwardHandler(cfg H2CForwardHandlerConfig) HandlerFunc {
 		target, terr := h2cPinTarget(first)
 		if terr != nil {
 			connLogger.Debug("h2c: first stream has no usable target", "error", terr)
-			if ch := firstH2CChannel(ctx, clientLayer); ch != nil {
-				if cc, ok := ch.(interface{ CloseWithCode(uint32) error }); ok {
-					_ = cc.CloseWithCode(http2.ErrCodeProtocol)
-				}
-			}
+			resetH2CFirstStream(ctx, clientLayer)
 			_ = clientLayer.Close()
 			return nil
 		}
 		connLogger = connLogger.With("target", target)
 		clientLayer.SetTargetHost(target)
 
+		ctx, release, admitted := h2cAdmit(ctx, cfg, clientLayer, pc.RemoteAddr(), target, connLogger)
+		defer release()
+		if !admitted {
+			_ = clientLayer.Close()
+			return nil
+		}
+
 		upstreamConn, derr := dialPlainUpstream(ctx, target, bc)
 		if derr != nil {
-			connLogger.Debug("h2c upstream dial failed", "error", derr)
-			LogUpstreamProxyFailure(ctx, connLogger, bc, h2cForwardVia, derr)
-			answerH2CDialFailure(ctx, clientLayer)
+			if errors.Is(derr, errUpstreamProxyRotation) {
+				connLogger.Warn("h2c upstream proxy rotation failed; failing closed", "error", derr)
+			} else {
+				connLogger.Debug("h2c upstream dial failed", "error", derr)
+				LogUpstreamProxyFailure(ctx, connLogger, bc, h2cForwardVia, derr)
+			}
+			answerH2CFirstStream(ctx, clientLayer, 502, h2cDialFailureBody)
 			reportUpstreamDialFailure(ctx, cfg.OnUpstreamDialFailure, h2cForwardVia, target, pc.RemoteAddr(), innerProtocolHTTP.protocol, innerProtocolHTTP.scheme, derr)
 			_ = clientLayer.Close()
 			return nil
@@ -220,8 +252,75 @@ func firstH2CChannel(ctx context.Context, l *http2.Layer) layer.Channel {
 	}
 }
 
-// answerH2CDialFailure answers the first stream 502 with a short text body.
-func answerH2CDialFailure(ctx context.Context, l *http2.Layer) {
+// resetH2CFirstStream resets the first stream with PROTOCOL_ERROR.
+func resetH2CFirstStream(ctx context.Context, l *http2.Layer) {
+	if ch := firstH2CChannel(ctx, l); ch != nil {
+		if cc, ok := ch.(interface{ CloseWithCode(uint32) error }); ok {
+			_ = cc.CloseWithCode(http2.ErrCodeProtocol)
+		}
+	}
+}
+
+// h2cScopeDenyBody is the body of the 403 answering the first stream of a
+// connection whose pinned target the scope refused.
+const h2cScopeDenyBody = "yorishiro-proxy: target blocked by scope"
+
+// h2cAdmit runs the plain-HTTP forward handler's entry gate on the pinned
+// target, in the same order: scope, LiveConns registration (whose
+// admission re-check can still refuse), rate limit. One rate-limit token
+// is spent per connection, never per stream. On admission it returns the
+// registered ctx, which the dial and the OnHTTP2Stack session must use so
+// a later policy change cuts the connection. On refusal the first stream
+// has been answered and the refusal reported; the caller closes. The
+// caller defers release either way.
+//
+// Only the target is checked here. Each stream's :authority and host are
+// checked as name legs by the Pipeline's HTTPScopeStep, which the
+// listener h2c session shares with every other HTTP route.
+func h2cAdmit(ctx context.Context, cfg H2CForwardHandlerConfig, l *http2.Layer, remote net.Addr, target string, logger *slog.Logger) (context.Context, func(), bool) {
+	noop := func() {}
+	allowed, reason, splitErr := forwardScopeCheck(cfg.Scope, target)
+	if splitErr != nil {
+		// Unreachable: h2cPinTarget validated the target with the same
+		// split. Fail closed without recording.
+		logger.Debug("h2c: invalid target", "error", splitErr)
+		resetH2CFirstStream(ctx, l)
+		return ctx, noop, false
+	}
+	if !allowed {
+		logger.Info("h2c target blocked by scope", "reason", reason)
+		answerH2CFirstStream(ctx, l, 403, h2cScopeDenyBody)
+		reportScopeRefusal(ctx, cfg.OnGateRefusal, h2cForwardVia, target, remote, nonEmptyScopeReason(reason))
+		return ctx, noop, false
+	}
+
+	tctx, release, err := trackAdmitted(ctx, cfg.LiveConns, h2cForwardVia, target, func() (bool, string) {
+		allowed, reason, _ := forwardScopeCheck(cfg.Scope, target)
+		return allowed, reason
+	}, nil, logger)
+	if err != nil {
+		answerH2CFirstStream(ctx, l, 403, h2cScopeDenyBody)
+		reportScopeRefusal(ctx, cfg.OnGateRefusal, h2cForwardVia, target, remote, AdmissionRaceReason(err))
+		return tctx, release, false
+	}
+
+	if cfg.RateLimiter != nil {
+		host, _, _ := net.SplitHostPort(target)
+		if denial := cfg.RateLimiter.Check(host); denial != nil {
+			logger.Info("h2c target blocked by rate limit",
+				"limit_type", denial.LimitType,
+				"effective_rps", denial.EffectiveRPS)
+			answerH2CFirstStream(tctx, l, 429, connectRateLimitDenyDetail)
+			reportRateLimitRefusal(tctx, cfg.OnGateRefusal, h2cForwardVia, target, remote, denial)
+			return tctx, release, false
+		}
+	}
+	return tctx, release, true
+}
+
+// answerH2CFirstStream answers the first stream with status and a short
+// text body (no trailing CRLF).
+func answerH2CFirstStream(ctx context.Context, l *http2.Layer, status int, body string) {
 	ch := firstH2CChannel(ctx, l)
 	if ch == nil {
 		return
@@ -232,7 +331,7 @@ func answerH2CDialFailure(ctx context.Context, l *http2.Layer) {
 		Direction: envelope.Receive,
 		Protocol:  envelope.ProtocolHTTP,
 		Message: &http2.H2HeadersEvent{
-			Status: 502,
+			Status: status,
 			Headers: []envelope.KeyValue{
 				{Name: "content-type", Value: "text/plain; charset=utf-8"},
 			},
@@ -245,7 +344,7 @@ func answerH2CDialFailure(ctx context.Context, l *http2.Layer) {
 		Direction: envelope.Receive,
 		Protocol:  envelope.ProtocolHTTP,
 		Message: &http2.H2DataEvent{
-			Payload:   []byte(h2cDialFailureBody),
+			Payload:   []byte(body),
 			EndStream: true,
 		},
 	})
