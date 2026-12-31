@@ -526,6 +526,13 @@ func (h *LiveConnHandle) ResolveOpaque() (allowed bool, reason string) {
 	return true, ""
 }
 
+// ResolveOpaqueWith is ResolveOpaque for a CONNECT tunnel. Not
+// implemented yet (USK-1513): the tunnel check is ignored.
+func (h *LiveConnHandle) ResolveOpaqueWith(tunnelTarget string, tunnel LiveConnAdmitFunc) (allowed bool, reason string) {
+	_, _ = tunnelTarget, tunnel
+	return h.ResolveOpaque()
+}
+
 // Settle cuts the connection iff it is revoke-pending, no hold is in
 // flight, and its admission check still fails; if the check passes again
 // (the scope was widened meanwhile) the revocation is withdrawn instead.

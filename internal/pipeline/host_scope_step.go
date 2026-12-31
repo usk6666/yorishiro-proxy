@@ -181,6 +181,13 @@ func (p *Pipeline) AdmitsRawRelay(ctx context.Context, envCtx envelope.EnvelopeC
 	return true
 }
 
+// ConnectTunnelAdmit returns the re-check of a relayed CONNECT's tunnel
+// target. Not implemented yet (USK-1513).
+func (p *Pipeline) ConnectTunnelAdmit(ctx context.Context, env *envelope.Envelope) connector.LiveConnAdmitFunc {
+	_, _ = ctx, env
+	return nil
+}
+
 // requestPathChecked reports whether every Send envelope of protocol p is
 // covered by an HTTPScopeStep request check (USK-1130): HTTP requests
 // directly, WebSocket frames through the upgrade request, and gRPC /
