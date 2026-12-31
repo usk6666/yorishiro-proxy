@@ -70,6 +70,14 @@ const (
 	// the record copy — is a prefix only. The message is still forwarded
 	// from the complete WireHead; only the record is capped.
 	AnomalyRawHeaderTruncated AnomalyType = "RawHeaderTruncated"
+	// AnomalyLeadingEmptyLines indicates that CR / LF bytes preceded the
+	// request line. RFC 9112 §2.2 lets a server ignore at least one empty
+	// line received before the request line; the parser skips them and
+	// reads the next line as the request line. The skipped bytes stay in
+	// WireHead / RawBytes (RawRequest.StartLineOffset gives their length)
+	// and are forwarded as received. Detail is "N CR/LF bytes before the
+	// request line".
+	AnomalyLeadingEmptyLines AnomalyType = "LeadingEmptyLines"
 )
 
 // TrailerProvider is implemented by body readers that parse chunked trailers
@@ -303,6 +311,13 @@ type RawRequest struct {
 	// cap. It is the send source for an unmodified head; RawBytes is the
 	// capped record copy and always a prefix of WireHead.
 	WireHead []byte
+
+	// StartLineOffset is the number of CR / LF bytes before the request
+	// line (RFC 9112 §2.2 empty lines) that the parser skipped. They are
+	// the first StartLineOffset bytes of WireHead and RawBytes; the
+	// request line starts at WireHead[StartLineOffset:]. Zero when the
+	// request line was the first byte read.
+	StartLineOffset int
 }
 
 // RawResponse represents a parsed HTTP/1.x response.
