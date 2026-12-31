@@ -252,10 +252,10 @@ Bodies up to 10 MiB stay in memory; the surplus is spilled to a temp file. Each 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `web_socket.max_frame_size` | `16777216` (16 MiB) | Per-frame payload cap, both directions; also caps a decompressed message |
-| `web_socket.deflate_enabled` | `true` | permessage-deflate (RFC 7692) support |
+| `web_socket.deflate_enabled` | `true` | Accepted, but currently has no effect: permessage-deflate (RFC 7692) is always handled as the upstream negotiated it. See [protocol-websocket](protocol-websocket.md#permessage-deflate-rfc-7692) |
 | `web_socket.hold_keepalive_enabled` | `false` | Send synthetic Ping frames upstream while a frame is held by intercept (wire-observable, so opt-in) |
 | `web_socket.hold_keepalive_interval` | `"5s"` | Ping interval during a hold (duration string) |
-| `grpc.max_message_size` | `266338304` (254 MiB) | gRPC / gRPC-Web Length-Prefixed-Message cap |
+| `grpc.max_message_size` | `266338304` (254 MiB) | gRPC Length-Prefixed-Message cap, on the wire and after decompression. Does not apply to gRPC-Web, which always uses the default |
 | `grpc.max_messages_per_stream` | `10000` | Data messages recorded per stream; later ones are forwarded but not recorded |
 | `sse.max_event_size` | `1048576` (1 MiB) | Single SSE event cap |
 | `sse.max_events_per_stream` | `100000` | Events recorded per stream; later ones are forwarded but not recorded |
