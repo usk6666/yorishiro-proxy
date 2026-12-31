@@ -1026,11 +1026,12 @@ func (l *Layer) close(waitIdle bool) error {
 // shutdown still reaches the wire.
 //
 // Post-exit safety: if writerLoop has already returned (writerDone closed),
-// any send to writerQueue would be orphaned — there is no consumer, and
-// waitDone's `<-shutdown` fall-through (`return <-done`) would block
-// forever. Short-circuit such sends to failWriteRequest(ErrWriterClosed)
-// so done fires and the caller unwinds. The slow-path select also adds
-// `<-l.writerDone` for the queue-full case.
+// any send to writerQueue would be orphaned — there is no consumer. Short-
+// circuit such sends to failWriteRequest(ErrWriterClosed) so done fires
+// and the caller unwinds at once. The slow-path select also adds
+// `<-l.writerDone` for the queue-full case. A send that still lands on the
+// buffer after the writer stopped reading it gets no done; waitDone ends
+// that wait on writerDone (USK-1547).
 func (l *Layer) enqueueWrite(req writeRequest) {
 	select {
 	case <-l.writerDone:

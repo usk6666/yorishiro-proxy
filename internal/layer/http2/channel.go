@@ -727,6 +727,20 @@ func (c *channel) allocateAndEnqueueFirstHeaders(ctx context.Context, fields []h
 		c.refuseUnopened(se)
 		return se
 	}
+	// The reader closes shutdown (outside l.mu) when the peer's connection
+	// ends, without setting l.closed. Fail the first HEADERS on such a
+	// Layer here so no id is spent and no channel is registered. Checked
+	// after the GOAWAY gate so a connection that sent or received GOAWAY
+	// still refuses the stream. This is only a cheap early-out: shutdown
+	// can close right after this check, and waitDone's writerDone bound is
+	// what ends the wait for a request queued after the writer stopped
+	// (USK-1547).
+	select {
+	case <-l.shutdown:
+		l.mu.Unlock()
+		return ErrWriterClosed
+	default:
+	}
 
 	id := l.nextClientStreamID
 	l.nextClientStreamID += 2
@@ -1181,7 +1195,8 @@ func itoa3(n int) string {
 	return fmt.Sprintf("%d", n)
 }
 
-// waitDone blocks until the writer signals done, or ctx/shutdown fires.
+// waitDone blocks until the writer signals done, ctx ends, or the writer
+// goroutine has exited without delivering a result.
 //
 // USK-812: when shutdown fires before the writer has called deliverDone, we
 // must NOT immediately surface ErrWriterClosed because the writerLoop's
@@ -1205,47 +1220,54 @@ func itoa3(n int) string {
 //     reached the test client (cli.Do returned matching bytes) yet the
 //     session recorded the Stream as state=error.
 //
-// The fix: after `<-shutdown` fires, block on `<-done` so the writer's
-// eventual deliverDone — whether success or a real wire error — is the
-// authoritative result. The drain branch in writerLoop guarantees done
-// WILL fire for any already-queued request; if the request was never
-// queued (lost in the enqueueWrite race), failWriteRequest already wrote
-// ErrWriterClosed onto done before close(shutdown), so the unconditional
-// receive returns immediately with that value. Either way the writer is
-// the sole producer to done, so no goroutine leak is possible.
+// So after `<-shutdown` fires, waitDone keeps waiting for done: the
+// writer's eventual deliverDone — whether success or a real wire error — is
+// the authoritative result. That wait is bounded by writerDone (USK-1547).
+// writerLoop signals every request it took, and fails every request still
+// queued or parked, before close(writerDone); a request failed by
+// failWriteRequest on the enqueue side has done filled before the caller
+// gets here. So once writerDone is closed, done either already holds the
+// result or never will: a request that landed on the buffered writerQueue
+// after the writer stopped reading it has no consumer. waitDone then
+// returns ErrWriterClosed instead of blocking forever.
 //
-// ctx.Done branch keeps the original "return ctx.Err() promptly" semantics
-// — caller-driven cancellation should not block waiting for the writer.
-// We do peek at done first so a write that completed concurrently with ctx
-// cancel still reports its actual result instead of being shadowed by the
-// pseudo-random select.
+// ctx is honoured in both phases: caller-driven cancellation returns
+// ctx.Err() promptly instead of waiting for the writer. Each ctx and
+// writerDone exit peeks at done first, so a write that completed
+// concurrently still reports its actual result instead of being shadowed by
+// the pseudo-random select.
 //
 // This is the H2 close-vs-write twin of the HTTP/1.x USK-798 fix
 // (responseReadyMu mutex+atomic+sync.Once), simpler because the writer
 // goroutine itself owns the done channel and is the sole writer to it.
 func waitDone(ctx context.Context, done chan error, shutdown, writerDone <-chan struct{}) error {
-	_ = writerDone
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		// The write may have completed concurrently with ctx cancellation.
-		// Prefer the writer's authoritative result over the cancellation
-		// signal so a successful wire write is not reported as ctx.Err().
-		select {
-		case err := <-done:
-			return err
-		default:
-		}
-		return ctx.Err()
+		return doneOr(done, ctx.Err())
 	case <-shutdown:
-		// close(shutdown) racing a pending write must not surface as
-		// ErrWriterClosed when the writer's drain loop will still process
-		// the request. Block on done — failWriteRequest writes
-		// ErrWriterClosed to done in the "request was never queued" path,
-		// and the writer's drain loop writes the wire result in the
-		// "request was queued" path. Either way done will fire, returning
-		// the authoritative result.
-		return <-done
+	}
+	// close(shutdown) racing a pending write must not surface as
+	// ErrWriterClosed while the writer's drain loop may still process the
+	// request; wait for its result, the writer's exit, or ctx.
+	select {
+	case err := <-done:
+		return err
+	case <-writerDone:
+		return doneOr(done, ErrWriterClosed)
+	case <-ctx.Done():
+		return doneOr(done, ctx.Err())
+	}
+}
+
+// doneOr returns the result already on done, or fallback when there is
+// none.
+func doneOr(done chan error, fallback error) error {
+	select {
+	case err := <-done:
+		return err
+	default:
+		return fallback
 	}
 }
