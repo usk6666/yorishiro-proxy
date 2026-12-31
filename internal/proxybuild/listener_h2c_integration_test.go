@@ -473,11 +473,13 @@ func TestListenerH2C_UpstreamDialFailure(t *testing.T) {
 	})
 }
 
-// TestListenerH2C_HostScopeChecksPinnedTarget: HostScope checks every
-// stream against the pinned target. With the upstream denied, the first
-// stream and a later stream naming an allowed host are both blocked and
-// never reach the upstream.
-func TestListenerH2C_HostScopeChecksPinnedTarget(t *testing.T) {
+// TestListenerH2C_DeniedPinnedTargetRefusedAtGate: with the upstream
+// denied, the first stream is refused at the connection's entry gate —
+// :status 403, then GOAWAY — so the denied upstream is never dialed and
+// no later stream on the connection is served. The refusal is one
+// gate-shaped target_scope Stream (via h2c-forward, no Flow rows), not a
+// pipeline-blocked request.
+func TestListenerH2C_DeniedPinnedTargetRefusedAtGate(t *testing.T) {
 	up := startCountingH2CUpstream(t, nil)
 	p := startListenerH2CProxy(t, nil)
 	_, portStr, _ := net.SplitHostPort(up.addr)
@@ -487,34 +489,41 @@ func TestListenerH2C_HostScopeChecksPinnedTarget(t *testing.T) {
 	c := dialListenerH2C(t, p.addr)
 	c.sendGETs(t, up.addr, 1)
 	r1 := c.collect(t, 5*time.Second, 1)[1]
-	c.sendGETs(t, "allowed.example", 3)
-	r3 := c.collect(t, 5*time.Second, 3)[3]
-	for id, r := range map[uint32]*rawStreamResult{1: r1, 3: r3} {
-		if len(r.statuses) > 0 && r.statuses[0] == "200" {
-			t.Errorf("stream %d was answered 200: HostScope did not block the pinned target", id)
+	if len(r1.statuses) == 0 || r1.statuses[0] != "403" || !r1.ended {
+		t.Errorf("stream 1: statuses=%v ended=%v rst=%v, want :status 403 with END_STREAM", r1.statuses, r1.ended, r1.rst)
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		f, err := c.fr.ReadFrame()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatal("client connection still open 5s after the refusal")
+			}
+			break
 		}
-		if !r.done() {
-			t.Errorf("stream %d got no answer", id)
+		if _, ok := f.(*http2.GoAwayFrame); ok {
+			break
 		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := up.accepts.Load(); n != 0 {
+		t.Errorf("upstream accepted %d connections, want 0 (the denied target must not be dialed)", n)
 	}
 	if got := up.requests(); len(got) != 0 {
 		t.Errorf("upstream received %d requests, want 0: %+v", len(got), got)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		blocked := 0
-		for _, st := range h2cFoldedStreams(p.store) {
-			if st.BlockedBy == "target_scope" {
-				blocked++
-			}
-		}
-		if blocked == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d Streams blocked by target_scope, want 2: %v", blocked, h2cFoldedStreams(p.store))
-		}
-		time.Sleep(20 * time.Millisecond)
+	waitH2CBlocked(t, p.store, "target_scope", 1)
+	streams := h2cFoldedStreams(p.store)
+	if len(streams) != 1 {
+		t.Fatalf("%d Streams, want exactly the gate refusal: %v", len(streams), streams)
+	}
+	st := streams[0]
+	if st.Tags["via"] != "h2c-forward" || st.Tags["target"] != up.addr {
+		t.Errorf("refusal Stream tags = %v, want via h2c-forward and target %s", st.Tags, up.addr)
+	}
+	if f := h2cFlowsOf(p.store, st.ID); len(f) != 0 {
+		t.Errorf("refusal Stream flows = %v, want none", f)
 	}
 }
 
