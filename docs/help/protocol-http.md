@@ -10,7 +10,7 @@ When a new TCP connection arrives on the listener, the proxy peeks at the first 
 
 - `GET `, `POST `, `PUT `, `DELETE `, `HEAD `, `OPTIONS `, `PATCH `, `TRACE `
 
-A connection that starts with `CONNECT ` opens a tunnel instead. The first bytes the client sends inside the tunnel decide what happens next: a TLS ClientHello is intercepted as [HTTPS MITM](protocol-https-mitm.md), an HTTP/1.x request is proxied as plain HTTP, the HTTP/2 connection preface is proxied as [h2c](protocol-http2.md#h2c-cleartext-http2), and anything else is relayed as raw bytes ([raw TCP](protocol-raw-tcp.md)). See [HTTPS MITM](protocol-https-mitm.md#connect-tunnel-flow) for the order of the checks.
+A connection that starts with `CONNECT ` opens a tunnel instead. The first bytes the client sends inside the tunnel decide what happens next: a TLS ClientHello is intercepted as [HTTPS MITM](protocol-https-mitm.md), an HTTP/1.x request is proxied as plain HTTP, the HTTP/2 connection preface is proxied as [h2c](protocol-http2.md#h2c-cleartext-http2), and anything else is relayed as raw bytes ([raw TCP](protocol-raw-tcp.md)). If the client sends nothing for 300 ms, the proxy connects to the target, and the side that speaks first decides: a server that speaks first (SMTP, FTP, SSH banners) makes the tunnel a raw relay ([Server-speaks-first services](protocol-raw-tcp.md#server-speaks-first-services)), and a client that speaks later is handled as above. See [HTTPS MITM](protocol-https-mitm.md#connect-tunnel-flow) for the order of the checks.
 
 ## Forward proxy mode
 
