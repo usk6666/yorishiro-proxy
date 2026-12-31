@@ -124,8 +124,11 @@ type writeGoAway struct {
 // writerDone closes. Together these prevent the orphaned-request hang
 // observed in the SSE-over-h2 sibling teardown path: detachWriter.Close
 // enqueues an empty END_STREAM DATA from a deferred call AFTER the client
-// h2 layer's reader saw EOF and broadcastShutdown ran, and waitDone's
-// `<-shutdown` fall-through (`return <-done`) requires done to fire.
+// h2 layer's reader saw EOF and broadcastShutdown ran, and waitDone after
+// `<-shutdown` waits for done. A request that lands on the queue after
+// this goroutine stopped reading it is not covered; waitDone treats
+// close(writerDone) as the end of every result the writer will deliver
+// and returns ErrWriterClosed for it (USK-1547).
 //
 // USK-1166: the writer never blocks on flow control. DATA that does not fit
 // the peer's windows is parked per stream (see writeSched) and resumed when

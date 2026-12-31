@@ -60,7 +60,7 @@ func TestWaitDone_ShutdownVsDoneRace(t *testing.T) {
 			done <- nil // simulate successful wire write
 		}()
 
-		err := waitDone(context.Background(), done, shutdown)
+		err := waitDone(context.Background(), done, shutdown, make(chan struct{}))
 		if err != nil {
 			t.Fatalf("waitDone returned err=%v after writer-delivered nil; want nil (the bug returned ErrWriterClosed)", err)
 		}
@@ -74,7 +74,7 @@ func TestWaitDone_ShutdownVsDoneRace(t *testing.T) {
 		done <- nil
 		close(shutdown)
 
-		err := waitDone(context.Background(), done, shutdown)
+		err := waitDone(context.Background(), done, shutdown, make(chan struct{}))
 		if err != nil {
 			t.Fatalf("waitDone returned err=%v with buffered done=nil and shutdown closed; want nil", err)
 		}
@@ -89,7 +89,7 @@ func TestWaitDone_ShutdownVsDoneRace(t *testing.T) {
 		done <- realErr
 		close(shutdown)
 
-		err := waitDone(context.Background(), done, shutdown)
+		err := waitDone(context.Background(), done, shutdown, make(chan struct{}))
 		if !errors.Is(err, realErr) {
 			t.Fatalf("waitDone returned err=%v; want wraps %v", err, realErr)
 		}
@@ -104,7 +104,7 @@ func TestWaitDone_ShutdownVsDoneRace(t *testing.T) {
 		done <- ErrWriterClosed
 		close(shutdown)
 
-		err := waitDone(context.Background(), done, shutdown)
+		err := waitDone(context.Background(), done, shutdown, make(chan struct{}))
 		if !errors.Is(err, ErrWriterClosed) {
 			t.Fatalf("waitDone returned err=%v; want ErrWriterClosed", err)
 		}
@@ -120,7 +120,7 @@ func TestWaitDone_ShutdownVsDoneRace(t *testing.T) {
 		done <- nil // already delivered
 		cancel()
 
-		err := waitDone(ctx, done, shutdown)
+		err := waitDone(ctx, done, shutdown, make(chan struct{}))
 		if err != nil {
 			t.Fatalf("waitDone returned err=%v with buffered done=nil and ctx cancelled; want nil", err)
 		}
@@ -134,7 +134,7 @@ func TestWaitDone_ShutdownVsDoneRace(t *testing.T) {
 
 		cancel()
 
-		err := waitDone(ctx, done, shutdown)
+		err := waitDone(ctx, done, shutdown, make(chan struct{}))
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("waitDone returned err=%v; want context.Canceled", err)
 		}
@@ -180,7 +180,7 @@ func runOneWaitDoneRace(t *testing.T, iter, concurrency int) {
 				done <- nil
 			}()
 
-			err := waitDone(context.Background(), done, shutdown)
+			err := waitDone(context.Background(), done, shutdown, make(chan struct{}))
 			if errors.Is(err, ErrWriterClosed) {
 				atomic.AddInt64(&falsePositives, 1)
 			}
