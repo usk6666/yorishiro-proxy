@@ -16,7 +16,7 @@ A connection that starts with `CONNECT ` opens a tunnel instead. The first bytes
 
 ## Forward proxy mode
 
-yorishiro-proxy functions as a standard HTTP forward proxy. Each request on the connection names its own upstream: an absolute-form `http://` URL (`GET http://example.com/path HTTP/1.1`) wins; otherwise an origin-form request (`GET /path HTTP/1.1`) is routed by its `Host` header. The default port is 80. Every request on a keep-alive connection is routed this way, so consecutive requests may go to different upstreams. A request whose target cannot be resolved (no `Host` header in origin-form, an unusable port) is answered `400 Bad Request`.
+yorishiro-proxy functions as a standard HTTP forward proxy. Each request on the connection names its own upstream: an absolute-form `http://` URL (`GET http://example.com/path HTTP/1.1`) wins; otherwise an origin-form request (`GET /path HTTP/1.1`) is routed by its `Host` header. The default port is 80. Every request on a keep-alive connection is routed this way, so consecutive requests may go to different upstreams. A request whose target cannot be resolved (no `Host` header in origin-form, an unusable port) is answered `400 Bad Request`. A request whose target is the proxy's own listener (its address and port, or `localhost` / a local address when it listens on `0.0.0.0` or `::`) is not dialled: it is answered `502 Bad Gateway` with body `yorishiro-proxy: target is this proxy's own listener` and recorded with `failure_reason: "upstream_is_own_listener"` (see [query](query.md)).
 
 ```
 Client  ──HTTP Request──>  yorishiro-proxy  ──HTTP Request──>  Upstream Server

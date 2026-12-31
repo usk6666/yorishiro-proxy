@@ -218,6 +218,10 @@ func (fl *FullListener) Start(ctx context.Context) error {
 		"addr", ln.Addr().String(),
 	)
 
+	// Every connection carries the bound address (not the configured
+	// string, whose port may be 0) for the own-listener guard (USK-1540).
+	connCtx := ContextWithListenerAddr(ctx, ln.Addr())
+
 	// Close the listener when ctx is cancelled so Accept returns immediately.
 	go func() {
 		<-ctx.Done()
@@ -278,7 +282,7 @@ func (fl *FullListener) Start(ctx context.Context) error {
 			if maxConns > 0 {
 				defer fl.activeConns.Add(-1)
 			}
-			fl.handleConn(ctx, conn)
+			fl.handleConn(connCtx, conn)
 		})
 	}
 }

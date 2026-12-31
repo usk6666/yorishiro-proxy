@@ -33,7 +33,8 @@ func notifyDialSocket(ctx context.Context, c net.Conn) {
 }
 
 // hookedDialer is a net.Dialer that reports each connected socket to the
-// hook on the dial ctx (for the SOCKS5 forward dialer).
+// hook on the dial ctx (for the SOCKS5 forward dialer), applying the
+// own-listener guard of that ctx.
 type hookedDialer struct {
 	d   *net.Dialer
 	ctx context.Context
@@ -46,7 +47,9 @@ func (h hookedDialer) Dial(network, addr string) (net.Conn, error) {
 
 // DialContext implements proxy.ContextDialer.
 func (h hookedDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	c, err := h.d.DialContext(ctx, network, addr)
+	// The own-listener guard (USK-1540) follows the dial ctx the proxy
+	// path was given, h.ctx; the SOCKS5 client may pass a derived one.
+	c, err := dialTCPGuarded(h.ctx, ctx, h.d, network, addr)
 	if err != nil {
 		return nil, err
 	}
