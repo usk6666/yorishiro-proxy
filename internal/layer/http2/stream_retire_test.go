@@ -345,8 +345,14 @@ func TestLayer_ServerRole_HeadersOnClosedPeerStreamIsConnectionError(t *testing.
 // already queued must be ignored. DATA still counts against the connection
 // receive window, so a connection-level WINDOW_UPDATE must replenish it, and
 // the connection must keep working.
+//
+// A default ClientRole Layer batches connection credit like Chrome
+// (USK-1417): 100 bytes are returned once 5 s passed since the last
+// connection WINDOW_UPDATE, so the test clock is moved past that before the
+// late DATA arrives.
 func TestLayer_ClientRole_LateDataAfterLocalResetKeepsConnection(t *testing.T) {
-	l, peer, cleanup := startClientLayer(t)
+	clk := newFakeClock()
+	l, peer, cleanup := startClientLayer(t, withNow(clk.now))
 	defer cleanup()
 	peer.consumePeerSettings(t)
 	peer.sendInitialSettings(t)
@@ -383,6 +389,7 @@ func TestLayer_ClientRole_LateDataAfterLocalResetKeepsConnection(t *testing.T) {
 	}
 
 	// The peer had already queued a response.
+	clk.advance(chromeConnCreditIdle)
 	resp := peer.encoder.Encode([]hpack.HeaderField{{Name: ":status", Value: "200"}})
 	if err := peer.wr.WriteHeaders(sid, false, true, resp); err != nil {
 		t.Fatalf("write late HEADERS: %v", err)

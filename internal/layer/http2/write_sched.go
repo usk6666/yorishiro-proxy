@@ -119,7 +119,8 @@ func (l *Layer) grantStreamCredit(streamID, n uint32) {
 // grantConnCredit hands n bytes of connection receive credit to the writer,
 // which raises the local window and writes one WINDOW_UPDATE for all the
 // credit handed over since its last one (USK-1418, RFC-001 §9.1 point 2).
-// Called by the reader for every DATA frame; never blocks, so a writer stuck
+// Called by the reader when its connection-credit cadence fires
+// (connWindowUpdate); never blocks, so a writer stuck
 // on a peer that does not read cannot hold up the reader. Coalescing is
 // legal: WINDOW_UPDATE increments add up (RFC 9113 §6.9).
 func (l *Layer) grantConnCredit(n uint32) {

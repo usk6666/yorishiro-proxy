@@ -424,8 +424,9 @@ func (l *Layer) handleStreamData(f *frame.Frame) error {
 	length := f.Header.Length
 
 	// Both windows are consumed with the full frame length, padding
-	// included (RFC 9113 §6.9.1). Connection credit is returned on arrival
-	// for every DATA frame — delivered, ignored or rejected alike — so one
+	// included (RFC 9113 §6.9.1). Connection credit is counted on arrival
+	// for every DATA frame — delivered, ignored or rejected alike — and
+	// returned at the Layer's cadence (connWindowUpdate), so one
 	// stream's consumer never holds back the connection window (RFC-001
 	// §9.1 point 2). Stream credit is returned as the consumer reads
 	// (channel.returnRecvCredit, point 3).
@@ -559,11 +560,41 @@ func (l *Layer) resetStreamQueueFull(ch *channel, res pushResult) {
 }
 
 // connWindowUpdate returns n bytes of DATA that arrived as connection
-// credit (RFC-001 §9.1 point 2). The credit is handed to the writer
-// coalesced and never waits for writer-queue space, so a peer that stops
-// reading cannot stall the reader with DATA (USK-1418). No-op for n == 0.
+// credit (RFC-001 §9.1 point 2). The credit is counted on arrival and
+// handed to the writer when the Layer's cadence (l.connCredit, see
+// connCreditPolicyFor) says so: for every arrival on a ServerRole Layer,
+// batched like the fingerprint's browser on a ClientRole one. It never
+// waits for writer-queue space, so a peer that stops reading cannot stall
+// the reader with DATA (USK-1418). Reader goroutine only. No-op for n == 0.
 func (l *Layer) connWindowUpdate(n uint32) {
-	l.grantConnCredit(n)
+	if n == 0 {
+		return
+	}
+	p := l.connCredit
+	if p.batch == 0 {
+		l.grantConnCredit(n)
+		return
+	}
+	// The sum stays below the connection window, which ConsumeRecvWindow
+	// has just bounded (at most 2^31-1), so it cannot overflow.
+	l.connUnacked += n
+	fire := l.connUnacked >= p.batch
+	if p.strict {
+		fire = l.connUnacked > p.batch
+	}
+	var now time.Time
+	if p.idle > 0 {
+		now = l.now()
+		if !fire && now.Sub(l.lastConnWU) >= p.idle {
+			fire = true
+		}
+	}
+	if !fire {
+		return
+	}
+	l.grantConnCredit(l.connUnacked)
+	l.connUnacked = 0
+	l.lastConnWU = now
 }
 
 func (l *Layer) handleStreamRST(f *frame.Frame) error {

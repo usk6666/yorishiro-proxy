@@ -64,9 +64,14 @@
 //
 // # Flow control
 //
-// Connection-level WINDOW_UPDATE is sent for every DATA frame as it
-// arrives, so no consumer can hold back the connection window (RFC-001
-// §9.1 point 2). Stream-level WINDOW_UPDATE follows consumer reads
+// Connection-level credit is counted for every DATA frame as it arrives,
+// so no consumer can hold back the connection window (RFC-001 §9.1 point
+// 2). When the connection-level WINDOW_UPDATE carrying it is written
+// follows the browser the ClientRole fingerprint claims (USK-1417,
+// connCreditPolicyFor): Firefox once 4 MiB is unacknowledged, the default
+// Chrome-shaped profile once more than half the connection window is
+// unacknowledged or 5 s passed since the last one; a ServerRole Layer
+// writes one for every arrival. Stream-level WINDOW_UPDATE follows consumer reads
 // (point 3, USK-1399): each stream queues its events without ever
 // blocking the frame reader, and its credit is returned as the consumer
 // takes events (Channel.Next, or the detach drain once the detached
