@@ -24,7 +24,7 @@ import (
 type Violation struct {
 	RuleID   string
 	RuleName string
-	Target   string // "body", "url", "query", "header:Name", "headers"
+	Target   string // "body", "url", "query", "header", "headers"
 	Match    string // matched fragment
 }
 
@@ -114,6 +114,12 @@ func (e *SafetyEngine) checkRule(ctx context.Context, rule *common.CompiledRule,
 			// (RFC-001 §3.7): fail closed. The stream is not read here.
 			return &Violation{RuleID: rule.ID, RuleName: rule.Name, Target: "body"}
 		}
+		if target == common.TargetHeader {
+			if v := matchHeaderValues(rule, msg.Headers); v != nil {
+				return v
+			}
+			continue
+		}
 		data, targetName := e.extractTarget(ctx, target, msg)
 		if v := matchRuleData(rule, data, targetName); v != nil {
 			return v
@@ -128,6 +134,34 @@ func (e *SafetyEngine) checkRule(ctx context.Context, rule *common.CompiledRule,
 					return v
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// matchHeaderValues applies rule's pattern to each header value on its own,
+// in wire order, for the bare "header" target. Header names are not
+// inspected, duplicate headers are separate candidates, and a zero-length
+// match does not count — the same semantics as the MCP-side
+// internal/safety engine, so a rule blocks on the live path exactly when it
+// blocks resend / fuzz.
+func matchHeaderValues(rule *common.CompiledRule, headers []envelope.KeyValue) *Violation {
+	for _, h := range headers {
+		if h.Value == "" {
+			continue
+		}
+		match := rule.Pattern.Find([]byte(h.Value))
+		if len(match) == 0 {
+			continue
+		}
+		if rule.Validator != nil && !rule.Validator(match) {
+			continue
+		}
+		return &Violation{
+			RuleID:   rule.ID,
+			RuleName: rule.Name,
+			Target:   string(common.TargetHeader),
+			Match:    string(match),
 		}
 	}
 	return nil
@@ -180,8 +214,9 @@ func (e *SafetyEngine) extractTarget(ctx context.Context, target common.Target, 
 		return allHeadersString(msg.Headers), "headers"
 
 	default:
-		// TargetHeader with specific name — handled by caller if needed.
-		// For preset rules, TargetHeader isn't used (only body/url/query).
+		// TargetHeader is matched per value by checkRule (matchHeaderValues),
+		// never as one string. Other targets (e.g. WS / gRPC-local ones)
+		// have no HTTP form and are skipped.
 		return "", ""
 	}
 }

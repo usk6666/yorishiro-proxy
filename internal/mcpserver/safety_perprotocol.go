@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/usk6666/yorishiro-proxy/internal/config"
 	"github.com/usk6666/yorishiro-proxy/internal/rules/common"
@@ -140,15 +141,18 @@ func compileCustomInputRule(index int, rule config.SafetyFilterRuleConfig, seen 
 
 	targets := make([]common.Target, 0, len(rule.Targets))
 	for _, ts := range rule.Targets {
-		// "header:Name" is a custom-rule shorthand for the safety.Engine
-		// header-target lookup. The per-protocol engines do not implement
-		// a per-name header lookup in CheckInput today (only the
-		// CheckHeaderTarget side-channel does), so reject the shorthand
-		// loudly at boot rather than silently dropping the rule.
-		if len(ts) >= 7 && ts[:7] == "header:" {
-			return common.CompiledRule{}, fmt.Errorf("safety filter input rule %q: %q is not supported on the live data path; use \"headers\" to scan all headers", rule.ID, ts)
+		// Target names are case-insensitive, as in config validation and
+		// the MCP-side engine; the per-protocol engines compare against
+		// the lower-case common.Target constants.
+		lower := strings.ToLower(ts)
+		// "header:Name" is an output-only shorthand. The per-protocol
+		// engines have no per-name header lookup, so reject it loudly at
+		// boot rather than silently dropping the rule. Config validation
+		// already rejects it; this keeps the compile step safe on its own.
+		if strings.HasPrefix(lower, "header:") {
+			return common.CompiledRule{}, fmt.Errorf("safety filter input rule %q: %q is not supported on the live data path; use \"header\" to scan each header value or \"headers\" to scan all headers", rule.ID, ts)
 		}
-		targets = append(targets, common.Target(ts))
+		targets = append(targets, common.Target(lower))
 	}
 
 	name := rule.Name
