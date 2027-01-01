@@ -237,7 +237,8 @@ prefix itself, combined in every way (24 readings):
   collapsed after.
 
 An absolute-form request-target (`GET http://host/admin HTTP/1.1`) is read
-from its path. An empty path is judged as `/` (the path it is sent as),
+from its path; under the readings that take `\` as `/`, a `\` also ends its
+authority. An empty path is judged as `/` (the path it is sent as),
 except for `CONNECT`, which has none. Only the verdict changes: the recorded
 and forwarded path are exactly what the client sent.
 

@@ -123,13 +123,20 @@ func NewTargetScope() *TargetScope {
 // Returns allowed=true if the target is permitted, and a reason string
 // explaining the decision when blocked.
 func (s *TargetScope) CheckTarget(scheme, hostname string, port int, path string) (allowed bool, reason string) {
+	return s.CheckTargetPrepared(scheme, hostname, port, NewScopePath(path))
+}
+
+// CheckTargetPrepared is CheckTarget with the path prepared once by the
+// caller (NewScopePath), for a caller that judges one request on several
+// legs (USK-1131).
+func (s *TargetScope) CheckTargetPrepared(scheme, hostname string, port int, path *ScopePath) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.checkTargetLocked(scheme, hostname, port, newScopePath(path))
+	return s.checkTargetLocked(scheme, hostname, port, path)
 }
 
 // checkTargetLocked is CheckTarget for a caller already holding s.mu.
-func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path *scopePath) (allowed bool, reason string) {
+func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path *ScopePath) (allowed bool, reason string) {
 	// 0. Fail closed on a dial host or port no rule can name (rules exist only).
 	if reason, blocked := s.dialHostFailClosedLocked(hostname, port); blocked {
 		return false, reason
@@ -297,12 +304,17 @@ func matchAllowLayerHost(rules []TargetRule, scheme, hostname string, port int) 
 // leg, not an allow rule, admits: the destination must still not be
 // denied.
 func (s *TargetScope) CheckDenyOnly(scheme, hostname string, port int, path string) (allowed bool, reason string) {
+	return s.CheckDenyOnlyPrepared(scheme, hostname, port, NewScopePath(path))
+}
+
+// CheckDenyOnlyPrepared is CheckDenyOnly with the path prepared once by
+// the caller (NewScopePath, USK-1131).
+func (s *TargetScope) CheckDenyOnlyPrepared(scheme, hostname string, port int, sp *ScopePath) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if reason, blocked := s.dialHostFailClosedLocked(hostname, port); blocked {
 		return false, reason
 	}
-	sp := newScopePath(path)
 	for _, rule := range s.policyDenies {
 		if matchDenyRule(rule, scheme, hostname, port, sp) {
 			return false, "blocked by policy deny rule"
@@ -367,7 +379,7 @@ func (s *TargetScope) CheckURL(u *url.URL) (allowed bool, reason string) {
 	// its percent-decoded form and its other readings, so a net/url-parsed
 	// URL and a Flow.URL built by envelope.URLFromWirePath decide
 	// identically. An empty path is sent as "/" and judged so (USK-1131).
-	path := newScopePath(URLScopePath(u))
+	path := NewScopePath(URLScopePath(u))
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()

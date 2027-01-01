@@ -137,7 +137,9 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 	// An empty path is sent as "/" (absolute-form without a path, or an
 	// origin-form the Layers fill in), so it is judged as "/"; only
 	// CONNECT keeps "" — it carries no path. The Message is not changed.
-	path := connector.RequestScopePath(req.method, req.path)
+	// The path is prepared once and shared by every leg below, so its
+	// readings are computed once per request (USK-1131).
+	path := connector.NewScopePath(connector.RequestScopePath(req.method, req.path))
 
 	dialTarget := env.Context.TargetHost
 	allowed := s.checkNameLeg(scheme, req.authority, path, dialTarget)
@@ -160,7 +162,7 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 		// USK-1274: an HTTP/1.x absolute-form request-target goes out
 		// verbatim, and a server routes on its authority, not on Host
 		// (RFC 9112 §3.2.2).
-		allowed, _ = s.scope.CheckAbsoluteFormAuthority(scheme, env.Context.AbsoluteFormAuthority, path, dialTarget)
+		allowed, _ = s.scope.CheckAbsoluteFormAuthorityPrepared(scheme, env.Context.AbsoluteFormAuthority, path, dialTarget)
 	}
 	if allowed && env.Context.ConnectAuthority != "" {
 		allowed, _ = s.checkConnectAuthority(env.Context.ConnectAuthority, bindTo != nil)
@@ -212,10 +214,11 @@ func (s *HTTPScopeStep) connectTunnelAdmit(ctx context.Context, env *envelope.En
 	dialTarget := env.Context.TargetHost
 	transparent := connector.TransparentScopeFromContext(ctx) != nil
 	scheme := transportScopeScheme(env)
-	var path string
+	var rawPath string
 	if msg, ok := env.Message.(*envelope.HTTPMessage); ok {
-		path = msg.Path
+		rawPath = msg.Path
 	}
+	path := connector.NewScopePath(rawPath)
 	return func() (bool, string) {
 		if !s.scope.HasRules() {
 			return true, ""
@@ -231,9 +234,9 @@ func (s *HTTPScopeStep) connectTunnelAdmit(ctx context.Context, env *envelope.En
 
 // checkHostPort checks scheme, the host and port of hostPort (a port-less
 // value takes the scheme's default port) and path against the scope.
-func (s *HTTPScopeStep) checkHostPort(scheme, hostPort, path string) bool {
+func (s *HTTPScopeStep) checkHostPort(scheme, hostPort string, path *connector.ScopePath) bool {
 	host, port := splitScopeHostPort(scheme, hostPort)
-	allowed, _ := s.scope.CheckTarget(scheme, host, port, path)
+	allowed, _ := s.scope.CheckTargetPrepared(scheme, host, port, path)
 	return allowed
 }
 
@@ -249,12 +252,12 @@ func (s *HTTPScopeStep) checkHostPort(scheme, hostPort, path string) bool {
 // the binding only after every name check passed, so a refused name is
 // never looked up. Explicit-proxy, CONNECT and tcp_forward connections
 // carry no TransparentScope and never get here.
-func (s *HTTPScopeStep) checkTransparentDial(scheme, dialTarget, path string) (allowed, needBinding bool) {
+func (s *HTTPScopeStep) checkTransparentDial(scheme, dialTarget string, path *connector.ScopePath) (allowed, needBinding bool) {
 	if s.checkHostPort(scheme, dialTarget, path) {
 		return true, false
 	}
 	host, port := splitScopeHostPort(scheme, dialTarget)
-	if ok, _ := s.scope.CheckDenyOnly(scheme, host, port, path); !ok {
+	if ok, _ := s.scope.CheckDenyOnlyPrepared(scheme, host, port, path); !ok {
 		return false, false
 	}
 	return true, true
@@ -282,8 +285,8 @@ func transparentRequestNames(req scopeRequest, env *envelope.Envelope) []string 
 // the authority to be allow-listed. With no dial target it is the full
 // check. The whole authority is split exactly as before (lenient port
 // parse, default port inference).
-func (s *HTTPScopeStep) checkNameLeg(scheme, authority, path, dialTarget string) bool {
-	allowed, _ := s.scope.CheckAuthority(scheme, authority, path, dialTarget)
+func (s *HTTPScopeStep) checkNameLeg(scheme, authority string, path *connector.ScopePath, dialTarget string) bool {
+	allowed, _ := s.scope.CheckAuthorityPrepared(scheme, authority, path, dialTarget)
 	return allowed
 }
 
@@ -294,9 +297,9 @@ func (s *HTTPScopeStep) checkNameLeg(scheme, authority, path, dialTarget string)
 // on the wire would otherwise reach a vhost no check saw; HTTP/2 forwards
 // a regular "host" header next to :authority. Every value must pass.
 // headers is only read.
-func (s *HTTPScopeStep) checkHostHeaders(scheme string, headers []envelope.KeyValue, path, dialTarget string) bool {
+func (s *HTTPScopeStep) checkHostHeaders(scheme string, headers []envelope.KeyValue, path *connector.ScopePath, dialTarget string) bool {
 	for _, v := range envelope.HostHeaderValues(headers) {
-		if ok, _ := s.scope.CheckHostHeader(scheme, v, path, dialTarget); !ok {
+		if ok, _ := s.scope.CheckHostHeaderPrepared(scheme, v, path, dialTarget); !ok {
 			return false
 		}
 	}

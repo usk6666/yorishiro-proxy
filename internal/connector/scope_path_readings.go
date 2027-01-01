@@ -25,10 +25,14 @@ import "strings"
 // fixed order: reading i of a path is always paired with reading i of a
 // prefix (the same transforms on both sides).
 //
-// Cost: each reading is at most one copy of the path, so a check holds at
-// most 24×len(path) bytes — bounded by the HTTP/1 request-line cap
-// (4 MiB) and the HTTP/2 header-list cap. Every transform is linear, and
-// one that changes nothing returns its input without allocating.
+// Cost: each reading is at most one copy of the path, so a prepared path
+// (ScopePath) holds at most 24×len(path) bytes (twice that while an
+// absolute-form path is seeded both ways) — bounded by the HTTP/1
+// request-line cap (4 MiB) and the HTTP/2 header-list cap. The readings
+// are computed once per ScopePath, and the live step and the resend /
+// fuzz checks build one ScopePath per request for all of its legs. Every
+// transform is linear, and one that changes nothing returns its input
+// without allocating.
 
 // numPathReadings is the number of readings of one path.
 const numPathReadings = 24
@@ -46,6 +50,12 @@ func pathReadings(s string, prefix bool, out *[numPathReadings]string) {
 	} else {
 		readingsB(a2, prefix, out[12:24])
 	}
+}
+
+// pathReadingBackslash reports whether reading i of pathReadings reads
+// "\" as "/" (axis B2).
+func pathReadingBackslash(i int) bool {
+	return i%12 >= 6
 }
 
 // readingsB fills out (12 entries) with the B, C and D readings of s.

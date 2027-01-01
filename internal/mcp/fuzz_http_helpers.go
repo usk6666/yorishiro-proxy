@@ -1347,8 +1347,9 @@ func (s *Server) checkFuzzHTTPVariantScope(plan *fuzzHTTPPlan, variantMsg *envel
 	if plan.useTLS {
 		connScheme = "https"
 	}
-	// An empty variant path is sent as "/", so it is judged as "/".
-	path := connector.RequestScopePath(variantMsg.Method, variantMsg.Path)
+	// An empty variant path is sent as "/", so it is judged as "/". One
+	// prepared path serves every leg below (USK-1131).
+	path := connector.NewScopePath(connector.RequestScopePath(variantMsg.Method, variantMsg.Path))
 	if err := s.checkTargetScopeAddrPath(connScheme, plan.dialAddr, path); err != nil {
 		return err
 	}
