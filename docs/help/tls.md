@@ -70,7 +70,7 @@ This corresponds to the Akamai H2 fingerprint `1:65536;2:0;4:131072;5:16384|1251
 > **Limitations**
 >
 > - Only `firefox` has a dedicated H2 profile. `chrome`, `edge`, `safari`, and `random` use the default (Chrome-shaped) H2 behavior, pseudo-header order `:method :scheme :authority :path` included; it is not a browser-accurate copy of those browsers. `none` uses the default SETTINGS and window with the client's pseudo-header order.
-> - Under an explicit browser profile, the recorded modified variant of an edited HTTP/2 request shows the client's pseudo-header order, not the profile's order that went on the wire.
+> - Under an explicit browser profile, the recorded modified variant of an edited HTTP/2 request shows the client's pseudo-header order, not the profile's order that went on the wire. For `chrome`, `edge`, `safari` and `random` this is new: earlier versions recorded `:method :scheme :authority :path`, which is what those profiles send.
 > - Firefox's PRIORITY frame tree is not reproduced.
 > - Both the TLS ClientHello and the H2 shape are pinned to **Firefox 120**, the newest Firefox profile uTLS ships. An anti-detect browser advertising a newer Firefox user agent shows a small version skew, but the fingerprint is still a genuine Firefox fingerprint.
 > - HTTP/3 / QUIC is out of scope: the proxy advertises only `h2` and `http/1.1` via ALPN.
