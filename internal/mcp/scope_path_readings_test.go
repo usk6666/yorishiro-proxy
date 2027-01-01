@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -117,5 +118,43 @@ func TestFindMatchedRuleAndLayer_PathReadings(t *testing.T) {
 				t.Errorf("layer = %q, want %q", layer, tt.wantLayer)
 			}
 		})
+	}
+}
+
+// bytesAllocatedBy returns the bytes allocated while f runs.
+func bytesAllocatedBy(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The readings of a resend's path are computed a fixed number of times
+// per send, not once per Host value: the work with many Host values stays
+// within a small factor of the work with one.
+func TestCheckResendHTTPScope_PathReadings_NotPerHostValue(t *testing.T) {
+	ts := connector.NewTargetScope()
+	ts.SetPolicyRules(nil, []connector.TargetRule{{PathPrefix: "/admin"}})
+	s := newServer(context.Background(), nil, newTestStore(t), nil, WithTargetScope(ts))
+	// A long path that every reading axis changes.
+	path := "/" + strings.Repeat(`a%2F.\;b//./`, (64<<10)/12+1)
+	msg := func(hosts int) *envelope.HTTPMessage {
+		m := &envelope.HTTPMessage{Method: "GET", Scheme: "http", Authority: "app.example", Path: path}
+		for i := 0; i < hosts; i++ {
+			m.Headers = append(m.Headers, envelope.KeyValue{Name: "Host", Value: "app.example"})
+		}
+		return m
+	}
+	one, many := msg(1), msg(16)
+	var e1, e2 error
+	b1 := bytesAllocatedBy(func() { e1 = s.checkResendHTTPScopeHostHeaders(one, "app.example:80", "", one.Headers, "") })
+	b2 := bytesAllocatedBy(func() { e2 = s.checkResendHTTPScopeHostHeaders(many, "app.example:80", "", many.Headers, "") })
+	if e1 != nil || e2 != nil {
+		t.Fatalf("fixture: errors %v / %v, want nil for a path no reading denies", e1, e2)
+	}
+	if b2 > 2*b1 {
+		t.Errorf("16 Host values allocated %d bytes, 1 Host value %d: the path readings are recomputed per leg", b2, b1)
 	}
 }

@@ -227,6 +227,27 @@ func TestCheckTarget_PathDeny_AbsoluteForm(t *testing.T) {
 	}
 }
 
+// An absolute-form target whose authority a reader may end at a "\\"
+// is judged, under the readings that take "\\" as "/", by the path that
+// follows it. An allow still refuses absolute-form.
+func TestCheckTarget_PathDeny_AbsoluteFormBackslashAuthority(t *testing.T) {
+	s := denyScope("/admin")
+	for _, p := range []string{
+		`http://up.example\admin`,
+		`http://up.example:8080\x\..\admin?q=1`,
+	} {
+		if checkPath(s, p) {
+			t.Errorf("path %q allowed; want blocked by the /admin deny", p)
+		}
+	}
+	if !checkPath(s, `http://up.example\public`) {
+		t.Error("absolute-form public path blocked by an unrelated deny")
+	}
+	if checkPath(allowScope("/"), `http://up.example\x`) {
+		t.Error(`absolute-form admitted by a "/" allow; want refused as before`)
+	}
+}
+
 // Test Plan 11 (engine half): the exported single-rule predicates agree
 // with CheckTarget's deny and allow semantics.
 func TestMatchTargetDenyAllowRule(t *testing.T) {

@@ -3,6 +3,8 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
@@ -110,5 +112,48 @@ func TestHTTPScopeStep_PathReadings_DoNotRewrite(t *testing.T) {
 		if got := h2.Message.(*envelope.HTTPMessage).Path; got != p {
 			t.Errorf("HTTP/2 Path after Process = %q, want %q", got, p)
 		}
+	}
+}
+
+// usk1131LongReadingsPath is a long request path that every reading axis
+// changes, so a check that needs the readings pays for all of them.
+func usk1131LongReadingsPath(n int) string {
+	return "/" + strings.Repeat(`a%2F.\;b//./`, n/12+1)
+}
+
+// bytesAllocated returns the bytes allocated while f runs.
+func bytesAllocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The readings of one request's path are computed once per request, not
+// once per scope leg: the work of a request with many Host values stays
+// within a small factor of the work of a request with one.
+func TestHTTPScopeStep_PathReadings_ComputedOncePerRequest(t *testing.T) {
+	step := NewHTTPScopeStep(hostLegScope(nil, []connector.TargetRule{{PathPrefix: "/admin"}}))
+	path := usk1131LongReadingsPath(64 << 10)
+	request := func(hosts int) *envelope.Envelope {
+		var hdrs []envelope.KeyValue
+		for i := 0; i < hosts; i++ {
+			hdrs = append(hdrs, envelope.KeyValue{Name: "Host", Value: "example.com"})
+		}
+		env := hostLegH1Request("example.com", hdrs...)
+		env.Message.(*envelope.HTTPMessage).Path = path
+		return env
+	}
+	one, many := request(1), request(16)
+	var r1, r2 Result
+	b1 := bytesAllocated(func() { r1 = step.Process(context.Background(), one) })
+	b2 := bytesAllocated(func() { r2 = step.Process(context.Background(), many) })
+	if r1.Action != Continue || r2.Action != Continue {
+		t.Fatalf("fixture: Action = %v / %v, want Continue for a path no reading denies", r1.Action, r2.Action)
+	}
+	if b2 > 2*b1 {
+		t.Errorf("16 Host values allocated %d bytes, 1 Host value %d: the path readings are recomputed per leg", b2, b1)
 	}
 }
