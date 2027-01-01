@@ -452,6 +452,14 @@ func (dr *dechunkedReader) readChunkSizeLine() (string, error) {
 		extra, lineErr = dr.r.ReadSlice('\n')
 		line = append(line, extra...)
 	}
+	if lineErr != nil && len(line) <= maxChunkSizeLineLen {
+		// The stream ended (or failed) before the line's LF, after a
+		// full buffer: the same cut as the short-line case above.
+		dr.rawCapture.write(line)
+		dr.captureChunkBytes(line)
+		dr.noteEOF(lineErr)
+		return "", lineErr
+	}
 	if len(line) > maxChunkSizeLineLen {
 		dr.rawCapture.write(line[:maxChunkSizeLineLen])
 		dr.captureChunkBytes(line[:maxChunkSizeLineLen])
@@ -468,8 +476,15 @@ func (dr *dechunkedReader) readChunkSizeLine() (string, error) {
 	}
 	sizeStr = trimHexString(sizeStr)
 
+	// RFC 9112 §7.1: chunk-size = 1*HEXDIG. A complete line with no size
+	// ("\r\n", OWS only, an extension only) is a framing error, not the
+	// end of the body (USK-1516): a peer that skips such a line reads the
+	// bytes after it as the same body, while ending the body here would
+	// parse them as the next message. The error is neither io.EOF nor
+	// io.ErrUnexpectedEOF, so no consumer reads it as a clean or cut end;
+	// the line stays in the raw capture as received.
 	if sizeStr == "" {
-		return "", io.ErrUnexpectedEOF
+		return "", fmt.Errorf("chunk-size line has no chunk size: %q", line)
 	}
 	return sizeStr, nil
 }
