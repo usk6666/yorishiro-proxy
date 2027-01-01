@@ -59,11 +59,11 @@ import (
 func (s *TargetScope) CheckNameLeg(scheme, name string, port int, path, dialTarget string) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.checkNameLegLocked(scheme, name, port, path, dialTarget)
+	return s.checkNameLegLocked(scheme, name, port, newScopePath(path), dialTarget)
 }
 
 // checkNameLegLocked is CheckNameLeg for a caller holding s.mu.
-func (s *TargetScope) checkNameLegLocked(scheme, name string, port int, path, dialTarget string) (bool, string) {
+func (s *TargetScope) checkNameLegLocked(scheme, name string, port int, path *scopePath, dialTarget string) (bool, string) {
 	if dialTarget == "" {
 		return s.checkTargetLocked(scheme, name, port, path)
 	}
@@ -87,7 +87,7 @@ func (s *TargetScope) checkNameLegLocked(scheme, name string, port int, path, di
 // host guard and both deny layers, where a rule matches on the name's own
 // port or on dialPort (0 = no dial target, name port only). Caller holds
 // s.mu.
-func (s *TargetScope) nameDenyLocked(scheme, name string, port, dialPort int, path string) (bool, string) {
+func (s *TargetScope) nameDenyLocked(scheme, name string, port, dialPort int, path *scopePath) (bool, string) {
 	if s.hasRulesLocked() && hostcanon.NumericUnparsable(name) {
 		return false, numericHostReason
 	}
@@ -106,27 +106,27 @@ func (s *TargetScope) nameDenyLocked(scheme, name string, port, dialPort int, pa
 
 // matchNameDeny reports whether a deny rule matches a name leg on the
 // name's port or on the dial port (USK-1306).
-func matchNameDeny(rule TargetRule, scheme, name string, port, dialPort int, path string) bool {
-	if matchTargetRule(rule, scheme, name, port, path) {
+func matchNameDeny(rule TargetRule, scheme, name string, port, dialPort int, path *scopePath) bool {
+	if matchDenyRule(rule, scheme, name, port, path) {
 		return true
 	}
-	return dialPort != 0 && dialPort != port && matchTargetRule(rule, scheme, name, dialPort, path)
+	return dialPort != 0 && dialPort != port && matchDenyRule(rule, scheme, name, dialPort, path)
 }
 
 // matchAllowLayerName evaluates one allow layer for a name leg: an empty
 // layer passes, a layer whose IP-literal rule admits the dial target
 // passes, and otherwise the name itself must match a rule of the layer.
-func matchAllowLayerName(rules []TargetRule, scheme, name string, port int, path, dialHost string, dialPort int) bool {
+func matchAllowLayerName(rules []TargetRule, scheme, name string, port int, path *scopePath, dialHost string, dialPort int) bool {
 	if len(rules) == 0 {
 		return true
 	}
 	for _, rule := range rules {
-		if isIPLiteralRule(rule) && matchTargetRule(rule, scheme, dialHost, dialPort, path) {
+		if isIPLiteralRule(rule) && matchAllowRule(rule, scheme, dialHost, dialPort, path) {
 			return true
 		}
 	}
 	for _, rule := range rules {
-		if matchTargetRule(rule, scheme, name, port, path) {
+		if matchAllowRule(rule, scheme, name, port, path) {
 			return true
 		}
 	}
@@ -203,7 +203,7 @@ func (s *TargetScope) CheckHostHeader(scheme, value, path, dialTarget string) (a
 	if !ok {
 		return false, ReasonHostHeaderUninterpretable
 	}
-	return s.checkNameValueLocked(scheme, value, host, port, path, dialTarget)
+	return s.checkNameValueLocked(scheme, value, host, port, newScopePath(path), dialTarget)
 }
 
 // ReasonAuthorityUninterpretable is the block reason for an authority
@@ -230,7 +230,7 @@ func (s *TargetScope) CheckAuthority(scheme, authority, path, dialTarget string)
 		return false, ReasonAuthorityUninterpretable
 	}
 	host, port := splitAuthorityLenient(scheme, authority)
-	return s.checkNameValueLocked(scheme, authority, host, port, path, dialTarget)
+	return s.checkNameValueLocked(scheme, authority, host, port, newScopePath(path), dialTarget)
 }
 
 // CheckAuthorityDenyOnly applies only the refusing half of
@@ -256,10 +256,11 @@ func (s *TargetScope) CheckAuthorityDenyOnly(scheme, authority, path, dialTarget
 			return false, ReasonDialTargetUninterpretable
 		}
 	}
-	if ok, reason := s.extraReadingsDenyLocked(scheme, authority, path, dialPort); !ok {
+	sp := newScopePath(path)
+	if ok, reason := s.extraReadingsDenyLocked(scheme, authority, sp, dialPort); !ok {
 		return false, reason
 	}
-	return s.nameDenyLocked(scheme, host, port, dialPort, path)
+	return s.nameDenyLocked(scheme, host, port, dialPort, sp)
 }
 
 // authorityFormInterpretable reports whether authority's host:port form
@@ -284,7 +285,7 @@ func authorityFormInterpretable(scheme, authority string) bool {
 
 // checkNameValueLocked deny-checks value's extra readings, then checks
 // its whole reading (host, port) as a name leg. Caller holds s.mu.
-func (s *TargetScope) checkNameValueLocked(scheme, value, host string, port int, path, dialTarget string) (bool, string) {
+func (s *TargetScope) checkNameValueLocked(scheme, value, host string, port int, path *scopePath, dialTarget string) (bool, string) {
 	if s.hasRulesLocked() {
 		dialPort := 0
 		if dialTarget != "" {
@@ -304,7 +305,7 @@ func (s *TargetScope) checkNameValueLocked(scheme, value, host string, port int,
 // other than the whole one: the bare-IPv6 last-colon reading and every
 // non-empty comma-separated part (each with its own bare-IPv6 reading).
 // Caller holds s.mu.
-func (s *TargetScope) extraReadingsDenyLocked(scheme, value, path string, dialPort int) (bool, string) {
+func (s *TargetScope) extraReadingsDenyLocked(scheme, value string, path *scopePath, dialPort int) (bool, string) {
 	if h, p, ok := lastColonIPv6Reading(value); ok {
 		if ok, reason := s.nameDenyLocked(scheme, h, p, dialPort, path); !ok {
 			return false, reason

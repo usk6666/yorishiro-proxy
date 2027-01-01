@@ -2,36 +2,232 @@ package connector
 
 import (
 	"net/url"
+	"strings"
 
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 )
 
-// RequestScopePath returns the path a scope check should judge for a
-// request about to be sent with method and wire path.
+// Path judgement (USK-1131).
 //
-// Scaffolding for USK-1131: not implemented yet.
+// A path_prefix rule is judged against every reading of the request path
+// an upstream may apply (pathReadings): the rule's prefix is read the
+// same way, and reading i of the path is compared with reading i of the
+// prefix. The two rule kinds use the readings in opposite directions, so
+// each only ever refuses more than the wire-or-decoded check
+// (PathPrefixMatches) it is built on:
+//
+//   - deny matches when the wire-or-decoded check matches or any reading
+//     of the path starts with the same reading of the prefix;
+//   - allow matches only when the wire-or-decoded check matches and every
+//     reading of the path starts with the same reading of the prefix.
+//
+// An absolute-form path ("http://host/admin", which a resend may write as
+// the request-target) seeds its readings with the path it carries; the
+// wire-or-decoded check still sees the whole string, so an allow refuses
+// it as before while a deny now catches it. Case is never folded.
+//
+// The path "" means "not known yet" (CheckHost, a CONNECT) and matches no
+// path-scoped rule of either kind. A caller that is about to send a
+// request with an empty path judges "/" instead (RequestScopePath,
+// URLScopePath). Nothing here rewrites the path that is sent or recorded.
+
+// scopePath is one check's request path with its readings, computed at
+// most once per public Check* call and only when a path-scoped rule needs
+// them. It is used by one goroutine under the scope's read lock.
+type scopePath struct {
+	raw      string
+	computed bool
+	// simple reports that every reading of raw is raw itself.
+	simple   bool
+	readings [numPathReadings]string
+}
+
+func newScopePath(path string) *scopePath {
+	return &scopePath{raw: path}
+}
+
+// noPath is the path of a check that has none.
+var noPath = newScopePath("")
+
+// pathNeedsReadings reports whether some transform may change s. A string
+// without "%", "\", ";", "//" or "/." reads the same every way (a path
+// without a leading "/" cannot match a prefix in any reading).
+func pathNeedsReadings(s string) bool {
+	return strings.ContainsAny(s, `%\;`) || strings.Contains(s, "//") || strings.Contains(s, "/.")
+}
+
+func (sp *scopePath) compute() {
+	if sp.computed {
+		return
+	}
+	sp.computed = true
+	seed := absoluteFormPath(sp.raw)
+	if seed == sp.raw && !pathNeedsReadings(seed) {
+		sp.simple = true
+		return
+	}
+	pathReadings(seed, false, &sp.readings)
+}
+
+// reading returns reading i of the path.
+func (sp *scopePath) reading(i int) string {
+	if sp.simple {
+		return sp.raw
+	}
+	return sp.readings[i]
+}
+
+// denyPathMatches is the path condition of a deny rule.
+func denyPathMatches(sp *scopePath, prefix string) bool {
+	if sp.raw == "" {
+		return false
+	}
+	if PathPrefixMatches(sp.raw, prefix) {
+		return true
+	}
+	sp.compute()
+	if sp.simple && !pathNeedsReadings(prefix) {
+		return false
+	}
+	var pre [numPathReadings]string
+	pathReadings(prefix, true, &pre)
+	for i := range pre {
+		if strings.HasPrefix(sp.reading(i), pre[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowPathMatches is the path condition of an allow rule.
+func allowPathMatches(sp *scopePath, prefix string) bool {
+	if sp.raw == "" || !PathPrefixMatches(sp.raw, prefix) {
+		return false
+	}
+	sp.compute()
+	if sp.simple && !pathNeedsReadings(prefix) {
+		return true
+	}
+	var pre [numPathReadings]string
+	pathReadings(prefix, true, &pre)
+	for i := range pre {
+		if !strings.HasPrefix(sp.reading(i), pre[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// prefixCoveredBy reports whether every path the prefix covered matches
+// is also matched by the prefix covering, for the agent-allow boundary
+// check: covered starts with covering literally and in every reading.
+func prefixCoveredBy(covering, covered string) bool {
+	if !strings.HasPrefix(covered, covering) {
+		return false
+	}
+	if !pathNeedsReadings(covered) && !pathNeedsReadings(covering) {
+		return true
+	}
+	var a, b [numPathReadings]string
+	pathReadings(covering, true, &a)
+	pathReadings(covered, true, &b)
+	for i := range a {
+		if !strings.HasPrefix(b[i], a[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// absoluteFormPath returns the path an absolute-form request-target
+// (`scheme "://" authority [path]`, RFC 3986 §3) carries, up to its query,
+// or "/" when it carries none. Any other path is returned unchanged.
+func absoluteFormPath(p string) string {
+	if p == "" || p[0] == '/' {
+		return p
+	}
+	i := strings.Index(p, "://")
+	if i <= 0 || !isURIScheme(p[:i]) {
+		return p
+	}
+	rest := p[i+3:]
+	j := strings.IndexAny(rest, "/?#")
+	if j < 0 || rest[j] != '/' {
+		return "/"
+	}
+	rest = rest[j:]
+	if q := strings.IndexByte(rest, '?'); q >= 0 {
+		rest = rest[:q]
+	}
+	return rest
+}
+
+// isURIScheme reports whether s is an RFC 3986 §3.1 scheme:
+// ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isURIScheme(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return s != ""
+}
+
+// RequestScopePath returns the path a scope check judges for a request
+// about to be sent with method and wire path: an empty path goes out as
+// "/", so it is judged as "/" — except for CONNECT, whose empty path
+// keeps meaning "no request path" (CheckTarget's ""). Every other path is
+// returned unchanged. The request itself is never rewritten.
 func RequestScopePath(method, path string) string {
-	_ = method
+	if path == "" && !strings.EqualFold(method, "CONNECT") {
+		return "/"
+	}
 	return path
 }
 
-// URLScopePath returns the path a scope check should judge for u.
-//
-// Scaffolding for USK-1131: not implemented yet.
+// URLScopePath is the path CheckURL judges for u: its wire-form path
+// (envelope.WirePath), or "/" when that is empty. A nil u has no path.
 func URLScopePath(u *url.URL) string {
-	return envelope.WirePath(u)
+	if u == nil {
+		return ""
+	}
+	if p := envelope.WirePath(u); p != "" {
+		return p
+	}
+	return "/"
 }
 
-// MatchTargetDenyRule reports whether a deny rule matches the target.
-//
-// Scaffolding for USK-1131: not implemented yet.
+// MatchTargetDenyRule reports whether a deny rule matches the target — the
+// exact predicate CheckTarget applies to its deny layers. It is exported
+// so the MCP security tool can name the rule that decided a test_target
+// verdict without keeping a copy that drifts from the engine (USK-1129).
 func MatchTargetDenyRule(rule TargetRule, scheme, hostname string, port int, path string) bool {
-	return matchTargetRule(rule, scheme, hostname, port, path)
+	return matchDenyRule(rule, scheme, hostname, port, newScopePath(path))
 }
 
-// MatchTargetAllowRule reports whether an allow rule matches the target.
-//
-// Scaffolding for USK-1131: not implemented yet.
+// MatchTargetAllowRule is MatchTargetDenyRule for an allow rule.
 func MatchTargetAllowRule(rule TargetRule, scheme, hostname string, port int, path string) bool {
-	return matchTargetRule(rule, scheme, hostname, port, path)
+	return matchAllowRule(rule, scheme, hostname, port, newScopePath(path))
+}
+
+// matchDenyRule reports whether a deny rule matches: host, port and
+// scheme as matchTargetRule, then the path with deny semantics.
+func matchDenyRule(rule TargetRule, scheme, hostname string, port int, sp *scopePath) bool {
+	if !matchTargetRule(rule, scheme, hostname, port) {
+		return false
+	}
+	return rule.PathPrefix == "" || denyPathMatches(sp, rule.PathPrefix)
+}
+
+// matchAllowRule reports whether an allow rule matches: host, port and
+// scheme as matchTargetRule, then the path with allow semantics.
+func matchAllowRule(rule TargetRule, scheme, hostname string, port int, sp *scopePath) bool {
+	if !matchTargetRule(rule, scheme, hostname, port) {
+		return false
+	}
+	return rule.PathPrefix == "" || allowPathMatches(sp, rule.PathPrefix)
 }

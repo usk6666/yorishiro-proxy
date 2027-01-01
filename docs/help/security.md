@@ -182,7 +182,7 @@ Response:
 |---|---|---|
 | `hostname` | string | Required. Exact match or wildcard `*.example.com`. IPv4 and IPv6 literals are accepted; IPv6 may be bare (`::1`) or bracketed (`[::1]`). Hosts are compared in a canonical form, so every spelling that dials the same host matches the rule: any textual form of an IPv6 address, with or without a zone (`[fe80::1%eth0]` matches `fe80::1`; rules cannot carry a zone); IPv4-mapped IPv6 and its IPv4 address in either direction (`::ffff:10.0.0.5` = `10.0.0.5`); one trailing dot (`db.internal.` matches `db.internal` and `*.internal`); and, in a Host header value, legacy IPv4 spellings (`2130706433`, `0x7f.0.0.1`, `127.1` match `127.0.0.1`, so a deny for `127.0.0.1` blocks `Host: 0x7f.0.0.1`). While any rule is set, a dial target written as an IPv4 address in any form other than dotted decimal (`2130706433`, `0x7f.0.0.1`, `0177.0.0.1`, `127.1`, `127.0.0.1.`) is blocked, even under an allow for `127.0.0.1`: resolvers disagree on where such a name goes, and some look it up in DNS. Use the dotted-decimal address instead (a Host header value is not affected). While any rule is set, a target host ending in a number that is not a valid IPv4 address (`1.2.3.4.5`) is blocked. While any rule is set, a dial target with an empty host (`:8080`) or an unspecified address (`0.0.0.0`, `[::]`, `::ffff:0.0.0.0`, `0`) is also blocked, because it dials the proxy host itself: use an explicit address such as `127.0.0.1` or `[::1]` instead (a Host header value is not affected). A trailing-dot rule is rejected. A wildcard over an IP literal (`*.10.0.0.1`) is rejected |
 | `ports` | int[] | Optional. Match specific ports. Empty = all ports |
-| `path_prefix` | string | Optional. Literal, case-sensitive prefix of the request path — not a glob. Must start with `/`; `*`, `?` and `#` are rejected (`/api/` already matches everything under `/api/`; the query and fragment are not part of the path). Matches when either the wire-form path or its percent-decoded form starts with the prefix (`/admin` also matches `/%61dmin`; `/a%20b` matches the wire bytes `/a%20b`); dot-segments and `%2F` are not normalized. Empty = all paths. See "Path-scoped rules" below for which traffic a `path_prefix` rule can cover |
+| `path_prefix` | string | Optional. Case-sensitive prefix of the request path — not a glob. Must start with `/`; `*`, `?` and `#` are rejected (`/api/` already matches everything under `/api/`; the query and fragment are not part of the path). Compared against every reading of the request path an upstream may apply (percent-decoding, `\` as `/`, `;` parameters, `//`, dot-segments — see "How a path is read" below). Empty = all paths. See "Path-scoped rules" below for which traffic a `path_prefix` rule can cover |
 | `schemes` | string[] | Optional. Match transport confidentiality: `http` = plaintext, `https` = TLS. Only these two values are accepted. Empty = both |
 
 All specified fields must match for a rule to apply (AND logic).
@@ -214,11 +214,39 @@ steps:
 - **Deny** `{hostname: X, path_prefix: "/admin"}`: never refuses or closes a
   connection; it is enforced per request. It therefore does not cover TLS
   passthrough or raw traffic to X — deny the host itself for that.
-  It matches the literal wire path (and its percent-decoded form) only —
-  for HTTP and gRPC / gRPC-Web alike — so aliases a server may route to the
-  same resource (`//admin`, `/./admin`, `/x/../admin`, `%2F` spellings) are
-  not matched. A path deny is not a hard boundary; to confine traffic to
-  some paths, use a path-scoped **allow** instead.
+  It refuses a request when **any** reading of its path (see below) starts
+  with the prefix, for HTTP and gRPC / gRPC-Web alike. A path deny is still
+  not a hard boundary (see the limits below); to confine traffic to some
+  paths, use a path-scoped **allow** instead.
+- An **allow** `path_prefix` admits a request only when its wire path starts
+  with the prefix **and every** reading stays inside it, so `/api/../admin`
+  is refused by an `/api/` allow.
+
+#### How a path is read
+
+Servers and frameworks do not agree on what a path means, so a `path_prefix`
+is compared against each of these readings of the request path, and of the
+prefix itself, combined in every way (24 readings):
+
+- percent-decoding: every `%XX` decoded (`/%61dmin` → `/admin`,
+  `/admin%2Fx` → `/admin/x`), or every `%XX` except `%2F` / `%2f`;
+- `\` kept, or read as `/`;
+- `;` parameters kept, or removed from each segment (`/admin;x=1/` → `/admin/`);
+- dot-segments removed as in RFC 3986 §5.2.4 (`/x/../admin` → `/admin`),
+  with runs of `/` kept, collapsed before (`//admin` → `/admin`), or
+  collapsed after.
+
+An absolute-form request-target (`GET http://host/admin HTTP/1.1`) is read
+from its path. An empty path is judged as `/` (the path it is sent as),
+except for `CONNECT`, which has none. Only the verdict changes: the recorded
+and forwarded path are exactly what the client sent.
+
+Limits: comparison stays case-sensitive, so a server that matches paths
+case-insensitively (Express's default, IIS) still routes `/ADMIN` to a
+`/admin` resource; and percent-decoding is applied once, so `/%2561dmin`
+(which a server that decodes twice reads as `/admin`) is not matched by an
+`/admin` deny. Deny the host, or confine it with a path-scoped allow, when
+that matters.
 
 Every request is checked against both the host it names (`Host` / `:authority`)
 and the host the connection actually reaches, each with the request path, so

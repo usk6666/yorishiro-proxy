@@ -47,7 +47,7 @@ func readTransparentH2CRequest(ctx context.Context, l *http2.Layer, bound time.D
 	return transparentH2CRequest{
 		ok:         true,
 		authority:  evt.Authority,
-		path:       evt.Path,
+		path:       RequestScopePath(evt.Method, evt.Path),
 		hostValues: envelope.HostHeaderValues(evt.Headers),
 	}
 }

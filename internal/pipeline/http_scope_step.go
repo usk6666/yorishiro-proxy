@@ -87,6 +87,7 @@ func (s *HTTPScopeStep) Process(ctx context.Context, env *envelope.Envelope) Res
 	switch msg := env.Message.(type) {
 	case *envelope.HTTPMessage:
 		return s.processRequest(ctx, env, scopeRequest{
+			method:    msg.Method,
 			authority: msg.Authority,
 			path:      msg.Path,
 			headers:   msg.Headers,
@@ -99,6 +100,7 @@ func (s *HTTPScopeStep) Process(ctx context.Context, env *envelope.Envelope) Res
 		// Layers rebuild a parseable :path from Service / Method, so an
 		// overridden Service / Method is what the upstream receives.
 		return s.processRequest(ctx, env, scopeRequest{
+			method:    "POST",
 			authority: msg.Authority,
 			path:      envelope.GRPCStartWirePath(msg),
 			headers:   msg.Metadata,
@@ -109,11 +111,12 @@ func (s *HTTPScopeStep) Process(ctx context.Context, env *envelope.Envelope) Res
 }
 
 // scopeRequest is the protocol-neutral, read-only view of a request that
-// HTTPScopeStep judges: the client-written authority, the request path
-// (without the query) and the header list whose "host" values are name
+// HTTPScopeStep judges: the request method, the client-written
+// authority, the request path (without the query) and the header list whose "host" values are name
 // legs. Each protocol maps its own Message onto it; headers is the
 // Message's own slice, never copied or modified (MITM Principle 1).
 type scopeRequest struct {
+	method    string
 	authority string
 	path      string
 	headers   []envelope.KeyValue
@@ -131,7 +134,10 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 	// msg.Scheme itself is left untouched — it is recorded and forwarded
 	// as the wire declared it.
 	scheme := transportScopeScheme(env)
-	path := req.path
+	// An empty path is sent as "/" (absolute-form without a path, or an
+	// origin-form the Layers fill in), so it is judged as "/"; only
+	// CONNECT keeps "" — it carries no path. The Message is not changed.
+	path := connector.RequestScopePath(req.method, req.path)
 
 	dialTarget := env.Context.TargetHost
 	allowed := s.checkNameLeg(scheme, req.authority, path, dialTarget)

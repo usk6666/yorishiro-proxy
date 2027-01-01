@@ -43,7 +43,7 @@ The raw wire-format bytes are recorded verbatim, before any parsing, which is us
 
 The recorded request path is kept exactly as it appeared on the wire: percent-encoding is never decoded, and the query is split off at the first `?`. A request for `/a%2Fb?x=1` is recorded, queried, exported, and resent with the path `/a%2Fb`. JSON surfaces (`query`, JSONL export, HAR) `%XX`-escape only bytes that are not valid UTF-8.
 
-Security checks match either form: a target scope `path_prefix` or SafetyFilter `url` rule matches the wire path or its percent-decoded form, so `/%61dmin` does not slip past a `/admin` deny.
+Security checks match more than the recorded form: a SafetyFilter `url` rule matches the wire path or its percent-decoded form, and a target scope `path_prefix` is compared against every reading of the path an upstream may apply (percent-decoding, `\`, `;` parameters, `//`, dot-segments; see the `security` topic), so `/%61dmin` does not slip past a `/admin` deny. The recorded and forwarded path do not change.
 
 ### Keep-alive support
 

@@ -438,7 +438,7 @@ All non-empty fields must match for a rule to apply (AND logic).
 |-------|------|-------------|
 | `hostname` | `string` | Target hostname (case-insensitive). Supports `*.example.com` wildcard, IPv4 literals, and IPv6 literals bare (`::1`) or bracketed (`[::1]`). Empty = any host |
 | `ports` | `int[]` | Restrict to specific port numbers (`1`-`65535`). Empty = all ports |
-| `path_prefix` | `string` | Literal, case-sensitive prefix of the URL path (not a glob). Must start with `/`. Empty = all paths |
+| `path_prefix` | `string` | Case-sensitive prefix of the URL path (not a glob). Must start with `/`. Compared against every reading of the path an upstream may apply (percent-decoding, `\`, `;` parameters, `//`, dot-segments); see `yorishiro-proxy docs security`, "How a path is read". Empty = all paths |
 | `schemes` | `string[]` | `http` (plaintext) or `https` (TLS), case-insensitive. WebSocket and raw TCP traffic is scoped as `http` / `https` too. Empty = all schemes |
 
 Rules are validated at load. A rule that could never match — which would silently turn a deny into a no-op — is rejected with an error:

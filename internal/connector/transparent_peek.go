@@ -95,7 +95,8 @@ type transparentRequestHead struct {
 	// absoluteAuthority is the authority of an absolute-form
 	// request-target, empty for origin-form.
 	absoluteAuthority string
-	// path is the request path without the query.
+	// path is the request path without the query, as TargetScope judges
+	// it (RequestScopePath: an empty path of a non-CONNECT request is "/").
 	path string
 	// complete reports that the whole head (through CRLF CRLF) was read
 	// within the size and time bounds.
@@ -153,7 +154,7 @@ func readTransparentRequestHead(pc *PeekConn, timeout time.Duration) transparent
 		if q := strings.IndexAny(target, "?#"); q >= 0 {
 			target = target[:q]
 		}
-		head.path = target
+		head.path = RequestScopePath(string(parts[0]), target)
 	}
 	var kvs []envelope.KeyValue
 	for _, line := range lines[1:] {

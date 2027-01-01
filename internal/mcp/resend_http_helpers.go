@@ -959,7 +959,7 @@ func (s *Server) checkResendHTTPScopeHostHeaders(msg *envelope.HTTPMessage, addr
 		return err
 	}
 	scheme := strings.ToLower(canonical.Scheme)
-	path := envelope.WirePath(canonical)
+	path := connector.RequestScopePath(msg.Method, envelope.WirePath(canonical))
 	// The dial address is checked even without override_host (USK-1312):
 	// net/url reads an unbracketed "::" authority as host ":", which the
 	// canonical leg cannot recognise, while the dial goes to "[::]:80" —
