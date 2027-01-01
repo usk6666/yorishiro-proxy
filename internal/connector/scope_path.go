@@ -84,18 +84,10 @@ func (sp *ScopePath) computeReadings() {
 		sp.simple = true
 		return
 	}
-	pathReadings(seed, false, &sp.readings)
-	if seedBS != seed {
-		// The readings that take "\" as "/" also end an absolute-form
-		// authority at a "\" (pathReadingBackslash).
-		var bs [numPathReadings]string
-		pathReadings(seedBS, false, &bs)
-		for i := range bs {
-			if pathReadingBackslash(i) {
-				sp.readings[i] = bs[i]
-			}
-		}
-	}
+	// The readings that take "\" as "/" also end an absolute-form
+	// authority at a "\" (axis B2), so they are seeded with
+	// seedBS.
+	pathReadingsSeeded(seed, seedBS, false, &sp.readings)
 }
 
 // reading returns reading i of the path.

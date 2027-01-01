@@ -128,7 +128,7 @@ func (s *TargetScope) CheckTarget(scheme, hostname string, port int, path string
 
 // CheckTargetPrepared is CheckTarget with the path prepared once by the
 // caller (NewScopePath), for a caller that judges one request on several
-// legs (USK-1131).
+// legs (USK-1131). path must not be nil.
 func (s *TargetScope) CheckTargetPrepared(scheme, hostname string, port int, path *ScopePath) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -308,7 +308,7 @@ func (s *TargetScope) CheckDenyOnly(scheme, hostname string, port int, path stri
 }
 
 // CheckDenyOnlyPrepared is CheckDenyOnly with the path prepared once by
-// the caller (NewScopePath, USK-1131).
+// the caller (NewScopePath, USK-1131). sp must not be nil.
 func (s *TargetScope) CheckDenyOnlyPrepared(scheme, hostname string, port int, sp *ScopePath) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -20,6 +20,19 @@ type transparentH2CRequest struct {
 	authority  string
 	path       string
 	hostValues []string
+	// scopePath is path prepared once (NewScopePath), shared by every
+	// name leg of the request and by the admission re-check. Nil when the
+	// request was built without it; checkH2CNames then prepares path once
+	// per call.
+	scopePath *ScopePath
+}
+
+// preparedPath returns the request path prepared for scope checks.
+func (r transparentH2CRequest) preparedPath() *ScopePath {
+	if r.scopePath != nil {
+		return r.scopePath
+	}
+	return NewScopePath(r.path)
 }
 
 // names returns the name values the request carries: :authority (when
@@ -44,11 +57,13 @@ func readTransparentH2CRequest(ctx context.Context, l *http2.Layer, bound time.D
 	if !ok {
 		return transparentH2CRequest{}
 	}
+	path := RequestScopePath(evt.Method, evt.Path)
 	return transparentH2CRequest{
 		ok:         true,
 		authority:  evt.Authority,
-		path:       RequestScopePath(evt.Method, evt.Path),
+		path:       path,
 		hostValues: envelope.HostHeaderValues(evt.Headers),
+		scopePath:  NewScopePath(path),
 	}
 }
 
@@ -56,14 +71,16 @@ func readTransparentH2CRequest(ctx context.Context, l *http2.Layer, bound time.D
 // name legs HTTPScopeStep applies to the stream. When the original
 // destination is admitted on its own the legs are deny-only; otherwise
 // the names must also match an allow rule. No name is looked up here.
+// The path is prepared once for every leg (USK-1131).
 func (h *TransparentHandler) checkH2CNames(dst netip.AddrPort, req transparentH2CRequest) (bool, string) {
+	sp := req.preparedPath()
 	if req.authority != "" {
-		if ok, r := h.cfg.Scope.CheckAuthority("http", req.authority, req.path, dst.String()); !ok {
+		if ok, r := h.cfg.Scope.CheckAuthorityPrepared("http", req.authority, sp, dst.String()); !ok {
 			return false, r
 		}
 	}
 	for _, v := range req.hostValues {
-		if ok, r := h.cfg.Scope.CheckHostHeader("http", v, req.path, dst.String()); !ok {
+		if ok, r := h.cfg.Scope.CheckHostHeaderPrepared("http", v, sp, dst.String()); !ok {
 			return false, r
 		}
 	}

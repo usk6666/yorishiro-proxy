@@ -199,7 +199,7 @@ func (s *TargetScope) CheckHostHeader(scheme, value, path, dialTarget string) (a
 
 // CheckHostHeaderPrepared is CheckHostHeader with the path prepared once
 // by the caller (NewScopePath), so the Host values of one request share
-// one computation of the path readings (USK-1131).
+// one computation of the path readings (USK-1131). path must not be nil.
 func (s *TargetScope) CheckHostHeaderPrepared(scheme, value string, path *ScopePath, dialTarget string) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -235,7 +235,7 @@ func (s *TargetScope) CheckAuthority(scheme, authority, path, dialTarget string)
 }
 
 // CheckAuthorityPrepared is CheckAuthority with the path prepared once by
-// the caller (NewScopePath, USK-1131).
+// the caller (NewScopePath, USK-1131). path must not be nil.
 func (s *TargetScope) CheckAuthorityPrepared(scheme, authority string, path *ScopePath, dialTarget string) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -396,7 +396,8 @@ func (s *TargetScope) CheckAbsoluteFormAuthority(scheme, authority, path, dialTa
 }
 
 // CheckAbsoluteFormAuthorityPrepared is CheckAbsoluteFormAuthority with
-// the path prepared once by the caller (NewScopePath, USK-1131).
+// the path prepared once by the caller (NewScopePath, USK-1131). path
+// must not be nil.
 func (s *TargetScope) CheckAbsoluteFormAuthorityPrepared(scheme, authority string, path *ScopePath, dialTarget string) (allowed bool, reason string) {
 	if authority == "" || !s.HasRules() {
 		return true, ""

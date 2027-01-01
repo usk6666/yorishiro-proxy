@@ -26,11 +26,12 @@ import "strings"
 // prefix (the same transforms on both sides).
 //
 // Cost: each reading is at most one copy of the path, so a prepared path
-// (ScopePath) holds at most 24×len(path) bytes (twice that while an
-// absolute-form path is seeded both ways) — bounded by the HTTP/1
-// request-line cap (4 MiB) and the HTTP/2 header-list cap. The readings
-// are computed once per ScopePath, and the live step and the resend /
-// fuzz checks build one ScopePath per request for all of its legs. Every
+// (ScopePath) holds at most 24×len(path) bytes, an absolute-form path
+// seeded both ways included — bounded by the HTTP/1 request-line cap
+// (4 MiB) and the HTTP/2 header-list cap. The readings are computed once
+// per ScopePath, and the live step, the transparent listener's pre-dial
+// name gates (HTTP/1 and h2c) and the resend / fuzz checks build one
+// ScopePath per request for all of its legs. Every
 // transform is linear, and one that changes nothing returns its input
 // without allocating.
 
@@ -42,26 +43,33 @@ const numPathReadings = 24
 // "/" is a partial segment, so C and dot-segment removal apply only to
 // the complete segments before it (deny "/a;b" must not read as "/a").
 func pathReadings(s string, prefix bool, out *[numPathReadings]string) {
+	pathReadingsSeeded(s, s, prefix, out)
+}
+
+// pathReadingsSeeded is pathReadings with the readings that read "\" as
+// "/" (axis B2) taken from sBS instead of s; every other
+// reading is taken from s. Each reading is computed once.
+func pathReadingsSeeded(s, sBS string, prefix bool, out *[numPathReadings]string) {
 	a1 := decodePathOnce(s, false)
 	a2 := decodePathOnce(s, true)
-	readingsB(a1, prefix, out[0:12])
-	if a2 == a1 {
+	b1, b2 := a1, a2
+	if sBS != s {
+		b1 = decodePathOnce(sBS, false)
+		b2 = decodePathOnce(sBS, true)
+	}
+	readingsB(a1, b1, prefix, out[0:12])
+	if a2 == a1 && b2 == b1 {
 		copy(out[12:24], out[0:12])
 	} else {
-		readingsB(a2, prefix, out[12:24])
+		readingsB(a2, b2, prefix, out[12:24])
 	}
 }
 
-// pathReadingBackslash reports whether reading i of pathReadings reads
-// "\" as "/" (axis B2).
-func pathReadingBackslash(i int) bool {
-	return i%12 >= 6
-}
-
-// readingsB fills out (12 entries) with the B, C and D readings of s.
-func readingsB(s string, prefix bool, out []string) {
+// readingsB fills out (12 entries) with the B, C and D readings: B1 of s,
+// B2 of sBS.
+func readingsB(s, sBS string, prefix bool, out []string) {
 	readingsC(s, prefix, out[0:6])
-	if b2 := backslashToSlash(s); b2 == s {
+	if b2 := backslashToSlash(sBS); b2 == s {
 		copy(out[6:12], out[0:6])
 	} else {
 		readingsC(b2, prefix, out[6:12])

@@ -384,15 +384,16 @@ func (h *TransparentHandler) scopeHTTPNames(dst netip.AddrPort, head transparent
 // the original destination is admitted on its own (an IP allow, or no
 // allow list) the legs are deny-only, so this is the pre-dial deny gate;
 // otherwise the names must also match an allow rule. No name is looked
-// up here.
+// up here. The path is prepared once for every leg (USK-1131).
 func (h *TransparentHandler) checkHTTPNames(dst netip.AddrPort, head transparentRequestHead) (bool, string) {
+	sp := NewScopePath(head.path)
 	for _, v := range head.hostValues {
-		if ok, r := h.cfg.Scope.CheckHostHeader("http", v, head.path, dst.String()); !ok {
+		if ok, r := h.cfg.Scope.CheckHostHeaderPrepared("http", v, sp, dst.String()); !ok {
 			return false, r
 		}
 	}
 	if head.absoluteAuthority != "" {
-		if ok, r := h.cfg.Scope.CheckAbsoluteFormAuthority("http", head.absoluteAuthority, head.path, dst.String()); !ok {
+		if ok, r := h.cfg.Scope.CheckAbsoluteFormAuthorityPrepared("http", head.absoluteAuthority, sp, dst.String()); !ok {
 			return false, r
 		}
 	}
