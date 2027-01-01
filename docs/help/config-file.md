@@ -375,7 +375,7 @@ Each rule is either a **preset reference** or a **custom rule**. The two are mut
 | `id` | `string` | Unique identifier. Required for custom rules |
 | `name` | `string` | Human-readable label. Optional |
 | `pattern` | `string` | Regular expression pattern. Mutually exclusive with `preset` |
-| `targets` | `string[]` | Parts to inspect. Input: `body`, `url`, `query`, `header`, `headers`. Output: `body`, `header:<name>`, `headers` |
+| `targets` | `string[]` | Parts to inspect, case-insensitive. Input: `body`, `url`, `query`, `header` (each header value on its own), `headers` (all headers together); `header:<name>` is rejected for input. Output: `body`, `header:<name>`, `headers` |
 | `replacement` | `string` | Override replacement string for output preset rules |
 
 ### SafetyFilter example
