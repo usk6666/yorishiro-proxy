@@ -32,6 +32,9 @@ const (
 	// send-fingerprint (SETTINGS, WINDOW_UPDATE increment, pseudo-header
 	// order). Applies to the upstream (ClientRole) send-shape only.
 	H2FingerprintFirefox
+	// H2FingerprintNone is the ClientRole send-fingerprint for
+	// tls_fingerprint "none" or unset.
+	H2FingerprintNone
 )
 
 // Firefox HTTP/2 wire constants.

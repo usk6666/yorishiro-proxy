@@ -16,9 +16,10 @@
 //     match the Firefox FF120 goldens (USK-1007).
 //
 // The chrome sub-test asserts the Chrome-shape baseline (both axes) and the
-// none sub-test asserts the standard-TLS / not-a-browser baseline, so an
-// accidental profile bleed (e.g. "none" silently dialing Firefox) is caught
-// as a regression rather than passing silently.
+// none and unset sub-tests assert the standard-TLS / not-a-browser baseline
+// with the client's own pseudo-header order (USK-1438), so an accidental
+// profile bleed (e.g. "none" silently dialing Firefox) is caught as a
+// regression rather than passing silently.
 //
 // Wiring: this drives a real HTTP/2 data-plane request through the proxy via
 // a CONNECT tunnel + client-offered ALPN h2, so the MITM'd upstream leg
@@ -71,15 +72,15 @@ var firefoxH2Shape = fpH2Shape{
 }
 
 // defaultH2Shape is the proxy's historical (Chrome-ish) baseline that every
-// non-firefox profile — including "none" — resolves to via
-// resolveH2Fingerprint: SETTINGS 1:4096, 2:0, 3:500, 4:16777216, 5:16384
+// non-firefox browser profile resolves to via resolveH2Fingerprint ("none"
+// shares its SETTINGS and window but not its pseudo-header order, see
+// noneH2Shape): SETTINGS 1:4096, 2:0, 3:500, 4:16777216, 5:16384
 // (MAX_CONCURRENT_STREAMS present), a 16 MiB - 65535 connection-window bump,
 // and pseudo-header order :method :scheme :authority :path.
 //
 // It is named "default", not "chrome", because it is the proxy's own
 // pre-USK-1007 send-shape rather than a real Chrome 120 capture; the chrome
-// sub-test asserts it as a baseline, and the none sub-test asserts it because
-// a profile claiming no browser identity has nothing to be coherent with.
+// sub-test asserts it as a baseline.
 var defaultH2Shape = fpH2Shape{
 	settings: []frame.Setting{
 		{ID: frame.SettingHeaderTableSize, Value: 4096},
@@ -90,6 +91,17 @@ var defaultH2Shape = fpH2Shape{
 	},
 	connWindow: 16777216 - 65535, // 16711681
 	pseudo:     []string{":method", ":scheme", ":authority", ":path"},
+}
+
+// noneH2Shape is the send-shape for tls_fingerprint "none" or unset
+// (USK-1438): the default SETTINGS and connection-window bump, and the
+// request pseudo-headers in the order the client sent them. The data-plane
+// client here is golang.org/x/net/http2, which writes
+// :authority :method :path :scheme.
+var noneH2Shape = fpH2Shape{
+	settings:   defaultH2Shape.settings,
+	connWindow: defaultH2Shape.connWindow,
+	pseudo:     []string{":authority", ":method", ":path", ":scheme"},
 }
 
 // fpDataPlaneALPN is the ALPN offer list the data-plane client presents to
@@ -117,14 +129,17 @@ func TestE2E_FingerprintCoherence_UpstreamShape(t *testing.T) {
 		// (standard TLS) at the dial seam, so the MITM upstream dial failed
 		// with `unsupported uTLS profile "none"`. Do NOT weaken the
 		// assertions (MITM-diagnostic test philosophy).
-		{"none", "none", nil, defaultH2Shape},
+		{"none", "none", nil, noneH2Shape},
+		// USK-1438: an unset tls_fingerprint is "none" — standard TLS and
+		// the client's pseudo-header order.
+		{"unset", "", nil, noneH2Shape},
 	}
 
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			// ResolveTLSFingerprint defaults unset → firefox, so every
-			// sub-test MUST set -tls-fingerprint explicitly.
+			// ResolveTLSFingerprint defaults unset → none; the "unset"
+			// sub-test passes no -tls-fingerprint at all.
 			h := mcptest.StartHarness(t, mcptest.HarnessOptions{
 				TLSFingerprint: tc.fingerprint,
 				UpstreamProto:  "capture",

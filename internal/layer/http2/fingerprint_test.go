@@ -15,8 +15,9 @@ import (
 const chromeConnWindowIncrement = uint32(defaultLargeConnWindow - defaultConnectionWindowSize)
 
 // TestResolveH2Fingerprint verifies that only "firefox" on a ClientRole
-// Layer resolves to the Firefox shape; every other profile and every
-// ServerRole Layer resolves to the default (USK-1007 U1/U2).
+// Layer resolves to the Firefox shape, "" / "none" on a ClientRole Layer to
+// the None shape (USK-1438), and every other profile and every ServerRole
+// Layer to the default (USK-1007 U1/U2).
 func TestResolveH2Fingerprint(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -32,8 +33,12 @@ func TestResolveH2Fingerprint(t *testing.T) {
 		{"edge_client", "edge", ClientRole, H2FingerprintDefault},
 		{"safari_client", "safari", ClientRole, H2FingerprintDefault},
 		{"random_client", "random", ClientRole, H2FingerprintDefault},
-		{"none_client", "none", ClientRole, H2FingerprintDefault},
-		{"empty_client", "", ClientRole, H2FingerprintDefault},
+		{"none_client", "none", ClientRole, H2FingerprintNone},
+		{"none_padded_mixed_case_client", "  NoNe ", ClientRole, H2FingerprintNone},
+		{"empty_client", "", ClientRole, H2FingerprintNone},
+		{"whitespace_client", "   ", ClientRole, H2FingerprintNone},
+		{"none_server_ignored", "none", ServerRole, H2FingerprintDefault},
+		{"empty_server_ignored", "", ServerRole, H2FingerprintDefault},
 		{"unknown_client", "brave", ClientRole, H2FingerprintDefault},
 	}
 	for _, tt := range tests {

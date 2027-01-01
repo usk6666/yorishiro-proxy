@@ -407,20 +407,16 @@ func TestInitHostTLSRegistry_PerHostFromProxyConfig(t *testing.T) {
 
 // --- InitTLSTransport tests (USK-719) ---
 
-// TestInitTLSTransport_Default verifies that the no-fingerprint case now
-// resolves to the firefox default (USK-1013), yielding a UTLSTransport with
-// ProfileFirefox rather than a StandardTransport.
+// TestInitTLSTransport_Default verifies that the no-fingerprint case
+// resolves to the "none" default (USK-1438; it was firefox since USK-1013),
+// yielding a StandardTransport — the standard crypto/tls stack, no uTLS.
 func TestInitTLSTransport_Default(t *testing.T) {
 	logger := testLogger(t)
 	cfg := config.Default()
 
 	got := InitTLSTransport(cfg, &config.ProxyConfig{}, nil, logger)
-	utls, ok := got.(*transport.UTLSTransport)
-	if !ok {
-		t.Fatalf("got %T, want *UTLSTransport (firefox default)", got)
-	}
-	if utls.Profile != transport.ProfileFirefox {
-		t.Errorf("Profile = %v, want ProfileFirefox (default)", utls.Profile)
+	if _, ok := got.(*transport.StandardTransport); !ok {
+		t.Fatalf("got %T, want *StandardTransport (none default)", got)
 	}
 }
 
@@ -510,7 +506,7 @@ func TestInitTLSTransport_InvalidProfileFallback(t *testing.T) {
 }
 
 // TestNewLiveBuildConfig_TLSFingerprintDefault verifies the live-dial boot
-// path (USK-1013): an unset fingerprint is pinned to the firefox default,
+// path (USK-1013, USK-1438): an unset fingerprint is pinned to the "none" default,
 // "none" opts out to standard TLS, and an explicit profile passes through.
 // The live path is proxyCfg-only, so a top-level cfg.TLSFingerprint must NOT
 // leak in when proxyCfg is empty.
@@ -530,10 +526,10 @@ func TestNewLiveBuildConfig_TLSFingerprintDefault(t *testing.T) {
 		wantEffect string // bc.EffectiveTLSFingerprint() — claimed identity
 		wantUTLS   string // bc.EffectiveUTLSProfile() — dial value
 	}{
-		{"unset defaults to firefox", "", "", "firefox", "firefox", "firefox"},
+		{"unset defaults to none", "", "", "none", "none", ""},
 		{"none opts out to standard TLS at the dial seam", "none", "", "none", "none", ""},
 		{"explicit chrome passes through", "chrome", "", "chrome", "chrome", "chrome"},
-		{"live path ignores top-level cfg", "", "safari", "firefox", "firefox", "firefox"},
+		{"live path ignores top-level cfg", "", "safari", "none", "none", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

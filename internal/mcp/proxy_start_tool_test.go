@@ -1795,9 +1795,9 @@ func TestProxyStart_ResetsLimitsAndTimeoutsOnRestart(t *testing.T) {
 }
 
 // TestProxyStart_ResetsTLSFingerprintOnRestart verifies that TLS fingerprint
-// is reset to "firefox" (default, USK-1013) when proxy_start omits
+// is reset to "none" (the default since USK-1438) when proxy_start omits
 // tls_fingerprint. Start from chrome to prove the reset moves the profile back
-// to the firefox default.
+// to the none default.
 func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 	manager := newTestProxybuildManager(t)
 
@@ -1844,8 +1844,8 @@ func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 	}
 
 	// Verify fingerprint was reset to default.
-	if mockFP.profile != "firefox" {
-		t.Errorf("tls_fingerprint after restart = %q, want %q (default)", mockFP.profile, "firefox")
+	if mockFP.profile != "none" {
+		t.Errorf("tls_fingerprint after restart = %q, want %q (default)", mockFP.profile, "none")
 	}
 }
 

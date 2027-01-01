@@ -184,3 +184,16 @@ func TestE2E_DifferentialGRPCWeb_H2_Text_SplitInsideQuanta(t *testing.T) {
 	})
 	assertDiffGRPCWebH2Populated(t, res, 2, 3)
 }
+
+// TestE2E_DifferentialGRPCWeb_H2_ClientPseudoOrderKept: binary gRPC-Web
+// over HTTP/2 whose pseudo-headers arrive :path first reaches the upstream
+// in that order under the default tls_fingerprint (USK-1438).
+func TestE2E_DifferentialGRPCWeb_H2_ClientPseudoOrderKept(t *testing.T) {
+	req := diffGRPCWebBody(false, diffGRPCWebRequestFrames())
+	resp := diffGRPCWebBody(false, diffGRPCWebResponseFrames())
+	res := runDiffGRPCWebH2(t, mcptest.DifferentialGRPCWebH2Spec{
+		Request:  diffPathFirst(diffGRPCWebH2Request(false, req)),
+		Response: diffGRPCWebH2Response(false, resp),
+	})
+	assertDiffGRPCWebH2Populated(t, res, 2, 3)
+}

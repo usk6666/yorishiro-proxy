@@ -145,3 +145,14 @@ func TestE2E_DifferentialGRPC_Unary(t *testing.T) {
 		t.Errorf("RecordedResponse.Trailers is empty: the recorded trailer block was not rebuilt")
 	}
 }
+
+// TestE2E_DifferentialGRPC_ClientPseudoOrderKept: a unary call whose
+// pseudo-headers arrive :path first reaches the upstream in that order
+// under the default tls_fingerprint (USK-1438).
+func TestE2E_DifferentialGRPC_ClientPseudoOrderKept(t *testing.T) {
+	res := runDiffGRPC(t, mcptest.DifferentialGRPCSpec{
+		Request:  diffPathFirst(diffGRPCRequest("Unary", diffGRPCLPM("\x0a\x05hello"))),
+		Response: diffGRPCResponse(diffGRPCOKTrailers(), diffGRPCLPM("\x0a\x05world")),
+	})
+	assertDiffGRPCResultPopulated(t, res, 1, 1)
+}
