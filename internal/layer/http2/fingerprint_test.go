@@ -94,6 +94,34 @@ func TestConnWindowIncrement(t *testing.T) {
 	}
 }
 
+// TestConnCreditPolicyFor pins the connection WINDOW_UPDATE cadence per
+// (fingerprint, role) and checks that every batch leaves the peer at least
+// half of the connection window, so withheld credit can never stall it.
+func TestConnCreditPolicyFor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fp   H2Fingerprint
+		role Role
+		want connCreditPolicy
+	}{
+		{"firefox client", H2FingerprintFirefox, ClientRole, connCreditPolicy{batch: 4 << 20}},
+		{"default client", H2FingerprintDefault, ClientRole, connCreditPolicy{batch: 8 << 20, strict: true, idle: 5 * time.Second}},
+		{"default server", H2FingerprintDefault, ServerRole, connCreditPolicy{}},
+		{"firefox server", H2FingerprintFirefox, ServerRole, connCreditPolicy{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := connCreditPolicyFor(tc.fp, tc.role)
+			if got != tc.want {
+				t.Fatalf("connCreditPolicyFor = %+v, want %+v", got, tc.want)
+			}
+			window := uint64(defaultConnectionWindowSize) + uint64(connWindowIncrement(tc.fp))
+			if uint64(got.batch) > window/2 {
+				t.Fatalf("batch %d exceeds half the connection window %d", got.batch, window)
+			}
+		})
+	}
+}
+
 // TestDefaultLocalSettings verifies the fingerprint-selected local SETTINGS
 // applied when no WithInitialSettings override is supplied.
 func TestDefaultLocalSettings(t *testing.T) {

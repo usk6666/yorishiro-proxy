@@ -2,6 +2,7 @@ package http2
 
 import (
 	"strings"
+	"time"
 
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2/frame"
 )
@@ -145,4 +146,20 @@ func connWindowIncrement(fp H2Fingerprint) uint32 {
 		return firefoxConnWindowIncrement
 	}
 	return uint32(defaultLargeConnWindow - defaultConnectionWindowSize)
+}
+
+// connCreditPolicy is when a Layer writes the connection-level
+// WINDOW_UPDATE for DATA that arrived. Scaffolding; see connCreditPolicyFor.
+type connCreditPolicy struct {
+	batch  uint32
+	strict bool
+	idle   time.Duration
+}
+
+// firefoxConnCreditBatch is the Firefox connection credit batch.
+const firefoxConnCreditBatch = 4 << 20
+
+// connCreditPolicyFor is not implemented yet.
+func connCreditPolicyFor(fp H2Fingerprint, role Role) connCreditPolicy {
+	return connCreditPolicy{}
 }

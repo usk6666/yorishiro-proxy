@@ -102,6 +102,9 @@ type options struct {
 	// it must send finds the writer queue full, right before it starts to
 	// wait (USK-1418). No production Option sets it.
 	beforeReaderEnqueueWait func()
+	// now overrides time.Now for the connection WINDOW_UPDATE cadence.
+	// Test seam only; no production Option sets it. nil = time.Now.
+	now func() time.Time
 }
 
 // Option configures a Layer.
