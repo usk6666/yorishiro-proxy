@@ -168,6 +168,42 @@ func TestValidateSafetyFilterConfig(t *testing.T) {
 			},
 			wantErr: "invalid target",
 		},
+		{
+			name: "input header:<name> rejected",
+			cfg: &SafetyFilterConfig{
+				Enabled: true,
+				Input: &SafetyFilterInputConfig{
+					Rules: []SafetyFilterRuleConfig{
+						{ID: "named", Pattern: `x`, Targets: []string{"header:X"}},
+					},
+				},
+			},
+			wantErr: "invalid target",
+		},
+		{
+			name: "input Header:<name> rejected regardless of case",
+			cfg: &SafetyFilterConfig{
+				Enabled: true,
+				Input: &SafetyFilterInputConfig{
+					Rules: []SafetyFilterRuleConfig{
+						{ID: "named", Pattern: `x`, Targets: []string{"Header:X-Test"}},
+					},
+				},
+			},
+			wantErr: "invalid target",
+		},
+		{
+			name: "input HEADER:<name> rejected regardless of case",
+			cfg: &SafetyFilterConfig{
+				Enabled: true,
+				Input: &SafetyFilterInputConfig{
+					Rules: []SafetyFilterRuleConfig{
+						{ID: "named", Pattern: `x`, Targets: []string{"HEADER:x"}},
+					},
+				},
+			},
+			wantErr: "invalid target",
+		},
 	}
 
 	for _, tt := range tests {
