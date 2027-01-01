@@ -13,7 +13,8 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/mcptest"
 )
 
-// diffH2MultiRequest is a request in the Firefox pseudo-header order with
+// diffH2MultiRequest is a request in the Firefox pseudo-header order (the
+// default "none" fingerprint relays it as sent, USK-1438) with
 // the regular headers every stream repeats, then extra.
 func diffH2MultiRequest(method, path string, body []byte, extra ...mcptest.H2Field) func(string) mcptest.H2Message {
 	return func(up string) mcptest.H2Message {

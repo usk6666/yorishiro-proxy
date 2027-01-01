@@ -555,6 +555,9 @@ func (a *aggregatorChannel) absorbHeaders(ctx context.Context, env *envelope.Env
 		Path:            evt.Path,
 		RawQuery:        evt.RawQuery,
 		ConnectProtocol: evt.ConnectProtocol,
+		// USK-1438: keep the wire pseudo-header order so the send path
+		// can replay it under the "none" fingerprint.
+		PseudoHeaderOrder: append([]string(nil), evt.PseudoOrder...),
 		// USK-788: stamp the canonical HTTP/2 wire-version. The HTTP/2 Layer
 		// is constructed with WithScheme("http") only by the h2c handler
 		// (internal/connector/h2c_handler.go); every other producer uses

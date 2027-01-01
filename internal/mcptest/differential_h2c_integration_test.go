@@ -6,8 +6,9 @@ package mcptest_test
 // path. The client sends the h2c preface with prior knowledge straight to
 // the proxy listener (curl --http2-prior-knowledge); the proxy relays the
 // stream to a cleartext h2c upstream and records it with scheme "http".
-// Requests use the Firefox pseudo-header order, the harness's default
-// upstream fingerprint, as the other HTTP/2 differential fixtures do.
+// Requests use the Firefox pseudo-header order, as the other HTTP/2
+// differential fixtures do; the harness's default "none" fingerprint
+// relays the client's order (USK-1438).
 //
 // This file is in the smoke tier (merge gate).
 

@@ -120,9 +120,9 @@ Configure passthrough via the `configure` tool:
 
 ## TLS fingerprint spoofing
 
-By default, the proxy uses a configurable TLS fingerprint profile (default: `firefox`) for upstream connections. This prevents upstream servers from detecting the proxy based on the TLS ClientHello fingerprint. With `firefox`, the upstream HTTP/2 SETTINGS, WINDOW_UPDATE, and pseudo-header order match Firefox too.
+The proxy uses a configurable TLS fingerprint profile for upstream connections. The default, `none`, uses Go's standard `crypto/tls` and forwards HTTP/2 pseudo-headers in the order the client sent them. A browser profile makes the upstream TLS ClientHello mimic that browser, so upstream servers cannot detect the proxy by it; with `firefox`, the upstream HTTP/2 SETTINGS, WINDOW_UPDATE, and pseudo-header order match Firefox too.
 
-Available profiles: `firefox`, `chrome`, `safari`, `edge`, `random`, `none`.
+Available profiles: `none`, `firefox`, `chrome`, `safari`, `edge`, `random`.
 
 The fingerprint applies to all outgoing TLS connections, including those established through CONNECT tunnels and WebSocket upgrades. See [TLS fingerprinting](tls.md#tls-fingerprinting) for details.
 

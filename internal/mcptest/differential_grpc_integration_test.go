@@ -22,9 +22,10 @@ const diffGRPCPath = "/mcptest.differential.Echo/"
 
 // diffGRPCRequest returns a gRPC request for method carrying data as its
 // DATA frames: grpc-go's regular headers, with the pseudo-headers in the
-// proxy's default (Firefox) fingerprint order like the HTTP/2 oracle's
-// requests — the proxy re-orders request pseudo-headers to its
-// fingerprint, an HTTP/2-layer behavior this oracle does not cover.
+// Firefox order like the HTTP/2 oracle's requests. Under the default
+// "none" fingerprint the proxy relays the client's pseudo-header order
+// (USK-1438); an explicit browser fingerprint re-orders them, an
+// HTTP/2-layer behavior this oracle does not cover.
 //
 // grpc-timeout is "1000m" on purpose (USK-1452): the native Layer's
 // formatter renders that duration "1S", so a recording that re-renders

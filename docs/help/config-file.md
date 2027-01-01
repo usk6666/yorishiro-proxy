@@ -22,7 +22,7 @@ The config file is a single JSON object. The most common top-level sections are 
 {
   "listen_addr": "127.0.0.1:8080",
   "upstream_proxy": "",
-  "tls_fingerprint": "firefox",
+  "tls_fingerprint": "none",
   "tls_passthrough": [],
   "intercept_rules": [],
   "intercept_queue": {},
@@ -96,13 +96,13 @@ The template is probe-expanded at load time, so a malformed template (wrong sche
 
 ### `tls_fingerprint`
 
-TLS ClientHello fingerprint profile for upstream HTTPS connections. Uses uTLS to mimic a browser's TLS fingerprint, evading JA3/JA4-based bot detection. The upstream HTTP/2 connection preface (SETTINGS, WINDOW_UPDATE, pseudo-header order) follows the same profile.
+TLS ClientHello fingerprint profile for upstream HTTPS connections. A browser name uses uTLS to mimic that browser's TLS fingerprint, evading JA3/JA4-based bot detection. The upstream HTTP/2 connection preface (SETTINGS, WINDOW_UPDATE, pseudo-header order) follows the same profile.
 
 | Type | Default | Valid values |
 |------|---------|-------------|
-| `string` | `"firefox"` | `firefox`, `chrome`, `safari`, `edge`, `random`, `none` |
+| `string` | `"none"` | `none`, `firefox`, `chrome`, `safari`, `edge`, `random` |
 
-Empty or omitted resolves to `firefox`. Use `none` to opt out of spoofing and use Go's standard `crypto/tls`. Values are case-insensitive; an unknown value fails config load.
+Empty or omitted resolves to `none`: Go's standard `crypto/tls`, and HTTP/2 request pseudo-headers in the order the client sent them. Name a browser to opt in to spoofing; `firefox` was the default before and still gives the Firefox shape. Values are case-insensitive; an unknown value fails config load. See [TLS](tls.md#http2-fingerprint).
 
 ```json
 {

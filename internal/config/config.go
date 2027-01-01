@@ -237,12 +237,13 @@ type Config struct {
 	TLSPassthrough []string `json:"tls_passthrough"`
 
 	// TLSFingerprint selects the TLS ClientHello fingerprint profile for
-	// upstream HTTPS connections. uTLS is used to mimic a browser's TLS
-	// fingerprint, evading JA3/JA4-based bot detection.
-	// Valid values: "firefox" (default), "chrome", "safari", "edge", "random",
-	// "none" (standard crypto/tls, no fingerprint spoofing).
-	// Empty or unset resolves to "firefox" (see config.ResolveTLSFingerprint,
-	// USK-1013); use "none" to opt out of uTLS spoofing.
+	// upstream HTTPS connections. A browser name makes the proxy mimic that
+	// browser's TLS fingerprint with uTLS, evading JA3/JA4-based bot
+	// detection. Valid values: "none" (default: standard crypto/tls, and
+	// HTTP/2 pseudo-headers in the order the client sent them), "firefox",
+	// "chrome", "safari", "edge", "random".
+	// Empty or unset resolves to "none" (see config.ResolveTLSFingerprint,
+	// USK-1013 / USK-1438); name a browser to opt in to spoofing.
 	TLSFingerprint string `json:"tls_fingerprint"`
 
 	// ClientCertPath is the path to the PEM-encoded client certificate file
@@ -402,10 +403,12 @@ func ResolveDBPath(value string) (string, error) {
 
 // DefaultTLSFingerprint is the upstream TLS ClientHello fingerprint profile
 // used when neither the proxy config nor the top-level config selects one.
-// Firefox is the default so the proxy's own TLS fingerprint stays coherent
-// with the camoufox anti-detect browser pairing (M47/M48) out of the box.
-// Chrome parity remains available via explicit configuration.
-const DefaultTLSFingerprint = "firefox"
+// "none" is the default (USK-1438): the upstream TLS is the standard
+// crypto/tls stack and the HTTP/2 request pseudo-headers keep the order the
+// client sent them, so the proxy adds no fingerprint of its own. A browser
+// identity ("firefox", "chrome", ...) is an explicit opt-in; "firefox" keeps
+// the camoufox pairing (M47/M48) coherent, pseudo-header order included.
+const DefaultTLSFingerprint = "none"
 
 // ResolveTLSFingerprint returns the fingerprint *identity* the proxy claims
 // for upstream connections, applying the precedence:
@@ -413,18 +416,19 @@ const DefaultTLSFingerprint = "firefox"
 //  1. proxyCfg.TLSFingerprint (per-listener config / `-tls-fingerprint` flag)
 //  2. cfg.TLSFingerprint (top-level config; pass a nil cfg to skip this tier
 //     and preserve the live-dial path's proxyCfg-only contract)
-//  3. DefaultTLSFingerprint ("firefox")
+//  3. DefaultTLSFingerprint ("none")
 //
 // The returned value is identity-preserving: the opt-out sentinel "none" is
 // returned verbatim rather than flattened to "", so the reporting surfaces
 // (query config / configure results) can distinguish "operator explicitly
 // opted out" from "nothing configured". The HTTP/2 send-shape selection is
-// only sentinel-tolerant — it accepts the raw identity but maps both "none"
-// and "" to the default shape. Mapping the sentinel to the uTLS parrot name
+// only sentinel-tolerant — it accepts the raw identity and maps both "none"
+// and "" to the same shape (default SETTINGS, the client's pseudo-header
+// order). Mapping the sentinel to the uTLS parrot name
 // is the separate job of UTLSProfileFor, which must be applied at the dial
 // seam.
 //
-// This is the single source of truth for the firefox default (USK-1013);
+// This is the single source of truth for the default (USK-1013, USK-1438);
 // call it from every boot-time fingerprint resolution site.
 func ResolveTLSFingerprint(cfg *Config, proxyCfg *ProxyConfig) string {
 	fingerprint := ""
@@ -843,8 +847,9 @@ type ProxyConfig struct {
 	UpstreamProxyStruct *UpstreamProxyConfig `json:"-"`
 
 	// TLSFingerprint selects the TLS ClientHello fingerprint profile for upstream connections.
-	// Valid values: "firefox" (default), "chrome", "safari", "edge", "random", "none" (standard crypto/tls).
-	// Empty or unset resolves to "firefox" (config.ResolveTLSFingerprint, USK-1013).
+	// Valid values: "none" (default: standard crypto/tls, client's HTTP/2 pseudo-header order),
+	// "firefox", "chrome", "safari", "edge", "random".
+	// Empty or unset resolves to "none" (config.ResolveTLSFingerprint, USK-1013 / USK-1438).
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 
 	// ClientCertPath is the path to a PEM-encoded client certificate for mTLS (global).

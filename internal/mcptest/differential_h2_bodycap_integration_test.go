@@ -33,7 +33,8 @@ func diffH2StartBufferedProxy(t *testing.T, h *mcptest.Harness) string {
 	return startProxyWithRules(t, h, nil, []map[string]any{diffH2BufferRule})
 }
 
-// diffH2GET is a bodyless GET in the Firefox pseudo-header order.
+// diffH2GET is a bodyless GET in the Firefox pseudo-header order, which
+// the default "none" fingerprint relays as sent (USK-1438).
 func diffH2GET(path string, extra ...mcptest.H2Field) func(string) mcptest.H2Message {
 	return func(up string) mcptest.H2Message {
 		hs := []mcptest.H2Field{

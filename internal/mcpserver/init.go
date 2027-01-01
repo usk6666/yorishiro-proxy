@@ -587,8 +587,8 @@ func NewLiveBuildConfig(
 	// USK-1408: record-only body cap, threaded to every listener's
 	// RecordStep via Deps.RecordMaxBodySize below.
 	bc.RecordMaxBodySize = config.ResolveMaxRecordBodySize(proxyCfg)
-	// USK-1013: default the upstream TLS fingerprint to firefox (camoufox
-	// coherence). Pass a nil cfg so the live-dial path keeps its proxyCfg-only
+	// USK-1013 / USK-1438: default the upstream TLS fingerprint to "none"
+	// (config.DefaultTLSFingerprint). Pass a nil cfg so the live-dial path keeps its proxyCfg-only
 	// contract (it has historically not consulted top-level cfg.TLSFingerprint,
 	// unlike the resend axis in InitTLSTransport).
 	//
@@ -855,14 +855,14 @@ func applyHostTLSEntries(reg *transport.HostTLSRegistry, entries map[string]*con
 // standard transport is used otherwise. The HostTLSRegistry threaded in
 // here applies per-host mTLS / verify overrides.
 //
-// TLSFingerprint resolution order (USK-719, default firefox per USK-1013):
+// TLSFingerprint resolution order (USK-719, default "none" per USK-1438):
 //
 //  1. proxyCfg.TLSFingerprint — populated by `-tls-fingerprint` CLI flag
 //     and by the proxy-config file's `tls_fingerprint`. This is the
 //     surface most users discover first.
 //  2. cfg.TLSFingerprint — populated by the top-level config file's
 //     `tls_fingerprint`. Kept for backward compatibility.
-//  3. "firefox" — the default when both are empty (camoufox coherence).
+//  3. "none" — the default when both are empty (config.DefaultTLSFingerprint).
 //
 // The "none" opt-out sentinel resolves to "" (via config.UTLSProfileFor) and
 // falls back to StandardTransport.

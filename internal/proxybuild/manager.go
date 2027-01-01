@@ -1147,7 +1147,7 @@ func (m *Manager) MaxConcurrentStreams() uint32 {
 // BuildConfig.TLSFingerprint when no override is in effect. Returns the
 // empty string when no BuildConfig is bound — the caller is responsible
 // for translating empty into a user-facing representation if desired
-// (this accessor does NOT substitute the "firefox" boot default — empty
+// (this accessor does NOT substitute the "none" boot default — empty
 // stays empty).
 //
 // This is a reporting accessor, not a dial value: every consumer feeds a

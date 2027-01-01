@@ -119,6 +119,7 @@ func (a *aggregatorChannel) Send(ctx context.Context, env *envelope.Envelope) er
 		Path:            msg.Path,
 		RawQuery:        msg.RawQuery,
 		ConnectProtocol: msg.ConnectProtocol,
+		PseudoOrder:     msg.PseudoHeaderOrder,
 		Status:          msg.Status,
 		StatusReason:    msg.StatusReason,
 		Headers:         cloneKVs(msg.Headers),

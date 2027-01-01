@@ -38,6 +38,16 @@ type H2HeadersEvent struct {
 	// Message-interface Protocol() method on this same type.
 	ConnectProtocol string
 
+	// PseudoOrder is the order of the request pseudo-headers as received
+	// (USK-1438): the names among :method :scheme :authority :path
+	// :protocol in first-occurrence wire order, each at most once; other
+	// pseudo names are left out. Set by the Layer on received request
+	// HEADERS only; nil for responses and for events a producer built.
+	// A ClientRole Layer with H2FingerprintNone sends the request
+	// pseudo-headers in this order (appendRequestPseudoHeaders); the
+	// values always come from the fields above.
+	PseudoOrder []string
+
 	// Headers is the regular (non-pseudo) header list in wire order. HPACK
 	// yields lowercase names per RFC 9113 §8.2.1; case is preserved as-is
 	// (including anomalous uppercase, with an H2UppercaseHeaderName anomaly
@@ -73,6 +83,7 @@ func (e *H2HeadersEvent) CloneMessage() envelope.Message {
 		Status:          e.Status,
 		StatusReason:    e.StatusReason,
 		ConnectProtocol: e.ConnectProtocol,
+		PseudoOrder:     clonePseudoOrder(e.PseudoOrder),
 		EndStream:       e.EndStream,
 		Headers:         cloneKVs(e.Headers),
 		Anomalies:       cloneEvAnomalies(e.Anomalies),
@@ -140,6 +151,14 @@ func cloneKVs(in []envelope.KeyValue) []envelope.KeyValue {
 	out := make([]envelope.KeyValue, len(in))
 	copy(out, in)
 	return out
+}
+
+// clonePseudoOrder returns a copy of a PseudoOrder slice (nil stays nil).
+func clonePseudoOrder(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	return append([]string(nil), in...)
 }
 
 // cloneEvAnomalies returns a deep copy of an Anomaly slice.

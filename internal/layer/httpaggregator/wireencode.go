@@ -186,6 +186,7 @@ func headersEventFromMessage(msg *envelope.HTTPMessage) *http2.H2HeadersEvent {
 		Path:            msg.Path,
 		RawQuery:        msg.RawQuery,
 		ConnectProtocol: msg.ConnectProtocol,
+		PseudoOrder:     msg.PseudoHeaderOrder,
 		Status:          msg.Status,
 		StatusReason:    msg.StatusReason,
 		Headers:         msg.Headers,

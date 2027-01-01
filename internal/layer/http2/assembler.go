@@ -297,6 +297,7 @@ func buildHeadersEvent(decoded []hpack.HeaderField, direction envelope.Direction
 		Anomalies: anomalies,
 	}
 	if direction == envelope.Send {
+		evt.PseudoOrder = requestPseudoOrder(decoded)
 		evt.Method = pf.method
 		evt.Scheme = pf.scheme
 		evt.Authority = pf.authority
@@ -331,6 +332,33 @@ func buildHeadersEvent(decoded []hpack.HeaderField, direction envelope.Direction
 		}
 	}
 	return evt
+}
+
+// requestPseudoOrder returns the request pseudo-header names of decoded in
+// first-occurrence order (USK-1438). Only the names a request can carry
+// (:method :scheme :authority :path :protocol) are kept, each once; the
+// anomalies for duplicates and unknown names are attached by splitHeaders.
+// nil when the block carries none of them.
+func requestPseudoOrder(decoded []hpack.HeaderField) []string {
+	var out []string
+	for _, hf := range decoded {
+		switch hf.Name {
+		case ":method", ":scheme", ":authority", ":path", ":protocol":
+		default:
+			continue
+		}
+		seen := false
+		for _, n := range out {
+			if n == hf.Name {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, hf.Name)
+		}
+	}
+	return out
 }
 
 // buildTrailersEvent constructs an H2TrailersEvent from a decoded trailer

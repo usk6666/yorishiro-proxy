@@ -77,8 +77,9 @@ const (
 	diffGRPCWebRespAcceptEncoding = "identity, gzip"
 )
 
-// diffGRPCWebH2Request has the pseudo-headers in the proxy's default
-// fingerprint order, like the HTTP/2 and gRPC oracles' requests.
+// diffGRPCWebH2Request has the pseudo-headers in the Firefox order, like
+// the HTTP/2 and gRPC oracles' requests; the default "none" fingerprint
+// relays it as sent (USK-1438).
 func diffGRPCWebH2Request(text bool, data ...[]byte) func(string) mcptest.H2Message {
 	return diffGRPCWebH2RequestTimeout(text, diffGRPCWebTimeout, data...)
 }
