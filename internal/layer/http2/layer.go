@@ -102,6 +102,9 @@ type options struct {
 	// it must send finds the writer queue full, right before it starts to
 	// wait (USK-1418). No production Option sets it.
 	beforeReaderEnqueueWait func()
+	// now overrides time.Now for the connection WINDOW_UPDATE cadence.
+	// Test seam only; no production Option sets it. nil = time.Now.
+	now func() time.Time
 }
 
 // Option configures a Layer.
@@ -309,6 +312,17 @@ type Layer struct {
 	streamCreditBatch  uint32
 	streamEventCap     int
 	streamHeaderBudget uint64
+
+	// connCredit is the connection WINDOW_UPDATE cadence, set once in New
+	// from the fingerprint and role (connCreditPolicyFor). connUnacked is
+	// the arrival credit not yet handed to the writer and lastConnWU the
+	// time the last connection WINDOW_UPDATE was handed over (the startup
+	// one included); both are owned by the reader goroutine
+	// (connWindowUpdate). Credit still withheld when the connection ends is
+	// dropped: nothing can spend it.
+	connCredit  connCreditPolicy
+	connUnacked uint32
+	lastConnWU  time.Time
 
 	// eventCapWarned / headerBudgetWarned make the first reset for each
 	// queue bound on this connection a Warn and later ones Debug, so a peer
@@ -788,6 +802,7 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		streamCreditBatch:  streamCreditBatchFor(local.InitialWindowSize),
 		streamEventCap:     streamEventCapFor(local.InitialWindowSize),
 		streamHeaderBudget: uint64(local.InitialWindowSize),
+		connCredit:         connCreditPolicyFor(fp, role),
 	}
 	l.frameWriter = frame.NewWriter(&progressWriter{w: conn, n: &l.writeProgress})
 	// USK-1426: the receive cap is the MAX_FRAME_SIZE we advertise (RFC
@@ -845,10 +860,19 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		increment:       bump,
 		skipLocalUpdate: true,
 	}})
+	l.lastConnWU = l.now()
 
 	l.startLoops()
 
 	return l, nil
+}
+
+// now returns the current time, or the test clock when one is set.
+func (l *Layer) now() time.Time {
+	if l.opts.now != nil {
+		return l.opts.now()
+	}
+	return time.Now()
 }
 
 // startLoops launches the writer and reader goroutines, and the idle

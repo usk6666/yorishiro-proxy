@@ -2,6 +2,7 @@ package http2
 
 import (
 	"strings"
+	"time"
 
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2/frame"
 )
@@ -17,7 +18,9 @@ import (
 // Only H2FingerprintFirefox diverges from the historical (Chrome-ish) shape;
 // every other value — including chrome / edge / safari / random / none / unset
 // — resolves to H2FingerprintDefault and keeps the pre-USK-1007 wire output
-// byte-for-byte. See docs/rfc/envelope.md §3.4.
+// byte-for-byte, except the connection WINDOW_UPDATE cadence, which is
+// Chrome-shaped on ClientRole (connCreditPolicyFor). See docs/rfc/envelope.md
+// §3.4.
 type H2Fingerprint int
 
 const (
@@ -145,4 +148,60 @@ func connWindowIncrement(fp H2Fingerprint) uint32 {
 		return firefoxConnWindowIncrement
 	}
 	return uint32(defaultLargeConnWindow - defaultConnectionWindowSize)
+}
+
+// connCreditPolicy is when a Layer writes the connection-level
+// WINDOW_UPDATE that returns credit for DATA that arrived (RFC-001 §9.1
+// point 2). Credit is still counted on arrival; the policy only decides
+// when the accumulated, unacknowledged total is written, so a ClientRole
+// Layer returns it at the cadence of the browser its fingerprint claims.
+type connCreditPolicy struct {
+	// batch is the unacknowledged total that triggers a WINDOW_UPDATE.
+	// 0 writes one for every arrival (the ServerRole behaviour).
+	batch uint32
+	// strict fires only when the total is greater than batch (Chromium
+	// compares with '>'); otherwise when it is greater than or equal to
+	// batch (Firefox compares with '>=').
+	strict bool
+	// idle, when non-zero, also fires when DATA arrives idle or more after
+	// the last connection WINDOW_UPDATE. The clock is read only when
+	// credit arrives; there is no timer.
+	idle time.Duration
+}
+
+// firefoxConnCreditBatch is the unacknowledged connection credit at which
+// Firefox writes a connection WINDOW_UPDATE carrying the whole total:
+// Firefox 120 Http2Session.h kMinimumToAck = 4 * 1024 * 1024, applied in
+// Http2Session::UpdateLocalSessionWindow. (Its small-window branch cannot
+// fire with the 12 MiB window Firefox advertises.)
+const firefoxConnCreditBatch = 4 << 20
+
+// chromeConnCreditIdle is Chromium's kDefaultTimeToBufferSmallWindowUpdates
+// (net/spdy/spdy_session.cc): SpdySession::IncreaseRecvWindowSize also
+// writes the connection WINDOW_UPDATE when this long has passed since the
+// last one.
+const chromeConnCreditIdle = 5 * time.Second
+
+// connCreditPolicyFor returns the connection WINDOW_UPDATE cadence for a
+// Layer with fingerprint fp and role role:
+//
+//   - ClientRole, Firefox: once at least firefoxConnCreditBatch is
+//     unacknowledged; no time rule.
+//   - ClientRole, default (Chrome-shaped): once more than half of the
+//     connection window (65535 + connWindowIncrement) is unacknowledged,
+//     or when DATA arrives chromeConnCreditIdle or more after the last one
+//     (Chromium SpdySession::IncreaseRecvWindowSize).
+//   - ServerRole: for every arrival, as before (RFC-001 §3.4.3).
+//
+// Every batch is at most half the connection window, so the peer always has
+// at least half a window to send into while credit is withheld.
+func connCreditPolicyFor(fp H2Fingerprint, role Role) connCreditPolicy {
+	if role != ClientRole {
+		return connCreditPolicy{}
+	}
+	if fp == H2FingerprintFirefox {
+		return connCreditPolicy{batch: firefoxConnCreditBatch}
+	}
+	window := uint32(defaultConnectionWindowSize) + connWindowIncrement(fp)
+	return connCreditPolicy{batch: window / 2, strict: true, idle: chromeConnCreditIdle}
 }
