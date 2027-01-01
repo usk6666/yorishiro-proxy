@@ -178,7 +178,7 @@ The TLS fingerprint makes the proxy's upstream TLS ClientHello mimic a browser (
 - **Current Profile** -- A badge with the active profile and its description
 - **Preset Selection** -- Click a preset to select it: **None (Default Go TLS)**, **Chrome (Latest)**, **Firefox (Latest)**, **Safari (Latest)**, **Edge** or **Random**
 
-**Reset** returns the selection to the current profile and **Apply** sets the selected one. While the proxy is running, a **Change TLS Fingerprint** dialog asks for confirmation first; the new profile applies to new connections only. The proxy defaults to `firefox`. See [TLS configuration](../help/tls.md).
+**Reset** returns the selection to the current profile and **Apply** sets the selected one. While the proxy is running, a **Change TLS Fingerprint** dialog asks for confirmation first; the new profile applies to new connections only. The proxy defaults to `none` (Go's standard TLS). See [TLS configuration](../help/tls.md).
 
 ## Client certificate
 

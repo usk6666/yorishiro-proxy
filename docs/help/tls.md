@@ -4,18 +4,18 @@ yorishiro-proxy provides fine-grained control over TLS behavior for upstream con
 
 ## TLS fingerprinting
 
-When connecting to upstream HTTPS servers, yorishiro-proxy uses [uTLS](https://github.com/refraction-networking/utls) to mimic a real browser's TLS ClientHello. This helps evade JA3/JA4-based bot detection systems.
+By default (`none`), yorishiro-proxy connects to upstream HTTPS servers with Go's standard `crypto/tls` and adds no fingerprint of its own. Select a browser profile to have it use [uTLS](https://github.com/refraction-networking/utls) to mimic that browser's TLS ClientHello instead. This helps evade JA3/JA4-based bot detection systems.
 
 ### Available profiles
 
 | Profile | Description |
 |---------|-------------|
-| `firefox` | Mimics Mozilla Firefox's TLS fingerprint (**default**) |
+| `none` | Uses Go's standard `crypto/tls` stack (no fingerprint spoofing); HTTP/2 pseudo-headers go upstream in the order the client sent them (**default**) |
+| `firefox` | Mimics Mozilla Firefox's TLS fingerprint |
 | `chrome` | Mimics Google Chrome's TLS fingerprint |
 | `safari` | Mimics Apple Safari's TLS fingerprint |
 | `edge` | Mimics Microsoft Edge's TLS fingerprint |
 | `random` | Sends a randomized ClientHello (uTLS `HelloRandomized`) that does not imitate a particular browser |
-| `none` | Uses Go's standard `crypto/tls` stack (no fingerprint spoofing) |
 
 ### Setting the fingerprint profile
 
@@ -50,11 +50,13 @@ YP_TLS_FINGERPRINT=firefox yorishiro-proxy
 
 The fingerprint is **runtime-mutable**: subsequent outbound dials use the new profile, while connections already pinned to a pooled upstream Layer retain the fingerprint they were established with.
 
-When nothing is configured, the profile resolves to `firefox` on every path — live MITM traffic, resend, and fuzz. Set `none` to opt out of spoofing entirely. Values are case-insensitive, and an unknown value (for example a typo like `firefx`) is rejected at config load, at the `-tls-fingerprint` flag, and by the `proxy_start` / `configure` tools, instead of silently falling back to a Go-native ClientHello.
+When nothing is configured, the profile resolves to `none` on every path — live MITM traffic, resend, and fuzz. Name a browser profile to opt in to spoofing. Earlier versions resolved an unset profile to `firefox`; set `firefox` explicitly to keep that behavior. Values are case-insensitive, and an unknown value (for example a typo like `firefx`) is rejected at config load, at the `-tls-fingerprint` flag, and by the `proxy_start` / `configure` tools, instead of silently falling back to a Go-native ClientHello.
 
 ### HTTP/2 fingerprint
 
-Anti-bot frontends also fingerprint a client's HTTP/2 behavior. With `firefox` selected, the upstream HTTP/2 connection preface matches Firefox as well:
+Anti-bot frontends also fingerprint a client's HTTP/2 behavior. With the default `none`, the upstream HTTP/2 connection uses the default SETTINGS and connection WINDOW_UPDATE, and each request carries its pseudo-headers (`:method`, `:scheme`, `:authority`, `:path`, `:protocol`) in the order the client sent them, an unusual order such as `:path :method :authority :scheme` included. The values come from the request as forwarded, so an intercept, transform or plugin edit of the path or method keeps its position. A request with no client order (an HTTP/1.x client, resend, fuzz) uses `:method :scheme :authority :path`.
+
+With `firefox` selected, the upstream HTTP/2 connection preface matches Firefox instead:
 
 | Element | Firefox shape |
 |---------|---------------|
@@ -67,7 +69,8 @@ This corresponds to the Akamai H2 fingerprint `1:65536;2:0;4:131072;5:16384|1251
 > [!NOTE]
 > **Limitations**
 >
-> - Only `firefox` has a dedicated H2 profile. `chrome`, `edge`, `safari`, `random`, and `none` use the default (Chrome-shaped) H2 behavior.
+> - Only `firefox` has a dedicated H2 profile. `chrome`, `edge`, `safari`, and `random` use the default (Chrome-shaped) H2 behavior, pseudo-header order `:method :scheme :authority :path` included; it is not a browser-accurate copy of those browsers. `none` uses the default SETTINGS and window with the client's pseudo-header order.
+> - Under an explicit browser profile, the recorded modified variant of an edited HTTP/2 request shows the client's pseudo-header order, not the profile's order that went on the wire. For `chrome`, `edge`, `safari` and `random` this is new: earlier versions recorded `:method :scheme :authority :path`, which is what those profiles send.
 > - Firefox's PRIORITY frame tree is not reproduced.
 > - Both the TLS ClientHello and the H2 shape are pinned to **Firefox 120**, the newest Firefox profile uTLS ships. An anti-detect browser advertising a newer Firefox user agent shows a small version skew, but the fingerprint is still a genuine Firefox fingerprint.
 > - HTTP/3 / QUIC is out of scope: the proxy advertises only `h2` and `http/1.1` via ALPN.

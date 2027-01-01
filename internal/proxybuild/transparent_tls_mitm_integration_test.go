@@ -545,9 +545,9 @@ func TestTransparent_TLS_NameAdmittedRawRelayed(t *testing.T) {
 	waitRawStream(t, p.store, payload, payload)
 }
 
-// withFirefoxFingerprint sets the production-default uTLS profile
-// (mcpserver resolves tls_fingerprint to "firefox"), whose own ClientHello
-// carries an ALPN extension of its own.
+// withFirefoxFingerprint sets the "firefox" uTLS profile (the production
+// default before USK-1438 made it "none"), whose own ClientHello carries
+// an ALPN extension of its own.
 func withFirefoxFingerprint(d *proxybuild.Deps) { d.BuildConfig.TLSFingerprint = "firefox" }
 
 // Review F-1: with a uTLS profile configured (the production default), a

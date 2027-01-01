@@ -64,7 +64,7 @@ The proxy sends its own SETTINGS before it starts reading the peer's frames.
 
 ### Upstream fingerprint
 
-On the upstream (client-role) side, the connection preface follows the configured [`tls_fingerprint`](tls.md#http2-fingerprint). With the default `firefox`, the proxy sends Firefox's SETTINGS values and order, its connection-level WINDOW_UPDATE increment, and the `:method :path :authority :scheme` pseudo-header order. Other profiles use the default (Chrome-shaped) behavior. The client-facing (server-role) side is unaffected, and recorded raw bytes are never modified.
+On the upstream (client-role) side, the connection preface follows the configured [`tls_fingerprint`](tls.md#http2-fingerprint). With the default `none`, the proxy sends the default SETTINGS and WINDOW_UPDATE, and each request's pseudo-headers in the order the client sent them (`:method :scheme :authority :path` when there is no client order, e.g. an HTTP/1.x client or resend). With `firefox`, the proxy sends Firefox's SETTINGS values and order, its connection-level WINDOW_UPDATE increment, and the `:method :path :authority :scheme` pseudo-header order. Other profiles use the default (Chrome-shaped) behavior, `:method :scheme :authority :path`. The client-facing (server-role) side is unaffected, and recorded raw bytes are never modified.
 
 ### Connection-specific headers stripped on send
 

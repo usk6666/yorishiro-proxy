@@ -53,6 +53,11 @@ type opaqueGRPCWeb struct {
 	// send decode to exactly the observed frames (USK-1450, see
 	// textWireBody).
 	wireBody []byte
+	// pseudoOrder is the observed HTTP/2 request pseudo-header order
+	// (HTTPMessage.PseudoHeaderOrder); nil for HTTP/1.x and responses.
+	// buildHTTPMessage hands it back so an HTTP/2 upstream sees the
+	// client's order under the "none" fingerprint (USK-1438).
+	pseudoOrder []string
 }
 
 // channel is the layer.Channel returned by Wrap. It maintains a small
@@ -423,6 +428,8 @@ func (c *channel) refillFromHTTPMessage(ctx context.Context, env *envelope.Envel
 		wireBase64: isBase64,
 		encoding:   encoding,
 		layout:     newHeaderLayout(msg.Headers, start),
+		// USK-1438: the observed HTTP/2 request pseudo-header order.
+		pseudoOrder: append([]string(nil), msg.PseudoHeaderOrder...),
 	}
 
 	// Decode body LPMs. Returns ParseResult with DataFrames + optional
@@ -1753,6 +1760,10 @@ func buildHTTPMessage(
 		// would be unreachable code.
 		msg.Authority = start.Authority
 		msg.Scheme = start.Scheme
+		// USK-1438: replay the client's HTTP/2 pseudo-header order (nil
+		// for an HTTP/1.x client or a synthetic Start; the HTTP/1.x send
+		// path ignores it).
+		msg.PseudoHeaderOrder = pseudoOrderFromEnv(srcEnv)
 	case envelope.Receive:
 		// Response side: the status observed on the upstream response,
 		// carried on the Start overlay (applyResponseOverlay, USK-1219).

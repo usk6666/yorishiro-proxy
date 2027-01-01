@@ -55,7 +55,8 @@ import (
 type HarnessOptions struct {
 	// TLSFingerprint, when non-empty, is passed as the -tls-fingerprint
 	// flag to mcpserver.Run. Valid values: "chrome", "firefox",
-	// "safari", "edge", "random", "none". Empty leaves the default.
+	// "safari", "edge", "random", "none". Empty leaves the default
+	// ("none": standard crypto/tls, client's pseudo-header order; USK-1438).
 	TLSFingerprint string
 
 	// UpstreamProto selects the test upstream server's wire protocol.

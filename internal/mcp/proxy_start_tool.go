@@ -132,9 +132,10 @@ type proxyStartInput struct {
 	ForwardAsReceived *bool `json:"forward_as_received,omitempty" jsonschema:"plain-HTTP forward proxy only: true relays each request to the upstream exactly as the client sent it (absolute-form request-target, Proxy-Connection / Proxy-Authorization included); false (default) sends origin-form (path + query, Host header as sent) without those two headers, as a client talking to the origin directly would. The recording is the received bytes either way. No effect on CONNECT / SOCKS5 tunnels or transparent mode. Full reference: call docs(topic=\"proxy_start\")"`
 
 	// TLSFingerprint selects the TLS ClientHello fingerprint profile for upstream connections.
-	// Valid values: "firefox" (default), "chrome", "safari", "edge", "random", "none" (standard crypto/tls).
-	// If omitted, defaults to "firefox" (camoufox coherence, USK-1013).
-	TLSFingerprint string `json:"tls_fingerprint,omitempty" jsonschema:"TLS fingerprint profile: firefox (default), chrome, safari, edge, random, none"`
+	// Valid values: "none" (default: standard crypto/tls, client's HTTP/2 pseudo-header order),
+	// "firefox", "chrome", "safari", "edge", "random".
+	// If omitted, defaults to "none" (USK-1438).
+	TLSFingerprint string `json:"tls_fingerprint,omitempty" jsonschema:"TLS fingerprint profile: none (default: standard crypto/tls, HTTP/2 pseudo-headers in the client's order), firefox, chrome, safari, edge, random"`
 
 	// ClientCertPath is the path to a PEM-encoded client certificate for mTLS with upstream servers (global).
 	// Must be used together with client_key. If omitted, no client certificate is presented.
@@ -489,9 +490,9 @@ func (s *Server) resetSettingsToDefaults(listenerName string) {
 		setter.SetUpstreamProxy(nil)
 	}
 
-	// Reset TLS fingerprint to default ("firefox"), including transport rebuild.
+	// Reset TLS fingerprint to default ("none"), including transport rebuild.
 	// Use applyTLSFingerprint to ensure transport is reconstructed (USK-467).
-	// firefox is the boot default (config.DefaultTLSFingerprint, USK-1013).
+	// none is the boot default (config.DefaultTLSFingerprint, USK-1438).
 	_ = s.applyTLSFingerprint(config.DefaultTLSFingerprint)
 
 	// Reset global client certificate.

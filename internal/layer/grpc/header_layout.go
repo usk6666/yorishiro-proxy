@@ -22,6 +22,13 @@ type opaqueGRPC struct {
 	// restore them (rebuildStartHeaders).
 	layout *headerLayout
 
+	// pseudoOrder is the request pseudo-header order the HTTP/2 Layer
+	// observed on the absorbed HEADERS (H2HeadersEvent.PseudoOrder).
+	// startHeadersEvent hands it back so the opposite-side HTTP/2 Layer
+	// replays the client's order under the "none" fingerprint (USK-1438).
+	// nil for responses and for synthetic producers.
+	pseudoOrder []string
+
 	// endStreamEnd is non-nil when the Receive HEADERS frame carried
 	// END_STREAM: a trailers-only response (grpc-status in the headers) or
 	// a bare response without any grpc-status (e.g. a load balancer's

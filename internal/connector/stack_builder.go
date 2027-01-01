@@ -658,7 +658,7 @@ func (c *BuildConfig) EffectiveTLSFingerprint() string {
 // the H2 selection separates would let a connection be reused under the
 // wrong send-shape, a silent fingerprint incoherence. Today the only
 // merged set is the "none" spellings plus "", which all share both the
-// standard-crypto/tls handshake and the default H2 shape. Re-check this
+// standard-crypto/tls handshake and the H2FingerprintNone shape (USK-1438). Re-check this
 // when adding a second sentinel/alias to UTLSProfileFor, or when
 // resolveH2Fingerprint starts discriminating beyond "firefox".
 //

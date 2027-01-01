@@ -15,23 +15,34 @@ import (
 // MITM proxy to present a coherent browser identity, the proxy's own upstream
 // H2 shape must match the browser it claims to be via tls_fingerprint.
 //
-// Only H2FingerprintFirefox diverges from the historical (Chrome-ish) shape;
-// every other value — including chrome / edge / safari / random / none / unset
-// — resolves to H2FingerprintDefault and keeps the pre-USK-1007 wire output
+// H2FingerprintFirefox diverges from the historical (Chrome-ish) shape in
+// SETTINGS, the connection WINDOW_UPDATE increment and the request
+// pseudo-header order. H2FingerprintNone ("none" or unset, the default since
+// USK-1438) keeps the historical SETTINGS and window and differs only in the
+// pseudo-header order: it sends the order the client used
+// (H2HeadersEvent.PseudoOrder). chrome / edge / safari / random / unknown
+// resolve to H2FingerprintDefault and keep the pre-USK-1007 wire output
 // byte-for-byte, except the connection WINDOW_UPDATE cadence, which is
-// Chrome-shaped on ClientRole (connCreditPolicyFor). See docs/rfc/envelope.md
-// §3.4.
+// Chrome-shaped on ClientRole for both Default and None
+// (connCreditPolicyFor). See docs/rfc/envelope.md §3.4.3.
 type H2Fingerprint int
 
 const (
 	// H2FingerprintDefault is the historical Chrome-shaped ClientRole H2
 	// send-fingerprint. It is the fallback for every profile except
-	// "firefox" and for every ServerRole Layer.
+	// "firefox" / "none" / unset and for every ServerRole Layer.
 	H2FingerprintDefault H2Fingerprint = iota
 	// H2FingerprintFirefox emits a Firefox-shaped ClientRole H2
 	// send-fingerprint (SETTINGS, WINDOW_UPDATE increment, pseudo-header
 	// order). Applies to the upstream (ClientRole) send-shape only.
 	H2FingerprintFirefox
+	// H2FingerprintNone is the ClientRole send-fingerprint for
+	// tls_fingerprint "none" or unset (USK-1438): the SETTINGS, window
+	// increment and WINDOW_UPDATE cadence of H2FingerprintDefault, and the
+	// request pseudo-headers in the order the client sent them
+	// (H2HeadersEvent.PseudoOrder; :method :scheme :authority :path when
+	// there is none).
+	H2FingerprintNone
 )
 
 // Firefox HTTP/2 wire constants.
@@ -70,7 +81,8 @@ func ClientFingerprint(profile string) H2Fingerprint {
 // resolveH2Fingerprint maps a tls_fingerprint profile string to the H2
 // send-fingerprint the Layer should present. Firefox shaping applies to the
 // upstream (ClientRole) send-shape only; ServerRole (client-facing) Layers
-// always use the default shape. Unknown / empty profiles fall back to the
+// always use the default shape. "" and "none" (case-insensitive, trimmed)
+// resolve to H2FingerprintNone (USK-1438). Unknown profiles fall back to the
 // default with no error (mirrors the uTLS layer's fallback, USK-1007 U2).
 func resolveH2Fingerprint(profile string, role Role) H2Fingerprint {
 	if role != ClientRole {
@@ -79,6 +91,8 @@ func resolveH2Fingerprint(profile string, role Role) H2Fingerprint {
 	switch strings.ToLower(strings.TrimSpace(profile)) {
 	case "firefox":
 		return H2FingerprintFirefox
+	case "", "none":
+		return H2FingerprintNone
 	default:
 		return H2FingerprintDefault
 	}

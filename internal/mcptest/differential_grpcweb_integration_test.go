@@ -77,8 +77,9 @@ const (
 	diffGRPCWebRespAcceptEncoding = "identity, gzip"
 )
 
-// diffGRPCWebH2Request has the pseudo-headers in the proxy's default
-// fingerprint order, like the HTTP/2 and gRPC oracles' requests.
+// diffGRPCWebH2Request has the pseudo-headers in the Firefox order, like
+// the HTTP/2 and gRPC oracles' requests; the default "none" fingerprint
+// relays it as sent (USK-1438).
 func diffGRPCWebH2Request(text bool, data ...[]byte) func(string) mcptest.H2Message {
 	return diffGRPCWebH2RequestTimeout(text, diffGRPCWebTimeout, data...)
 }
@@ -181,6 +182,19 @@ func TestE2E_DifferentialGRPCWeb_H2_Text_SplitInsideQuanta(t *testing.T) {
 	res := runDiffGRPCWebH2(t, mcptest.DifferentialGRPCWebH2Spec{
 		Request:  diffGRPCWebH2Request(true, diffGRPCSplit(req, 1, 6, len(req)-2)...),
 		Response: diffGRPCWebH2Response(true, diffGRPCSplit(resp, 1, 6, len(resp)-2)...),
+	})
+	assertDiffGRPCWebH2Populated(t, res, 2, 3)
+}
+
+// TestE2E_DifferentialGRPCWeb_H2_ClientPseudoOrderKept: binary gRPC-Web
+// over HTTP/2 whose pseudo-headers arrive :path first reaches the upstream
+// in that order under the default tls_fingerprint (USK-1438).
+func TestE2E_DifferentialGRPCWeb_H2_ClientPseudoOrderKept(t *testing.T) {
+	req := diffGRPCWebBody(false, diffGRPCWebRequestFrames())
+	resp := diffGRPCWebBody(false, diffGRPCWebResponseFrames())
+	res := runDiffGRPCWebH2(t, mcptest.DifferentialGRPCWebH2Spec{
+		Request:  diffPathFirst(diffGRPCWebH2Request(false, req)),
+		Response: diffGRPCWebH2Response(false, resp),
 	})
 	assertDiffGRPCWebH2Populated(t, res, 2, 3)
 }

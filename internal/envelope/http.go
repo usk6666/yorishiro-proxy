@@ -176,6 +176,22 @@ type HTTPMessage struct {
 	// for this type).
 	ConnectProtocol string
 
+	// PseudoHeaderOrder is the order in which an HTTP/2 request's
+	// pseudo-headers were observed on the wire (e.g. [":path", ":method",
+	// ":authority", ":scheme"]). Only the request pseudo-header names
+	// (:method, :scheme, :authority, :path, :protocol) appear, each once,
+	// in first-occurrence order. The values always come from the
+	// structured fields above; this slice only records positions.
+	//
+	// HTTP/2 only (USK-1438): nil for HTTP/1.x, for responses, and for
+	// messages built by the proxy itself (resend, synthetic responses).
+	// The HTTP/2 send path replays this order under the "none"
+	// fingerprint (the default), so the upstream sees the pseudo-headers in
+	// the client's order. An explicit browser fingerprint ignores it and
+	// uses its own order. nil falls back to :method :scheme :authority
+	// :path.
+	PseudoHeaderOrder []string
+
 	// HTTPVersion is the wire-observed HTTP protocol version (USK-788).
 	// Canonical values are HTTPVersion10 / HTTPVersion11 / HTTPVersionH2 /
 	// HTTPVersionH2C ("http/1.0" / "http/1.1" / "h2" / "h2c") — see the
@@ -251,19 +267,20 @@ func (m *HTTPMessage) Protocol() Protocol { return ProtocolHTTP }
 // the terminal reference.
 func (m *HTTPMessage) CloneMessage() Message {
 	clone := &HTTPMessage{
-		Method:          m.Method,
-		Scheme:          m.Scheme,
-		Authority:       m.Authority,
-		Path:            m.Path,
-		RawQuery:        m.RawQuery,
-		ConnectProtocol: m.ConnectProtocol,
-		HTTPVersion:     m.HTTPVersion,
-		Status:          m.Status,
-		StatusReason:    m.StatusReason,
-		Headers:         cloneKeyValues(m.Headers),
-		Trailers:        cloneKeyValues(m.Trailers),
-		Body:            cloneBytes(m.Body),
-		Anomalies:       cloneAnomalies(m.Anomalies),
+		Method:            m.Method,
+		Scheme:            m.Scheme,
+		Authority:         m.Authority,
+		Path:              m.Path,
+		RawQuery:          m.RawQuery,
+		ConnectProtocol:   m.ConnectProtocol,
+		HTTPVersion:       m.HTTPVersion,
+		Status:            m.Status,
+		StatusReason:      m.StatusReason,
+		Headers:           cloneKeyValues(m.Headers),
+		PseudoHeaderOrder: cloneStrings(m.PseudoHeaderOrder),
+		Trailers:          cloneKeyValues(m.Trailers),
+		Body:              cloneBytes(m.Body),
+		Anomalies:         cloneAnomalies(m.Anomalies),
 		// BodyStream intentionally not cloned (one-shot reader).
 	}
 	if m.BodyBuffer != nil {

@@ -222,6 +222,10 @@ func buildHTTPDict(d *MessageDict, m *envelope.HTTPMessage, maxBody int64) error
 			Anomalies:  m.Anomalies,
 			BodyStream: m.BodyStream,
 			BodyBuffer: m.BodyBuffer,
+			// PseudoHeaderOrder is not exposed to Starlark; carry the
+			// wire order through so an edited HTTP/2 request keeps the
+			// client's pseudo-header order (USK-1438).
+			PseudoHeaderOrder: m.PseudoHeaderOrder,
 		}
 		if err := readScalar(d, "method", &out.Method); err != nil {
 			return nil, err

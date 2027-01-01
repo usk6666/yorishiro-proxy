@@ -101,12 +101,12 @@ Each entry maps a local port number (string key) to either:
 
 ### tls_fingerprint (string, optional)
 TLS ClientHello fingerprint profile for upstream connections.
-- `"firefox"` (default): Mimic Firefox browser TLS fingerprint (camoufox coherence).
+- `"none"` (default): Use standard Go crypto/tls (no fingerprint mimicry); HTTP/2 pseudo-headers go upstream in the order the client sent them.
+- `"firefox"`: Mimic Firefox browser TLS fingerprint, HTTP/2 shape included (camoufox coherence).
 - `"chrome"`: Mimic Chrome browser TLS fingerprint.
 - `"safari"`: Mimic Safari browser TLS fingerprint.
 - `"edge"`: Mimic Edge browser TLS fingerprint.
 - `"random"`: Select a random browser fingerprint per connection.
-- `"none"`: Use standard Go crypto/tls (no fingerprint mimicry).
 
 This helps evade JA3/JA4-based bot detection during vulnerability assessments.
 

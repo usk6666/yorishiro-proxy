@@ -580,7 +580,11 @@ func (c *grpcChannel) absorbHeaders(ev *envelope.Envelope, evt *http2.H2HeadersE
 	startMsg, encoding := buildStartMessage(evt, ev.Direction)
 	// USK-1251: the observed control-header layout rides on the Start so
 	// the opposite-side Channel's sendStart can restore it.
-	opaque := &opaqueGRPC{layout: newHeaderLayout(evt.Headers, startMsg)}
+	// USK-1438: so is the request pseudo-header order.
+	opaque := &opaqueGRPC{
+		layout:      newHeaderLayout(evt.Headers, startMsg),
+		pseudoOrder: append([]string(nil), evt.PseudoOrder...),
+	}
 	dir.service = startMsg.Service
 	dir.method = startMsg.Method
 	dir.encoding = encoding
@@ -1272,6 +1276,10 @@ func startHeadersEvent(env *envelope.Envelope, m *envelope.GRPCStartMessage) *ht
 	} else {
 		headers = buildStartHeaderKVs(env, m)
 	}
+	var pseudoOrder []string
+	if opaque != nil {
+		pseudoOrder = opaque.pseudoOrder
+	}
 
 	// Compute :path from the derived Service/Method view, falling back to
 	// the wire overlay when that view cannot represent the observed :path
@@ -1290,9 +1298,12 @@ func startHeadersEvent(env *envelope.Envelope, m *envelope.GRPCStartMessage) *ht
 		Authority: authorityForStart(m),
 		Path:      pathForStart(m),
 		RawQuery:  m.RawQuery,
-		Status:    statusFor(env, m),
-		Headers:   headers,
-		EndStream: false,
+		// USK-1438: the client's pseudo-header order, replayed under the
+		// "none" fingerprint.
+		PseudoOrder: pseudoOrder,
+		Status:      statusFor(env, m),
+		Headers:     headers,
+		EndStream:   false,
 	}
 }
 

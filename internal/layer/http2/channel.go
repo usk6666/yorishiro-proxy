@@ -1033,9 +1033,10 @@ func BuildHeaderFieldsFromEvent(env *envelope.Envelope, evt *H2HeadersEvent) []h
 
 // BuildHeaderFieldsFromEventWithFingerprint is the fingerprint-aware variant
 // of BuildHeaderFieldsFromEvent (USK-1007). fp selects the request
-// pseudo-header order: H2FingerprintFirefox emits :method :path :authority
-// :scheme; every other value keeps the historical :method :scheme :authority
-// :path order. Response pseudo-headers (:status) are unaffected. The native
+// pseudo-header order (appendRequestPseudoHeaders): H2FingerprintFirefox
+// emits :method :path :authority :scheme, H2FingerprintNone follows
+// evt.PseudoOrder (USK-1438), and H2FingerprintDefault keeps the historical
+// :method :scheme :authority :path order. Response pseudo-headers (:status) are unaffected. The native
 // send path (sendHeadersEvent) calls this with the Layer's resolved
 // fingerprint so the wire order matches the browser identity.
 func BuildHeaderFieldsFromEventWithFingerprint(env *envelope.Envelope, evt *H2HeadersEvent, fp H2Fingerprint) []hpack.HeaderField {
@@ -1058,12 +1059,19 @@ func BuildHeaderFieldsFromEventWithFingerprint(env *envelope.Envelope, evt *H2He
 // `te` values other than "trailers" are reported as `"te: <value>"` to
 // mirror the receive-side anomaly Detail shape (assembler.go
 // regularHeaderAnomalies).
+//
+// The request pseudo-headers use the H2FingerprintNone order — the
+// default fingerprint's (USK-1438): evt.PseudoOrder, or :method :scheme
+// :authority :path when it is nil. The WireEncoder (EncodeWireBytes) uses
+// this to render the modified variant, so under an explicit browser
+// fingerprint the recorded variant's pseudo-header order can differ from
+// the one that Layer put on the wire.
 func BuildHeaderFieldsFromEventWithDiag(env *envelope.Envelope, evt *H2HeadersEvent) ([]hpack.HeaderField, []string) {
-	return buildHeaderFieldsFromEventWithDiag(env, evt, H2FingerprintDefault)
+	return buildHeaderFieldsFromEventWithDiag(env, evt, H2FingerprintNone)
 }
 
 // buildHeaderFieldsFromEventWithDiag is the shared implementation behind
-// BuildHeaderFieldsFromEventWithDiag (default fingerprint) and
+// BuildHeaderFieldsFromEventWithDiag (H2FingerprintNone) and
 // BuildHeaderFieldsFromEventWithFingerprint (explicit fingerprint). fp only
 // affects request pseudo-header ordering (appendRequestPseudoHeaders); the
 // connection-specific strip and response path are identical for all
@@ -1124,18 +1132,25 @@ func appendResponsePseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent) [
 // appendRequestPseudoHeaders adds the :method / :scheme / :authority /
 // :path / :protocol pseudo-headers for a request HEADERS event.
 //
-// The pseudo-header *order* is proxy-authored (the wire-observed order is
-// discarded on the Send path — HPACK re-encodes from the structured event),
-// so selecting it by fingerprint is not a normalization of wire-real data
-// (CLAUDE.md MITM Principle #1 applies to real headers, appended verbatim by
-// the caller after these pseudo-headers). USK-1007:
+// The values always come from the structured fields, so an edit of them
+// keeps its position. The order is selected by fingerprint (USK-1007,
+// USK-1438):
 //
+//   - H2FingerprintNone ("none" / unset): the order the client sent
+//     (evt.PseudoOrder). A pseudo-header that is sent but missing from that
+//     order follows in the fallback order :method :scheme :authority :path
+//     :protocol, still before the regular headers; with no order at all (an
+//     HTTP/1.x client, resend / fuzz, a synthetic producer) the whole list
+//     is in the fallback order.
 //   - H2FingerprintDefault (Chrome-shaped): :method :scheme :authority :path
 //   - H2FingerprintFirefox:                 :method :path :authority :scheme
 //
-// :authority is emitted only when non-empty (both orders). :protocol is
-// appended last for extended CONNECT (RFC 8441 §4), unchanged across
-// fingerprints.
+// Default and Firefox ignore evt.PseudoOrder: an explicit browser
+// fingerprint claims that browser's order (CLAUDE.md MITM Principle #1
+// applies to the real headers, appended verbatim by the caller after these
+// pseudo-headers). :authority is emitted only when non-empty. :protocol is
+// emitted only for extended CONNECT (RFC 8441 §4), last for Default and
+// Firefox.
 func appendRequestPseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent, fp H2Fingerprint) []hpack.HeaderField {
 	method := evt.Method
 	if method == "" {
@@ -1159,14 +1174,30 @@ func appendRequestPseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent, fp
 	hasAuthority := evt.Authority != ""
 	authorityField := hpack.HeaderField{Name: ":authority", Value: evt.Authority}
 
-	if fp == H2FingerprintFirefox {
+	// RFC 8441 §4: extended CONNECT carries :protocol on the request.
+	// Emit it only when the event actually populates the field — this
+	// keeps classic CONNECT (Method=CONNECT, ConnectProtocol="")
+	// wire-compatible with HTTP/2 Layer's pre-USK-764 output.
+	hasProtocol := evt.Method == "CONNECT" && evt.ConnectProtocol != ""
+	protocolField := hpack.HeaderField{Name: ":protocol", Value: evt.ConnectProtocol}
+
+	switch fp {
+	case H2FingerprintNone:
+		return appendPseudoHeadersInOrder(out, evt.PseudoOrder, [numRequestPseudo]pseudoField{
+			{methodField, true},
+			{schemeField, true},
+			{authorityField, hasAuthority},
+			{pathField, true},
+			{protocolField, hasProtocol},
+		})
+	case H2FingerprintFirefox:
 		// Firefox: :method :path :authority :scheme
 		out = append(out, methodField, pathField)
 		if hasAuthority {
 			out = append(out, authorityField)
 		}
 		out = append(out, schemeField)
-	} else {
+	default:
 		// Default (Chrome-shaped): :method :scheme :authority :path
 		out = append(out, methodField, schemeField)
 		if hasAuthority {
@@ -1174,13 +1205,41 @@ func appendRequestPseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent, fp
 		}
 		out = append(out, pathField)
 	}
+	if hasProtocol {
+		out = append(out, protocolField)
+	}
+	return out
+}
 
-	// RFC 8441 §4: extended CONNECT carries :protocol on the request.
-	// Emit it only when the event actually populates the field — this
-	// keeps classic CONNECT (Method=CONNECT, ConnectProtocol="")
-	// wire-compatible with HTTP/2 Layer's pre-USK-764 output.
-	if evt.Method == "CONNECT" && evt.ConnectProtocol != "" {
-		out = append(out, hpack.HeaderField{Name: ":protocol", Value: evt.ConnectProtocol})
+// numRequestPseudo is the number of request pseudo-headers (:method :scheme
+// :authority :path :protocol).
+const numRequestPseudo = 5
+
+// pseudoField is one request pseudo-header and whether it is sent.
+type pseudoField struct {
+	field   hpack.HeaderField
+	present bool
+}
+
+// appendPseudoHeadersInOrder appends the present fields of fallback in the
+// order given by order, then the present fields order did not name in
+// fallback order. Names in order that are not present, or repeated, are
+// skipped.
+func appendPseudoHeadersInOrder(out []hpack.HeaderField, order []string, fallback [numRequestPseudo]pseudoField) []hpack.HeaderField {
+	var emitted [numRequestPseudo]bool
+	for _, name := range order {
+		for i, pf := range fallback {
+			if pf.field.Name == name && pf.present && !emitted[i] {
+				out = append(out, pf.field)
+				emitted[i] = true
+				break
+			}
+		}
+	}
+	for i, pf := range fallback {
+		if pf.present && !emitted[i] {
+			out = append(out, pf.field)
+		}
 	}
 	return out
 }

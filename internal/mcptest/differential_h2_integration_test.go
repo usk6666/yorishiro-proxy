@@ -88,3 +88,78 @@ func TestE2E_DifferentialH2_POSTWithBody(t *testing.T) {
 		t.Errorf("RecordedResponse.Data = %q, want one frame %q", got, "hello, h2")
 	}
 }
+
+// diffPathFirst returns req with its pseudo-headers reordered to
+// :path :method :authority :scheme — an order neither the Chrome-shaped nor
+// the Firefox-shaped send path produces, so a relay that re-orders the
+// pseudo-headers is caught by the header-order comparison (USK-1438).
+func diffPathFirst(req func(string) mcptest.H2Message) func(string) mcptest.H2Message {
+	return func(up string) mcptest.H2Message {
+		m := req(up)
+		pseudo := map[string]mcptest.H2Field{}
+		var regular []mcptest.H2Field
+		for _, f := range m.Headers {
+			if len(f.Name) > 0 && f.Name[0] == ':' {
+				pseudo[f.Name] = f
+				continue
+			}
+			regular = append(regular, f)
+		}
+		headers := make([]mcptest.H2Field, 0, len(m.Headers))
+		for _, name := range []string{":path", ":method", ":authority", ":scheme"} {
+			if f, ok := pseudo[name]; ok {
+				headers = append(headers, f)
+			}
+		}
+		m.Headers = append(headers, regular...)
+		return m
+	}
+}
+
+// TestE2E_DifferentialH2_ClientPseudoOrderKept: under the default
+// tls_fingerprint (unset, "none") the upstream receives the request
+// pseudo-headers in the client's order, and the recording keeps it
+// (USK-1438).
+func TestE2E_DifferentialH2_ClientPseudoOrderKept(t *testing.T) {
+	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
+	proxyAddr := diffStartForwardProxy(t, h)
+
+	res := h.AssertDifferentialH2(t, proxyAddr, mcptest.DifferentialH2Spec{
+		Request: diffPathFirst(func(up string) mcptest.H2Message {
+			return mcptest.H2Message{
+				Headers: []mcptest.H2Field{
+					{Name: ":method", Value: "GET"},
+					{Name: ":path", Value: "/differential/h2/path-first?q=1"},
+					{Name: ":authority", Value: up},
+					{Name: ":scheme", Value: "https"},
+					{Name: "accept", Value: "*/*"},
+				},
+				End: mcptest.H2StreamEnd{Kind: mcptest.H2EndStream},
+			}
+		}),
+		Response: diffH2Response("path first"),
+	})
+	assertDiffH2ResultPopulated(t, res)
+	want := []string{":path", ":method", ":authority", ":scheme"}
+	for name, m := range map[string]mcptest.H2Message{
+		"UpstreamViaProxy": res.UpstreamViaProxy,
+		"RecordedRequest":  res.RecordedRequest,
+	} {
+		var got []string
+		for _, f := range m.Headers {
+			if len(f.Name) > 0 && f.Name[0] == ':' {
+				got = append(got, f.Name)
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s pseudo order = %v, want %v", name, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s pseudo order = %v, want %v", name, got, want)
+				break
+			}
+		}
+	}
+}

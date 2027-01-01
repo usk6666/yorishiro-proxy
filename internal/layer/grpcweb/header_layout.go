@@ -100,6 +100,18 @@ func layoutFromEnv(env *envelope.Envelope) *headerLayout {
 	return nil
 }
 
+// pseudoOrderFromEnv returns the observed HTTP/2 request pseudo-header
+// order attached to env's Opaque, or nil when env is nil or carries none.
+func pseudoOrderFromEnv(env *envelope.Envelope) []string {
+	if env == nil {
+		return nil
+	}
+	if o, ok := env.Opaque.(*opaqueGRPCWeb); ok {
+		return o.pseudoOrder
+	}
+	return nil
+}
+
 // rebuildStartHeaders returns the outbound header list for start: the
 // preserved Metadata in its order with the four control headers re-inserted.
 //

@@ -62,8 +62,9 @@ type options struct {
 	stateReleaser        pluginv2.StateReleaser
 	goAwayObserver       func()
 	// h2FingerprintProfile is the raw tls_fingerprint value (e.g.
-	// "firefox") driving the upstream (ClientRole) HTTP/2 send-shape. Empty
-	// / unknown / non-firefox values resolve to H2FingerprintDefault. See
+	// "firefox") driving the upstream (ClientRole) HTTP/2 send-shape.
+	// "firefox" resolves to H2FingerprintFirefox, empty / "none" to
+	// H2FingerprintNone, and every other value to H2FingerprintDefault. See
 	// WithH2Fingerprint and resolveH2Fingerprint (fingerprint.go).
 	h2FingerprintProfile string
 	// enableConnectProtocol overrides the ServerRole-only default
@@ -147,11 +148,14 @@ func WithMaxHeaderListSize(n uint32) Option {
 
 // WithH2Fingerprint selects the browser-shaped HTTP/2 send-fingerprint the
 // upstream (ClientRole) Layer presents to the peer, sourced from the
-// existing tls_fingerprint value (BuildConfig.EffectiveTLSFingerprint). Only
-// "firefox" diverges from the historical (Chrome-shaped) behaviour; every
-// other value — chrome / edge / safari / random / none / unknown / empty —
-// keeps the pre-USK-1007 SETTINGS, WINDOW_UPDATE increment, and pseudo-header
-// order byte-for-byte. The profile has no effect on ServerRole (client-facing)
+// existing tls_fingerprint value (BuildConfig.EffectiveTLSFingerprint).
+// "firefox" sends Firefox's SETTINGS, WINDOW_UPDATE increment and
+// pseudo-header order. Empty / "none" (the default, USK-1438) keeps the
+// historical SETTINGS and WINDOW_UPDATE increment but sends the request
+// pseudo-headers in the order the client sent them
+// (H2HeadersEvent.PseudoOrder). Every other value — chrome / edge / safari /
+// random / unknown — keeps the pre-USK-1007 SETTINGS, WINDOW_UPDATE
+// increment, and pseudo-header order byte-for-byte. The profile has no effect on ServerRole (client-facing)
 // Layers: browser fingerprinting concerns the proxy's *upstream* send-shape.
 func WithH2Fingerprint(profile string) Option {
 	return func(o *options) { o.h2FingerprintProfile = profile }

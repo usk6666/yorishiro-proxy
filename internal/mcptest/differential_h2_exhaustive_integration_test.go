@@ -14,8 +14,8 @@ import (
 )
 
 // TestE2E_DifferentialH2_BodylessGET: HEADERS(END_STREAM) with a few
-// regular headers, request pseudo-headers in the default (Firefox)
-// fingerprint order.
+// regular headers, request pseudo-headers in the Firefox order (the
+// default "none" fingerprint relays the client's order, USK-1438).
 func TestE2E_DifferentialH2_BodylessGET(t *testing.T) {
 	h := mcptest.StartHarness(t, mcptest.HarnessOptions{})
 	proxyAddr := diffStartForwardProxy(t, h)

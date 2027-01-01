@@ -57,7 +57,7 @@ func TestLoadFile_TLSFingerprint(t *testing.T) {
 }
 
 // TestResolveTLSFingerprint covers the boot-time fingerprint resolution
-// precedence (proxyCfg > cfg > firefox default) — USK-1013.
+// precedence (proxyCfg > cfg > "none" default) — USK-1013, USK-1438.
 //
 // USK-1021: the resolver is identity-preserving. The "none" opt-out sentinel
 // is returned verbatim so reporting can distinguish "explicitly opted out"
@@ -71,16 +71,16 @@ func TestResolveTLSFingerprint(t *testing.T) {
 		want     string
 	}{
 		{
-			name:     "both empty defaults to firefox",
+			name:     "both empty defaults to none",
 			cfg:      &Config{},
 			proxyCfg: &ProxyConfig{},
-			want:     "firefox",
+			want:     "none",
 		},
 		{
-			name:     "nil both defaults to firefox",
+			name:     "nil both defaults to none",
 			cfg:      nil,
 			proxyCfg: nil,
-			want:     "firefox",
+			want:     "none",
 		},
 		{
 			name:     "proxyCfg wins over cfg",
@@ -98,7 +98,7 @@ func TestResolveTLSFingerprint(t *testing.T) {
 			name:     "nil cfg skips top-level tier (live-path contract)",
 			cfg:      nil,
 			proxyCfg: &ProxyConfig{},
-			want:     "firefox",
+			want:     "none",
 		},
 		{
 			name:     "explicit none is preserved as an identity",
@@ -193,7 +193,7 @@ func TestProxyConfig_Validate_TLSFingerprint(t *testing.T) {
 		{"edge", "edge", false},
 		{"random", "random", false},
 		{"none", "none", false},
-		{"unset means default firefox", "", false},
+		{"unset means default none", "", false},
 		{"mixed case is accepted", "Firefox", false},
 		{"whitespace is trimmed", "  none  ", false},
 		{"typo is rejected", "firefx", true},
