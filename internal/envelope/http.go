@@ -78,8 +78,9 @@ const (
 	// line".
 	AnomalyLeadingEmptyLines AnomalyType = "LeadingEmptyLines"
 	// AnomalyRequestLineWhitespace indicates that the HTTP/1.x request line
-	// began with whitespace or separated its parts with something other
-	// than one SP (HTAB, VT, FF, bare CR, or a run of them). RFC 9112 §3
+	// began or ended with whitespace, had further words after the version,
+	// or separated its parts with something other than one SP (HTAB, VT,
+	// FF, bare CR, or a run of them). RFC 9112 §3
 	// lets a recipient split on that whitespace; the parser did, so
 	// Method / Path are the parts a lenient server acts on. Envelope.Raw
 	// keeps the line as received, and it was forwarded as received unless

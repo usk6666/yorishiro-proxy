@@ -79,14 +79,16 @@ const (
 	// request line".
 	AnomalyLeadingEmptyLines AnomalyType = "LeadingEmptyLines"
 	// AnomalyRequestLineWhitespace indicates that the request line was not
-	// three parts joined by single SP bytes: it began with whitespace, or a
-	// separator was HTAB, VT, FF, a bare CR or a run of several such bytes.
+	// three parts joined by single SP bytes: it began or ended with
+	// whitespace, had further words after the version, or a separator was
+	// HTAB, VT, FF, a bare CR or a run of several such bytes.
 	// RFC 9112 §3 lets a recipient split the request line on any of them,
 	// and lenient servers do; the parser reads the line the same way, so
 	// Method / RequestURI / Proto are the parts such a server acts on. The
 	// line is kept verbatim in WireHead / RawBytes and forwarded as
 	// received unless an edit rebuilds it. Detail names what was seen
-	// (e.g. "HTAB separator", "leading whitespace", "repeated separator").
+	// (e.g. "HTAB separator", "leading whitespace", "repeated separator",
+	// "trailing whitespace", "extra words after version").
 	AnomalyRequestLineWhitespace AnomalyType = "RequestLineWhitespace"
 )
 

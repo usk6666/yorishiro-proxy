@@ -453,9 +453,11 @@ func parseRequestLineTerm(r *bufio.Reader, cw rawSink) (method, requestURI, prot
 // The line holds no LF, so every CR in it is a bare CR. Everything after
 // the second separator is the version as read.
 //
-// A line that is not exactly "METHOD SP target SP version" (leading
-// whitespace, a separator other than one SP) yields wsDetail naming what
-// was seen, comma-separated; a clean line yields "". With fewer than
+// A line that is not exactly "METHOD SP target SP version" (leading or
+// trailing whitespace, a separator other than one SP, further words after
+// the version) yields wsDetail naming what was seen, comma-separated; a
+// clean line yields "". Trailing whitespace and further words stay in the
+// version as read; only the anomaly records them. With fewer than
 // three parts the version defaults to HTTP/1.1 (best effort).
 func splitRequestLine(line string) (method, requestURI, proto, wsDetail string) {
 	var notes wsNotes
@@ -471,8 +473,15 @@ func splitRequestLine(line string) (method, requestURI, proto, wsDetail string) 
 		end = requestLineWordEnd(line, i)
 		requestURI = line[i:end]
 		if end < len(line) {
-			proto = line[notes.separator(line, end):]
+			i = notes.separator(line, end)
+			proto = line[i:]
+			if j := requestLineWordEnd(line, i); skipRequestLineSpace(line, j) < len(line) {
+				notes.add("extra words after version")
+			}
 		}
+	}
+	if n := len(line); n > 0 && isRequestLineSpace(line[n-1]) {
+		notes.add("trailing whitespace")
 	}
 	return method, requestURI, proto, strings.Join(notes, ", ")
 }

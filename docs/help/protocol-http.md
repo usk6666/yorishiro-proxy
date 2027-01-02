@@ -113,7 +113,7 @@ RFC 9112 §3 lets a server split the request line on any whitespace, and many do
 
 - Whitespace before the method is skipped.
 - The method, request-target and version are separated by any run of space, tab, VT (`0x0B`), FF (`0x0C`) or a bare CR. Other bytes never split, including non-ASCII spaces such as U+00A0 inside the target.
-- Such a line is recorded with the `http_anomaly_request_line_whitespace` anomaly (type `RequestLineWhitespace`), whose detail names what was seen (`leading whitespace`, `HTAB separator`, `repeated separator`, ...). A line with single spaces records nothing. CR / LF bytes before the line are a separate anomaly, `http_anomaly_leading_empty_lines`.
+- Such a line is recorded with the `http_anomaly_request_line_whitespace` anomaly (type `RequestLineWhitespace`), whose detail names what was seen (`leading whitespace`, `HTAB separator`, `repeated separator`, `trailing whitespace`, ...). A line with single spaces records nothing. CR / LF bytes before the line are a separate anomaly, `http_anomaly_leading_empty_lines`.
 - An unchanged request is forwarded and recorded byte-for-byte. When a rule, intercept or plugin changes the method or path (or a header change makes the proxy rewrite the head), the request line is rewritten with single spaces; the original whitespace is not kept in that modified variant, while the original variant keeps the wire bytes.
 
 ## HTTP request smuggling detection
