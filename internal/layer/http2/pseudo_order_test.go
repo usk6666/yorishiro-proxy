@@ -110,7 +110,8 @@ func TestLayer_RelayPseudoOrder_ExplicitFingerprintKeepsItsOrder(t *testing.T) {
 		want    []string
 	}{
 		{"firefox", "firefox", []string{":method", ":path", ":authority", ":scheme"}},
-		{"chrome", "chrome", []string{":method", ":scheme", ":authority", ":path"}},
+		{"chrome", "chrome", []string{":method", ":authority", ":scheme", ":path"}},
+		{"edge", "edge", []string{":method", ":authority", ":scheme", ":path"}},
 		{"safari", "safari", []string{":method", ":scheme", ":authority", ":path"}},
 	}
 	for _, tt := range tests {

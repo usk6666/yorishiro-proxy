@@ -63,8 +63,9 @@ type options struct {
 	goAwayObserver       func()
 	// h2FingerprintProfile is the raw tls_fingerprint value (e.g.
 	// "firefox") driving the upstream (ClientRole) HTTP/2 send-shape.
-	// "firefox" resolves to H2FingerprintFirefox, empty / "none" to
-	// H2FingerprintNone, and every other value to H2FingerprintDefault. See
+	// "firefox" resolves to H2FingerprintFirefox, "chrome" / "edge" to
+	// H2FingerprintChrome, empty / "none" to H2FingerprintNone, and every
+	// other value to H2FingerprintDefault. See
 	// WithH2Fingerprint and resolveH2Fingerprint (fingerprint.go).
 	h2FingerprintProfile string
 	// enableConnectProtocol overrides the ServerRole-only default
@@ -150,13 +151,14 @@ func WithMaxHeaderListSize(n uint32) Option {
 // upstream (ClientRole) Layer presents to the peer, sourced from the
 // existing tls_fingerprint value (BuildConfig.EffectiveTLSFingerprint).
 // "firefox" sends Firefox's SETTINGS, WINDOW_UPDATE increment and
-// pseudo-header order. Empty / "none" (the default, USK-1438) keeps the
-// historical SETTINGS and WINDOW_UPDATE increment but sends the request
-// pseudo-headers in the order the client sent them
-// (H2HeadersEvent.PseudoOrder). Every other value — chrome / edge / safari /
-// random / unknown — keeps the pre-USK-1007 SETTINGS, WINDOW_UPDATE
-// increment, and pseudo-header order byte-for-byte. The profile has no effect on ServerRole (client-facing)
-// Layers: browser fingerprinting concerns the proxy's *upstream* send-shape.
+// pseudo-header order; "chrome" and "edge" send Chromium's (USK-1565).
+// Empty / "none" (the default, USK-1438) keeps the historical SETTINGS and
+// WINDOW_UPDATE increment but sends the request pseudo-headers in the order
+// the client sent them (H2HeadersEvent.PseudoOrder). Every other value —
+// safari / random / unknown — keeps the historical (pre-USK-1007) SETTINGS,
+// WINDOW_UPDATE increment, and pseudo-header order byte-for-byte. The
+// profile has no effect on ServerRole (client-facing) Layers: browser
+// fingerprinting concerns the proxy's *upstream* send-shape.
 func WithH2Fingerprint(profile string) Option {
 	return func(o *options) { o.h2FingerprintProfile = profile }
 }
@@ -740,10 +742,11 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		opt(&o)
 	}
 
-	// USK-1007: resolve the browser send-fingerprint once. Firefox shaping
-	// applies to the upstream (ClientRole) send-shape only; every other
-	// profile (and every ServerRole Layer) resolves to the default
-	// Chrome-shaped behaviour, keeping the pre-USK-1007 wire output intact.
+	// USK-1007: resolve the browser send-fingerprint once. Firefox and
+	// Chrome shaping apply to the upstream (ClientRole) send-shape only;
+	// every other profile (and every ServerRole Layer) resolves to the
+	// historical default behaviour, keeping the pre-USK-1007 wire output
+	// intact.
 	fp := resolveH2Fingerprint(o.h2FingerprintProfile, role)
 
 	httpConn := NewConn()
@@ -759,10 +762,10 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		// Apply per-field MaxConcurrentStreams override only when the
 		// caller did not supply a full WithInitialSettings; the explicit
 		// override wins per the WithMaxConcurrentStreams contract. (The
-		// Firefox shape drops MAX_CONCURRENT_STREAMS from the wire regardless
-		// — firefoxSettingsFrame never emits it — but honouring the field
-		// here keeps the local-settings accounting consistent for the
-		// unusual firefox+WithMaxConcurrentStreams combination.)
+		// Firefox and Chrome shapes drop MAX_CONCURRENT_STREAMS from the
+		// wire regardless — firefoxSettingsFrame / chromeSettingsFrame never
+		// emit it — but honouring the field here keeps the local-settings
+		// accounting consistent for that unusual combination.)
 		if o.maxConcurrentStreams != 0 {
 			def.MaxConcurrentStreams = o.maxConcurrentStreams
 		}
@@ -775,11 +778,17 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 	local := httpConn.LocalSettings()
 	httpConn.Streams().SetLocalResetCapacity(2 * int(local.MaxConcurrentStreams))
 
+	// Our HEADER_TABLE_SIZE sizes only the decoder. The encoder's table is
+	// bounded by the peer's setting, which starts at 4096 (RFC 7541 §4.2,
+	// RFC 9113 §6.5.2); handleWriteHeaders follows the peer's value once
+	// it arrives. Starting the encoder at our own (larger) value would open
+	// the first header block with a table size update no browser sends
+	// (USK-1565).
 	dec := hpack.NewDecoder(local.HeaderTableSize)
 	if o.maxHeaderListSize > 0 {
 		dec.SetMaxHeaderListSize(o.maxHeaderListSize)
 	}
-	enc := hpack.NewEncoder(local.HeaderTableSize, true)
+	enc := hpack.NewEncoder(defaultHeaderTableSize, true)
 
 	l := &Layer{
 		netConn:            conn,
@@ -801,7 +810,7 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 		windowUpdated:      make(chan struct{}, 1),
 		sched:              newWriteSched(),
 		nextClientStreamID: 1,
-		encoderTableSize:   local.HeaderTableSize,
+		encoderTableSize:   defaultHeaderTableSize,
 		h2Fingerprint:      fp,
 		streamCreditBatch:  streamCreditBatchFor(local.InitialWindowSize),
 		streamEventCap:     streamEventCapFor(local.InitialWindowSize),
@@ -813,10 +822,11 @@ func New(conn net.Conn, streamID string, role Role, opts ...Option) (*Layer, err
 	// 9113 §4.2), never the peer's. It applies from the first frame, not
 	// from the peer's ACK of our SETTINGS: until that ACK the peer may
 	// still assume the 16384 default, so a value above 16384 would accept
-	// frames a stricter endpoint rejects. Every production path advertises
-	// 16384 (the Firefox fingerprint and DefaultSettings), so the gap is
-	// not reachable today; re-open (ACK-gate the raise) when one advertises
-	// more. SetLocalSettings already range-checked the value.
+	// frames a stricter endpoint rejects. Every production path uses 16384
+	// (advertised by the Firefox fingerprint and DefaultSettings, left at
+	// the RFC 9113 initial value by the Chrome fingerprint, which does not
+	// send it), so the gap is not reachable today; re-open (ACK-gate the
+	// raise) when one advertises more. SetLocalSettings already range-checked the value.
 	if err := l.frameReader.SetMaxFrameSize(local.MaxFrameSize); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("http2: receive max frame size: %w", err)
@@ -1326,11 +1336,18 @@ func (l *Layer) runPreface() error {
 // USK-1007: when fp == H2FingerprintFirefox on a ClientRole Layer, the
 // Firefox-shaped ordered set is emitted instead (firefoxSettingsFrame) —
 // HEADER_TABLE_SIZE, ENABLE_PUSH, INITIAL_WINDOW_SIZE, MAX_FRAME_SIZE, with
-// MAX_CONCURRENT_STREAMS dropped. Every other fingerprint keeps the default
-// (Chrome-shaped) emission below byte-for-byte.
+// MAX_CONCURRENT_STREAMS dropped. USK-1565: fp == H2FingerprintChrome emits
+// the Chromium set (chromeSettingsFrame) — HEADER_TABLE_SIZE, ENABLE_PUSH,
+// INITIAL_WINDOW_SIZE, MAX_HEADER_LIST_SIZE. Every other fingerprint keeps
+// the historical default emission below byte-for-byte.
 func settingsToFrame(s Settings, role Role, fp H2Fingerprint) []frame.Setting {
-	if fp == H2FingerprintFirefox && role == ClientRole {
-		return firefoxSettingsFrame(s)
+	if role == ClientRole {
+		switch fp {
+		case H2FingerprintFirefox:
+			return firefoxSettingsFrame(s)
+		case H2FingerprintChrome:
+			return chromeSettingsFrame(s)
+		}
 	}
 	out := []frame.Setting{
 		{ID: frame.SettingHeaderTableSize, Value: s.HeaderTableSize},

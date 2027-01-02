@@ -643,8 +643,9 @@ func (c *channel) Send(ctx context.Context, env *envelope.Envelope) error {
 func (c *channel) sendHeadersEvent(ctx context.Context, env *envelope.Envelope, evt *H2HeadersEvent) error {
 	// USK-1007: use the Layer's resolved browser fingerprint so the request
 	// pseudo-header order on the wire matches the advertised browser identity
-	// (Firefox: :method :path :authority :scheme). ServerRole / non-firefox
-	// Layers resolve to H2FingerprintDefault (Chrome-shaped order).
+	// (Firefox: :method :path :authority :scheme; Chrome: :method
+	// :authority :scheme :path). ServerRole Layers and profiles without a
+	// dedicated shape resolve to H2FingerprintDefault (historical order).
 	fields := BuildHeaderFieldsFromEventWithFingerprint(env, evt, c.layer.h2Fingerprint)
 	done := make(chan error, 1)
 
@@ -1034,7 +1035,8 @@ func BuildHeaderFieldsFromEvent(env *envelope.Envelope, evt *H2HeadersEvent) []h
 // BuildHeaderFieldsFromEventWithFingerprint is the fingerprint-aware variant
 // of BuildHeaderFieldsFromEvent (USK-1007). fp selects the request
 // pseudo-header order (appendRequestPseudoHeaders): H2FingerprintFirefox
-// emits :method :path :authority :scheme, H2FingerprintNone follows
+// emits :method :path :authority :scheme, H2FingerprintChrome :method
+// :authority :scheme :path (USK-1565), H2FingerprintNone follows
 // evt.PseudoOrder (USK-1438), and H2FingerprintDefault keeps the historical
 // :method :scheme :authority :path order. Response pseudo-headers (:status) are unaffected. The native
 // send path (sendHeadersEvent) calls this with the Layer's resolved
@@ -1142,15 +1144,17 @@ func appendResponsePseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent) [
 //     :protocol, still before the regular headers; with no order at all (an
 //     HTTP/1.x client, resend / fuzz, a synthetic producer) the whole list
 //     is in the fallback order.
-//   - H2FingerprintDefault (Chrome-shaped): :method :scheme :authority :path
-//   - H2FingerprintFirefox:                 :method :path :authority :scheme
+//   - H2FingerprintDefault (historical): :method :scheme :authority :path
+//   - H2FingerprintFirefox:              :method :path :authority :scheme
+//   - H2FingerprintChrome:               :method :authority :scheme :path
+//     (Chromium net/spdy/spdy_http_utils.cc, USK-1565)
 //
-// Default and Firefox ignore evt.PseudoOrder: an explicit browser
+// Default, Firefox and Chrome ignore evt.PseudoOrder: an explicit browser
 // fingerprint claims that browser's order (CLAUDE.md MITM Principle #1
 // applies to the real headers, appended verbatim by the caller after these
 // pseudo-headers). :authority is emitted only when non-empty. :protocol is
-// emitted only for extended CONNECT (RFC 8441 §4), last for Default and
-// Firefox.
+// emitted only for extended CONNECT (RFC 8441 §4), last for Default,
+// Firefox and Chrome.
 func appendRequestPseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent, fp H2Fingerprint) []hpack.HeaderField {
 	method := evt.Method
 	if method == "" {
@@ -1197,8 +1201,15 @@ func appendRequestPseudoHeaders(out []hpack.HeaderField, evt *H2HeadersEvent, fp
 			out = append(out, authorityField)
 		}
 		out = append(out, schemeField)
+	case H2FingerprintChrome:
+		// Chromium: :method :authority :scheme :path
+		out = append(out, methodField)
+		if hasAuthority {
+			out = append(out, authorityField)
+		}
+		out = append(out, schemeField, pathField)
 	default:
-		// Default (Chrome-shaped): :method :scheme :authority :path
+		// Default (historical): :method :scheme :authority :path
 		out = append(out, methodField, schemeField)
 		if hasAuthority {
 			out = append(out, authorityField)

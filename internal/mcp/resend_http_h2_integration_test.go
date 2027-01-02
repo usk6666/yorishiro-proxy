@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -452,17 +453,30 @@ func TestResendHTTP_H2Flow_UpstreamCutMidBody(t *testing.T) {
 // fingerprints (chrome / firefox)" — the combination USK-717 broke. The
 // upstream checks that the ClientHello really was the uTLS profile, that
 // the connection is HTTP/2, and that the HTTP/2 SETTINGS follow the
-// configured fingerprint (Firefox advertises a 131072-byte stream window;
-// the default shape a 16 MiB one).
+// configured fingerprint (Firefox advertises a 131072-byte stream window,
+// Chromium a 6 MiB one, USK-1565), values and wire order.
 func TestResendHTTP_H2Flow_UTLSProfiles(t *testing.T) {
 	cases := []struct {
-		name        string
-		profile     transport.BrowserProfile
-		wantHello   string
-		wantInitWin uint32
+		name         string
+		profile      transport.BrowserProfile
+		wantHello    string
+		wantInitWin  uint32
+		wantSettings []http2.Setting
 	}{
-		{name: "chrome", profile: transport.ProfileChrome, wantHello: "chrome-utls", wantInitWin: 16 << 20},
-		{name: "firefox", profile: transport.ProfileFirefox, wantHello: "firefox-utls", wantInitWin: 131072},
+		{name: "chrome", profile: transport.ProfileChrome, wantHello: "chrome-utls", wantInitWin: 6291456,
+			wantSettings: []http2.Setting{
+				{ID: http2.SettingHeaderTableSize, Val: 65536},
+				{ID: http2.SettingEnablePush, Val: 0},
+				{ID: http2.SettingInitialWindowSize, Val: 6291456},
+				{ID: http2.SettingMaxHeaderListSize, Val: 262144},
+			}},
+		{name: "firefox", profile: transport.ProfileFirefox, wantHello: "firefox-utls", wantInitWin: 131072,
+			wantSettings: []http2.Setting{
+				{ID: http2.SettingHeaderTableSize, Val: 65536},
+				{ID: http2.SettingEnablePush, Val: 0},
+				{ID: http2.SettingInitialWindowSize, Val: 131072},
+				{ID: http2.SettingMaxFrameSize, Val: 16384},
+			}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -489,6 +503,9 @@ func TestResendHTTP_H2Flow_UTLSProfiles(t *testing.T) {
 			}
 			if initWin != tc.wantInitWin {
 				t.Errorf("client SETTINGS_INITIAL_WINDOW_SIZE = %d, want %d (settings %v)", initWin, tc.wantInitWin, req.settings)
+			}
+			if fmt.Sprint(req.settings) != fmt.Sprint(tc.wantSettings) {
+				t.Errorf("client SETTINGS = %v, want %v (values and order)", req.settings, tc.wantSettings)
 			}
 		})
 	}

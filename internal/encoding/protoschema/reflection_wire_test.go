@@ -519,7 +519,7 @@ func TestDiscover_RealWire_H2C_RequestPseudoHeadersOnTheWire(t *testing.T) {
 	assertSingleMetadataValue(t, md, ":authority", targetAddr)
 
 	// Ordered wire assertion. The HTTP/2 Layer emits the default
-	// (Chrome-shaped) pseudo-header order :method :scheme :authority
+	// (historical) pseudo-header order :method :scheme :authority
 	// :path, followed by the gRPC Layer's conventional
 	// content-type then te.
 	fields := firstRequestHeaderFields(t, rec.snapshot())

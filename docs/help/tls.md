@@ -64,14 +64,25 @@ With `firefox` selected, the upstream HTTP/2 connection preface matches Firefox 
 | Connection WINDOW_UPDATE | `12517377` |
 | Request pseudo-header order | `:method :path :authority :scheme` |
 
-This corresponds to the Akamai H2 fingerprint `1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s`. There is no separate setting — the H2 shape follows `tls_fingerprint`.
+This corresponds to the Akamai H2 fingerprint `1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s`.
+
+With `chrome` or `edge` selected, it matches Chromium:
+
+| Element | Chromium shape |
+|---------|----------------|
+| SETTINGS (wire order) | `HEADER_TABLE_SIZE=65536`, `ENABLE_PUSH=0`, `INITIAL_WINDOW_SIZE=6291456`, `MAX_HEADER_LIST_SIZE=262144` |
+| Connection WINDOW_UPDATE | `15663105` |
+| Request pseudo-header order | `:method :authority :scheme :path` |
+
+This corresponds to the Akamai H2 fingerprint `1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p`. There is no separate setting — the H2 shape follows `tls_fingerprint`.
 
 > [!NOTE]
 > **Limitations**
 >
-> - Only `firefox` has a dedicated H2 profile. `chrome`, `edge`, `safari`, and `random` use the default (Chrome-shaped) H2 behavior, pseudo-header order `:method :scheme :authority :path` included; it is not a browser-accurate copy of those browsers. `none` uses the default SETTINGS and window with the client's pseudo-header order.
-> - Under an explicit browser profile, the recorded modified variant of an edited HTTP/2 request shows the client's pseudo-header order, not the profile's order that went on the wire. For `chrome`, `edge`, `safari` and `random` this is new: earlier versions recorded `:method :scheme :authority :path`, which is what those profiles send.
-> - Firefox's PRIORITY frame tree is not reproduced.
+> - Only `firefox`, `chrome` and `edge` have a dedicated H2 profile. `safari` and `random` use the proxy's historical default H2 behavior (SETTINGS `1:4096;2:0;3:500;4:16777216;5:16384`, a 16 MiB connection window, pseudo-header order `:method :scheme :authority :path`); it is not a browser-accurate copy of those browsers. `none` uses the same SETTINGS and window with the client's pseudo-header order.
+> - The Chromium shape is taken from the Chromium source for Chrome 133 (the Chrome version of the `chrome` ClientHello), not from a capture of a real Chrome. `edge` sends an older Edge 85 ClientHello with the current Chromium H2 shape.
+> - Under an explicit browser profile, the recorded modified variant of an edited HTTP/2 request shows the client's pseudo-header order, not the profile's order that went on the wire.
+> - Firefox's PRIORITY frame tree and Chromium's HEADERS priority are not reproduced.
 > - Both the TLS ClientHello and the H2 shape are pinned to **Firefox 120**, the newest Firefox profile uTLS ships. An anti-detect browser advertising a newer Firefox user agent shows a small version skew, but the fingerprint is still a genuine Firefox fingerprint.
 > - HTTP/3 / QUIC is out of scope: the proxy advertises only `h2` and `http/1.1` via ALPN.
 

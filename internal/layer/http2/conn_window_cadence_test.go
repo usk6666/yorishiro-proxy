@@ -16,7 +16,7 @@ import (
 // USK-1417: the connection-level WINDOW_UPDATE is still sent for DATA on
 // arrival (RFC-001 §9.1 point 2), but at the cadence of the browser the
 // ClientRole fingerprint claims: Firefox once 4 MiB are unacknowledged,
-// the default (Chrome-shaped) profile once more than half the connection
+// chrome / edge and the historical default once more than half the connection
 // window is unacknowledged or 5 s passed since the last one. ServerRole
 // keeps sending one for every arrival. The tests drive a real Layer over
 // net.Pipe with the wfPeer collector of stream_window_test.go; the startup
@@ -185,22 +185,36 @@ func TestConnWindowCadence_FirefoxBatchesAt4MiB(t *testing.T) {
 	assertConnWUs(t, "10 bytes after the batch", p.barrier(t, 4), nil)
 }
 
-// TestConnWindowCadence_DefaultBatchesAboveHalfWindow: the default
-// (Chrome-shaped) ClientRole Layer returns connection credit once MORE than
+// TestConnWindowCadence_DefaultBatchesAboveHalfWindow: the
+// Chrome-cadence ClientRole Layer returns connection credit once MORE than
 // half the connection window is unacknowledged (Chromium SpdySession
-// IncreaseRecvWindowSize compares with '>').
+// IncreaseRecvWindowSize compares with '>'). The window is 15 MiB for
+// chrome / edge (USK-1565) and 16 MiB for none / unset.
 func TestConnWindowCadence_DefaultBatchesAboveHalfWindow(t *testing.T) {
-	half := defaultConnWindow / 2
-	l, p := startWindowPeer(t, startClientLayer, WithH2Fingerprint("chrome"))
-	chs := openGETs(t, l, 1)
-	p.respond(t, chs)
-	id := chStreamID(chs[0])
+	for _, tc := range []struct {
+		name      string
+		opts      []Option
+		half      int
+		perStream int // the advertised stream window
+	}{
+		// (65535 + 15663105) / 2; the 6 MiB Chromium stream window needs two streams.
+		{"chrome", []Option{WithH2Fingerprint("chrome")}, 7864320, 6291456},
+		{"edge", []Option{WithH2Fingerprint("edge")}, 7864320, 6291456},
+		{"none", []Option{WithH2Fingerprint("none")}, defaultConnWindow / 2, defaultLargeStreamWindow},
+		{"unset", nil, defaultConnWindow / 2, defaultLargeStreamWindow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, p := startWindowPeer(t, startClientLayer, tc.opts...)
+			chs := openGETs(t, l, 2)
+			p.respond(t, chs)
 
-	p.write(t, func(wr *frame.Writer) error { return writeDataN(wr, id, half, false) })
-	assertConnWUs(t, "exactly half the window", p.barrier(t, 1), nil)
+			p.spreadData(t, chs, tc.perStream, tc.half)
+			assertConnWUs(t, "exactly half the window", p.barrier(t, 1), nil)
 
-	p.write(t, func(wr *frame.Writer) error { return writeDataN(wr, id, 1, false) })
-	assertConnWUs(t, "half the window + 1", p.barrier(t, 2), []uint32{uint32(half + 1)})
+			p.write(t, func(wr *frame.Writer) error { return writeDataN(wr, chStreamID(chs[1]), 1, false) })
+			assertConnWUs(t, "half the window + 1", p.barrier(t, 2), []uint32{uint32(tc.half + 1)})
+		})
+	}
 }
 
 // TestConnWindowCadence_DefaultFlushesAfter5s: the default ClientRole
