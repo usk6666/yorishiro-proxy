@@ -90,8 +90,8 @@ func TestE2E_DifferentialH2_POSTWithBody(t *testing.T) {
 }
 
 // diffPathFirst returns req with its pseudo-headers reordered to
-// :path :method :authority :scheme — an order neither the Chrome-shaped nor
-// the Firefox-shaped send path produces, so a relay that re-orders the
+// :path :method :authority :scheme — an order none of the historical, Chromium
+// or Firefox send paths produces, so a relay that re-orders the
 // pseudo-headers is caught by the header-order comparison (USK-1438).
 func diffPathFirst(req func(string) mcptest.H2Message) func(string) mcptest.H2Message {
 	return func(up string) mcptest.H2Message {

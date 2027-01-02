@@ -68,9 +68,10 @@
 // so no consumer can hold back the connection window (RFC-001 §9.1 point
 // 2). When the connection-level WINDOW_UPDATE carrying it is written
 // follows the browser the ClientRole fingerprint claims (USK-1417,
-// connCreditPolicyFor): Firefox once 4 MiB is unacknowledged, the default
-// Chrome-shaped profile once more than half the connection window is
-// unacknowledged or 5 s passed since the last one; a ServerRole Layer
+// connCreditPolicyFor): Firefox once 4 MiB is unacknowledged, chrome /
+// edge and the historical default (none included) once more than half the
+// connection window is unacknowledged or 5 s passed since the last one
+// (Chromium's rule); a ServerRole Layer
 // writes one for every arrival. Stream-level WINDOW_UPDATE follows consumer reads
 // (point 3, USK-1399): each stream queues its events without ever
 // blocking the frame reader, and its credit is returned as the consumer

@@ -16,7 +16,7 @@ import (
 // USK-1417: the connection-level WINDOW_UPDATE is still sent for DATA on
 // arrival (RFC-001 §9.1 point 2), but at the cadence of the browser the
 // ClientRole fingerprint claims: Firefox once 4 MiB are unacknowledged,
-// the default (Chrome-shaped) profile once more than half the connection
+// chrome / edge and the historical default once more than half the connection
 // window is unacknowledged or 5 s passed since the last one. ServerRole
 // keeps sending one for every arrival. The tests drive a real Layer over
 // net.Pipe with the wfPeer collector of stream_window_test.go; the startup
