@@ -217,6 +217,10 @@ func TestE2E_TunnelRequestLineRouting_SafetyInput(t *testing.T) {
 		{"unlisted method", func(h string) string { return head("PROPFIND /x HTTP/1.1", h) }},
 		{"CRLF before request line", func(h string) string { return "\r\n" + head("POST /x HTTP/1.1", h) }},
 		{"40-char method", func(h string) string { return head(strings.Repeat("M", 40)+" /x HTTP/1.1", h) }},
+		// RFC 9112 §3 whitespace in the request line (USK-1544).
+		{"HTAB after method", func(h string) string { return head("POST\t/x HTTP/1.1", h) }},
+		{"leading SP", func(h string) string { return head(" POST /x HTTP/1.1", h) }},
+		{"leading HTAB", func(h string) string { return head("\tPOST /x HTTP/1.1", h) }},
 	}
 	for _, entry := range reqLineEntries {
 		for _, rq := range requests {
@@ -243,22 +247,40 @@ func TestE2E_TunnelRequestLineRouting_SafetyInput(t *testing.T) {
 
 func TestE2E_TunnelRequestLineRouting_PathPrefixDeny(t *testing.T) {
 	type request struct {
-		name   string
+		name string
+		// first, when set, is an allowed request sent before chunks on
+		// the same connection (keep-alive).
+		first  func(host string) string
 		chunks func(host string) []string
 	}
+	deniedLine := func(line string) func(string) []string {
+		return func(h string) []string { return []string{line + "\r\nHost: " + h + "\r\n\r\n"} }
+	}
 	requests := []request{
-		{"unlisted method", func(h string) []string {
+		{name: "unlisted method", chunks: func(h string) []string {
 			return []string{"PROPFIND /admin/x HTTP/1.1\r\nHost: " + h + "\r\n\r\n"}
 		}},
-		{"CRLF before request line", func(h string) []string {
+		{name: "CRLF before request line", chunks: func(h string) []string {
 			return []string{"\r\nGET /admin/x HTTP/1.1\r\nHost: " + h + "\r\n\r\n"}
 		}},
+		// RFC 9112 §3 whitespace in the request line (USK-1544).
+		{name: "HTAB after method", chunks: deniedLine("GET\t/admin/x HTTP/1.1")},
+		{name: "leading SP", chunks: deniedLine(" GET /admin/x HTTP/1.1")},
+		{name: "leading HTAB", chunks: deniedLine("\tGET /admin/x HTTP/1.1")},
+		{name: "doubled SP", chunks: deniedLine("GET  /admin/x HTTP/1.1")},
+		{
+			name:   "HTAB line on a keep-alive second request",
+			first:  func(h string) string { return "GET /ok HTTP/1.1\r\nHost: " + h + "\r\n\r\n" },
+			chunks: deniedLine("GET\t/admin/x HTTP/1.1"),
+		},
 	}
 	for _, entry := range reqLineEntries {
 		rs := requests
 		if entry == reqLineEntryCONNECT {
-			rs = append(rs, request{"first line in two writes", func(h string) []string {
+			rs = append(rs, request{name: "first line in two writes", chunks: func(h string) []string {
 				return []string{"PROP", "FIND /admin/x HTTP/1.1\r\nHost: " + h + "\r\n\r\n"}
+			}}, request{name: "method and HTAB in two writes", chunks: func(h string) []string {
+				return []string{"GET", "\t/admin/x HTTP/1.1\r\nHost: " + h + "\r\n\r\n"}
 			}})
 		}
 		for _, rq := range rs {
@@ -267,6 +289,11 @@ func TestE2E_TunnelRequestLineRouting_PathPrefixDeny(t *testing.T) {
 				h := mcptest.StartHarness(t, mcptest.HarnessOptions{ConfigJSON: leadingEmptyLinesDenyConfig})
 				c := openReqLineEntry(t, h, entry, up)
 
+				if rq.first != nil {
+					if code, _, err := reqLineRoundTrip(t, c, rq.first(up.addr)); err != nil || code != http.StatusOK {
+						t.Fatalf("first request = %d (err %v), want 200", code, err)
+					}
+				}
 				code, server, err := reqLineRoundTrip(t, c, rq.chunks(up.addr)...)
 				if err != nil || code != http.StatusForbidden || server != "yorishiro-proxy" {
 					t.Errorf("response = %d (Server %q, err %v), want the proxy's 403", code, server, err)
@@ -294,6 +321,10 @@ func TestE2E_TunnelRequestLineRouting_LineProtocolsStayRaw(t *testing.T) {
 		{"socks5/redis inline", mcptest.DifferentialRawEntrySOCKS5, false, "SET k v\r\n", "+OK\r\n"},
 		{"connect tls no ALPN/irc", mcptest.DifferentialRawEntryCONNECT, true, "NICK x\r\n", ":srv 001 x :hi\r\n"},
 		{"connect tls no ALPN/memcached", mcptest.DifferentialRawEntryCONNECT, true, "get foo\r\n", "END\r\n"},
+		// HTAB-separated line protocol commands (USK-1544).
+		{"connect/redis inline with HTAB", mcptest.DifferentialRawEntryCONNECT, false, "SET\tk\tv\r\n", "+OK\r\n"},
+		{"socks5/memcached with HTAB", mcptest.DifferentialRawEntrySOCKS5, false, "get\tfoo\r\n", "END\r\n"},
+		{"connect tls no ALPN/redis inline with HTAB", mcptest.DifferentialRawEntryCONNECT, true, "SET\tk\tv\r\n", "+OK\r\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -326,4 +357,83 @@ func TestE2E_TunnelRequestLineRouting_LineProtocolsStayRaw(t *testing.T) {
 			t.Errorf("%d http Streams recorded, want 0", n)
 		}
 	})
+}
+
+// TestE2E_TunnelRequestLineRouting_WhitespaceFaithful is the oracle check
+// (byte equality, HTTP/1.x) for an allowed request whose request line is
+// split by HTAB (USK-1544): the upstream receives the bytes the client
+// sent, the client receives the bytes the upstream sent, and the flow
+// records the request as an http Stream with the parts a lenient server
+// reads, the wire bytes as sent, and the RequestLineWhitespace anomaly.
+func TestE2E_TunnelRequestLineRouting_WhitespaceFaithful(t *testing.T) {
+	for _, entry := range reqLineEntries {
+		t.Run(entry, func(t *testing.T) {
+			up := startReqLineUpstream(t, entry == reqLineEntryNoALPNTLS)
+			h := mcptest.StartHarness(t, mcptest.HarnessOptions{ConfigJSON: leadingEmptyLinesDenyConfig})
+			c := openReqLineEntry(t, h, entry, up)
+
+			sent := "GET\t/ok\tHTTP/1.1\r\nHost: " + up.addr + "\r\nX-Case:  kept\r\n\r\n"
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			if _, err := io.WriteString(c, sent); err != nil {
+				t.Fatalf("write request: %v", err)
+			}
+			var clientGot bytes.Buffer
+			resp, err := http.ReadResponse(bufio.NewReader(io.TeeReader(c, &clientGot)), nil)
+			if err != nil {
+				t.Fatalf("read response: %v (read %q, upstream got %q)", err, clientGot.String(), up.received())
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			_ = c.SetDeadline(time.Time{})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			if clientGot.String() != reqLineUpstreamAnswer {
+				t.Errorf("client received %q, want the upstream's %q", clientGot.String(), reqLineUpstreamAnswer)
+			}
+			if got := up.received(); got != sent {
+				t.Errorf("upstream received %q, want the client's bytes %q", got, sent)
+			}
+
+			var flow map[string]any
+			deadline := time.Now().Add(10 * time.Second)
+			for flow == nil && time.Now().Before(deadline) {
+				if flows := queryHTTPFlows(t, h, map[string]any{"state": "complete"}); len(flows) == 1 {
+					flow = flows[0]
+				} else {
+					time.Sleep(25 * time.Millisecond)
+				}
+			}
+			if flow == nil {
+				t.Fatalf("no complete http Stream within 10s (http: %v, raw: %d)", queryHTTPFlows(t, h, nil), len(queryRawFlows(t, h, nil)))
+			}
+			if raw := queryRawFlows(t, h, nil); len(raw) != 0 {
+				t.Errorf("%d raw Streams recorded, want 0", len(raw))
+			}
+			id, _ := flow["id"].(string)
+			detail := pollFlowDetail(t, h, id, "raw_request", "raw_response").Decoded
+			if m, _ := detail["method"].(string); m != "GET" {
+				t.Errorf("recorded method = %q, want GET", m)
+			}
+			if u, _ := detail["url"].(string); !strings.HasSuffix(u, "/ok") {
+				t.Errorf("recorded url = %q, want it to end with /ok", u)
+			}
+			if raw := decodeB64Field(t, detail, "raw_request"); raw != sent {
+				t.Errorf("recorded raw_request = %q, want %q", raw, sent)
+			}
+			if raw := decodeB64Field(t, detail, "raw_response"); raw != reqLineUpstreamAnswer {
+				t.Errorf("recorded raw_response = %q, want %q", raw, reqLineUpstreamAnswer)
+			}
+			found := false
+			anomalies, _ := detail["anomalies"].([]any)
+			for _, a := range anomalies {
+				if m, ok := a.(map[string]any); ok && m["type"] == "RequestLineWhitespace" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("recorded anomalies = %v, want RequestLineWhitespace", anomalies)
+			}
+		})
+	}
 }

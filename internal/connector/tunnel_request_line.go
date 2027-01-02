@@ -6,27 +6,34 @@ import (
 	"time"
 )
 
-// Routing of request lines inside tunnels (USK-1535).
+// Routing of request lines inside tunnels (USK-1535, USK-1544).
 //
 // The plaintext stream of a CONNECT / SOCKS5 tunnel or a tcp_forwards
 // "auto" entry, and the decrypted stream of a CONNECT / SOCKS5 TLS MITM
 // whose client negotiated no ALPN, are routed to the HTTP/1.x Layer by one
 // rule (classifyTunnelRequestStart), so every request the HTTP/1.x parser
-// would read passes the HTTP pipeline:
+// would read passes the HTTP pipeline. It mirrors the parser's reading of
+// the request line: a separator is any run of RFC 9112 §3 whitespace (SP,
+// HTAB, VT, FF, or a CR not followed by LF).
 //
 //  1. A leading run of CR / LF bytes is skipped, as the parser does
-//     (RFC 9112 §2.2).
-//  2. One of httpMethodsWithSpace is HTTP/1.x at once.
-//  3. Any other RFC 9110 token followed by SP is HTTP/1.x when the first
-//     line contains "HTTP/" after a SP or HTAB; a first line that ends
-//     without it is not.
+//     (RFC 9112 §2.2), then a run of whitespace before the method (which
+//     belongs to the request line; a later CR / LF is not skipped again).
+//  2. One of the httpMethodsWithSpace methods followed by a separator is
+//     HTTP/1.x at once.
+//  3. Any other RFC 9110 token followed by a separator is HTTP/1.x when the
+//     first line contains "HTTP/" after a separator; a first line that
+//     ends without it is not.
 //  4. While the first line is unfinished, the router waits up to
-//     requestLineWait; then the byte after the SP decides: a request
-//     target starting with one of requestTargetStarts is HTTP/1.x,
-//     anything else is not. Bytes that are still a strict prefix of a
-//     listed method (rule 2) are HTTP/1.x.
+//     requestLineWait; then the byte after the separator run decides: a
+//     request target starting with one of requestTargetStarts is
+//     HTTP/1.x, anything else is not. Bytes that are still a strict
+//     prefix of a listed method (rule 2) are HTTP/1.x.
 //  5. When requestLinePeekWindow bytes are held undecided, the stream is
 //     HTTP/1.x and the parser's limits apply.
+//
+// A CR as the last byte held is undecided while more may come: it is a
+// separator unless an LF follows.
 //
 // "token SP" alone does not decide: SSH identification strings, memcached,
 // Redis inline commands and IRC start the same way. The direct listener's
@@ -68,23 +75,92 @@ const requestLineWait = innerClientFirstWait
 // route to HTTP/1.x so the parser's limits apply.
 func classifyTunnelRequestStart(b []byte, end peekEnd) (http1, decided bool) {
 	rest := bytes.TrimLeft(b, "\r\n")
-	for _, m := range httpMethodsWithSpace {
-		if bytes.HasPrefix(rest, m) {
-			return true, true
-		}
+	lead, pending := skipRequestLineSpace(rest, 0)
+	if pending && end == peekMore {
+		return false, false
 	}
+	if pending {
+		lead = len(rest)
+	}
+	rest = rest[lead:]
 	tok := 0
 	for tok < len(rest) && isMethodTokenChar(rest[tok]) {
 		tok++
 	}
 	if tok == len(rest) {
-		// Only CR / LF and a (possibly empty) token so far.
+		// Only CR / LF, whitespace and a (possibly empty) token so far.
 		return classifyBareToken(rest, end)
 	}
-	if tok == 0 || rest[tok] != ' ' {
+	if tok == 0 {
 		return false, true
 	}
+	switch sepAt(rest, tok) {
+	case sepNo:
+		return false, true
+	case sepPending:
+		if end == peekMore {
+			return false, false
+		}
+	}
+	if isListedMethod(rest[:tok]) {
+		return true, true
+	}
 	return classifyRequestLineAfterToken(rest, tok, end)
+}
+
+// sepKind is what sepAt found at an offset of a first line.
+type sepKind int
+
+const (
+	sepNo      sepKind = iota // not a separator
+	sepYes                    // SP, HTAB, VT, FF or a CR followed by a byte other than LF
+	sepPending                // a CR that is the last byte held
+)
+
+// sepAt reports whether b[i] starts a request-line separator (RFC 9112 §3
+// whitespace; a CR counts only when no LF follows it).
+func sepAt(b []byte, i int) sepKind {
+	switch b[i] {
+	case ' ', '\t', '\v', '\f':
+		return sepYes
+	case '\r':
+		switch {
+		case i+1 == len(b):
+			return sepPending
+		case b[i+1] == '\n':
+			return sepNo
+		}
+		return sepYes
+	}
+	return sepNo
+}
+
+// skipRequestLineSpace returns the end of the separator run in b starting
+// at i. pending is true when the run ends in a CR that is the last byte of
+// b (whether it separates depends on the next byte); j is then that CR's
+// index.
+func skipRequestLineSpace(b []byte, i int) (j int, pending bool) {
+	for i < len(b) {
+		switch sepAt(b, i) {
+		case sepNo:
+			return i, false
+		case sepPending:
+			return i, true
+		}
+		i++
+	}
+	return i, false
+}
+
+// isListedMethod reports whether tok is one of httpMethodsWithSpace
+// without its trailing SP.
+func isListedMethod(tok []byte) bool {
+	for _, m := range httpMethodsWithSpace {
+		if bytes.Equal(tok, m[:len(m)-1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // classifyBareToken decides bytes holding only CR / LF and token
@@ -118,14 +194,14 @@ func isListedMethodPrefix(tok []byte) bool {
 }
 
 // classifyRequestLineAfterToken decides a first line rest that starts with
-// an unlisted token of length tok followed by a space. A line still
+// an unlisted token of length tok followed by a separator. A line still
 // unfinished when the window is full is HTTP/1.x (fail closed).
 func classifyRequestLineAfterToken(rest []byte, tok int, end peekEnd) (http1, decided bool) {
 	line, lineEnded := rest, false
 	if lf := bytes.IndexByte(rest, '\n'); lf >= 0 {
 		line, lineEnded = rest[:lf], true
 	}
-	if bytes.Contains(line, []byte(" HTTP/")) || bytes.Contains(line, []byte("\tHTTP/")) {
+	if hasVersionAfterSeparator(line) {
 		return true, true
 	}
 	switch {
@@ -136,8 +212,20 @@ func classifyRequestLineAfterToken(rest []byte, tok int, end peekEnd) (http1, de
 	case end == peekWindowFull:
 		return true, true
 	default:
-		return startsRequestTarget(rest[tok+1:]), true
+		target, _ := skipRequestLineSpace(rest, tok)
+		return startsRequestTarget(rest[target:]), true
 	}
+}
+
+// hasVersionAfterSeparator reports whether line (a first line without its
+// LF) contains "HTTP/" right after a separator byte.
+func hasVersionAfterSeparator(line []byte) bool {
+	for i := 1; i+len("HTTP/") <= len(line); i++ {
+		if bytes.HasPrefix(line[i:], []byte("HTTP/")) && sepAt(line, i-1) == sepYes {
+			return true
+		}
+	}
+	return false
 }
 
 // startsRequestTarget reports whether target begins with one of

@@ -249,7 +249,7 @@ func ParseRequestWithOptions(r *bufio.Reader, opts ParseOptions) (*RawRequest, e
 	cw := &captureWriter{cap: capInt(opts.MaxRawCapture)}
 
 	// Parse request line.
-	method, requestURI, proto, skipped, lineTerminated, err := parseRequestLineTerm(r, cw)
+	method, requestURI, proto, skipped, lineTerminated, wsDetail, err := parseRequestLineTerm(r, cw)
 	if err != nil {
 		return nil, &PartialRequestError{
 			Err:       fmt.Errorf("parse request line: %w", err),
@@ -289,6 +289,12 @@ func ParseRequestWithOptions(r *bufio.Reader, opts ParseOptions) (*RawRequest, e
 		req.Anomalies = append(req.Anomalies, Anomaly{
 			Type:   AnomalyLeadingEmptyLines,
 			Detail: fmt.Sprintf("%d CR/LF bytes before the request line", skipped),
+		})
+	}
+	if wsDetail != "" {
+		req.Anomalies = append(req.Anomalies, Anomaly{
+			Type:   AnomalyRequestLineWhitespace,
+			Detail: wsDetail,
 		})
 	}
 
@@ -397,14 +403,15 @@ func ParseRequestLine(r *bufio.Reader) (method, requestTarget, proto string, err
 
 // parseRequestLine reads the request line (e.g., "GET /path HTTP/1.1\r\n").
 func parseRequestLine(r *bufio.Reader, cw rawSink) (method, requestURI, proto string, err error) {
-	method, requestURI, proto, _, _, err = parseRequestLineTerm(r, cw)
+	method, requestURI, proto, _, _, _, err = parseRequestLineTerm(r, cw)
 	return method, requestURI, proto, err
 }
 
 // parseRequestLineTerm is parseRequestLine that also reports how many CR /
-// LF bytes preceded the request line (skipped) and whether the line ended
+// LF bytes preceded the request line (skipped), whether the line ended
 // with its terminator (false for a partial line cut by EOF or a read
-// error).
+// error), and, when the line was not split on single SP bytes, the
+// RequestLineWhitespace anomaly detail (wsDetail; see splitRequestLine).
 //
 // RFC 9112 §2.2: a server SHOULD ignore at least one empty line received
 // before the request line. Every CR / LF byte there is skipped — not only
@@ -413,37 +420,134 @@ func parseRequestLine(r *bufio.Reader, cw rawSink) (method, requestURI, proto st
 // cw (they are part of the head as read, sent and recorded verbatim) and
 // share the request-line budget: skipped + request line must fit
 // maxRequestLineSize, or the read fails with ErrRequestLineTooLong.
-func parseRequestLineTerm(r *bufio.Reader, cw rawSink) (method, requestURI, proto string, skipped int, terminated bool, err error) {
+func parseRequestLineTerm(r *bufio.Reader, cw rawSink) (method, requestURI, proto string, skipped int, terminated bool, wsDetail string, err error) {
 	skipped, err = skipLeadingEmptyLines(r, cw, maxRequestLineSize)
 	if err != nil {
 		if errors.Is(err, errLineTooLong) {
-			return "", "", "", skipped, false, fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
+			return "", "", "", skipped, false, "", fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
 		}
-		return "", "", "", skipped, false, fmt.Errorf("read request line: %w", err)
+		return "", "", "", skipped, false, "", fmt.Errorf("read request line: %w", err)
 	}
 
 	line, terminated, err := readLineTerm(r, cw, maxRequestLineSize-skipped)
 	if err != nil {
 		if errors.Is(err, errLineTooLong) {
-			return "", "", "", skipped, false, fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
+			return "", "", "", skipped, false, "", fmt.Errorf("read request line: %w: %w", ErrRequestLineTooLong, err)
 		}
-		return "", "", "", skipped, false, fmt.Errorf("read request line: %w", err)
+		return "", "", "", skipped, false, "", fmt.Errorf("read request line: %w", err)
 	}
 
-	// Split into exactly 3 parts: METHOD SP REQUEST-URI SP HTTP-VERSION
-	parts := strings.SplitN(line, " ", 3)
-	if len(parts) < 3 {
-		// Best-effort: try to extract what we can.
-		if len(parts) >= 1 {
-			method = parts[0]
-		}
-		if len(parts) >= 2 {
-			requestURI = parts[1]
-		}
-		return method, requestURI, "HTTP/1.1", skipped, terminated, nil
-	}
+	method, requestURI, proto, wsDetail = splitRequestLine(line)
+	return method, requestURI, proto, skipped, terminated, wsDetail, nil
+}
 
-	return parts[0], parts[1], parts[2], skipped, terminated, nil
+// splitRequestLine splits a request line (terminator already removed)
+// into METHOD, request-target and the rest (the HTTP version).
+//
+// RFC 9112 §3 lets a recipient split on whitespace-delimited word
+// boundaries, treating any run of SP, HTAB, VT (0x0B), FF (0x0C) or bare
+// CR as the separator and ignoring preceding whitespace. Lenient servers
+// do, so the line is read that way: leading whitespace is skipped and each
+// separator is a run of those bytes. Only those ASCII bytes count — a
+// multi-byte UTF-8 sequence in the target (U+00A0, U+0085) never splits.
+// The line holds no LF, so every CR in it is a bare CR. Everything after
+// the second separator is the version as read.
+//
+// A line that is not exactly "METHOD SP target SP version" (leading or
+// trailing whitespace, a separator other than one SP, further words after
+// the version) yields wsDetail naming what was seen, comma-separated; a
+// clean line yields "". Trailing whitespace and further words stay in the
+// version as read; only the anomaly records them. With fewer than
+// three parts the version defaults to HTTP/1.1 (best effort).
+func splitRequestLine(line string) (method, requestURI, proto, wsDetail string) {
+	var notes wsNotes
+	i := skipRequestLineSpace(line, 0)
+	if i > 0 {
+		notes.add("leading whitespace")
+	}
+	end := requestLineWordEnd(line, i)
+	method = line[i:end]
+	proto = "HTTP/1.1"
+	if end < len(line) {
+		i = notes.separator(line, end)
+		end = requestLineWordEnd(line, i)
+		requestURI = line[i:end]
+		if end < len(line) {
+			i = notes.separator(line, end)
+			proto = line[i:]
+			if j := requestLineWordEnd(line, i); skipRequestLineSpace(line, j) < len(line) {
+				notes.add("extra words after version")
+			}
+		}
+	}
+	if n := len(line); n > 0 && isRequestLineSpace(line[n-1]) {
+		notes.add("trailing whitespace")
+	}
+	return method, requestURI, proto, strings.Join(notes, ", ")
+}
+
+// wsNotes collects, once each and in order, what splitRequestLine saw
+// besides single SP separators.
+type wsNotes []string
+
+func (n *wsNotes) add(what string) {
+	for _, s := range *n {
+		if s == what {
+			return
+		}
+	}
+	*n = append(*n, what)
+}
+
+// separator returns the end of the whitespace run in line starting at i,
+// noting every byte other than SP and a run longer than one byte.
+func (n *wsNotes) separator(line string, i int) int {
+	j := skipRequestLineSpace(line, i)
+	for _, c := range []byte(line[i:j]) {
+		switch c {
+		case '\t':
+			n.add("HTAB separator")
+		case '\v':
+			n.add("VT separator")
+		case '\f':
+			n.add("FF separator")
+		case '\r':
+			n.add("bare CR separator")
+		}
+	}
+	if j-i > 1 {
+		n.add("repeated separator")
+	}
+	return j
+}
+
+// skipRequestLineSpace returns the end of the whitespace run in line
+// starting at i.
+func skipRequestLineSpace(line string, i int) int {
+	for i < len(line) && isRequestLineSpace(line[i]) {
+		i++
+	}
+	return i
+}
+
+// requestLineWordEnd returns the end of the non-whitespace run in line
+// starting at i.
+func requestLineWordEnd(line string, i int) int {
+	for i < len(line) && !isRequestLineSpace(line[i]) {
+		i++
+	}
+	return i
+}
+
+// isRequestLineSpace reports whether c is request-line whitespace per
+// RFC 9112 §3: SP, HTAB, VT, FF or CR (a CR inside a read line is never
+// followed by LF, i.e. it is a bare CR).
+func isRequestLineSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\v', '\f', '\r':
+		return true
+	}
+	return false
 }
 
 // skipLeadingEmptyLines consumes the CR (0x0D) and LF (0x0A) bytes at the

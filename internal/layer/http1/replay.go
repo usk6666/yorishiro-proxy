@@ -176,9 +176,10 @@ func drainReplayBody(rawReq *parser.RawRequest) (body []byte, incomplete bool) {
 //
 // When the start line is unchanged the renderer may write it verbatim from
 // WireHead, which can carry an absolute target the parser did not put in
-// RequestURI (the line is split on single spaces, so a doubled space
-// leaves RequestURI empty). The first absolute-form token of that line is
-// then judged instead (fail closed); the line sent is not touched.
+// RequestURI (the line is split into three parts on runs of RFC 9112 §3
+// whitespace, so an absolute target in a later word stays out of
+// RequestURI). The first absolute-form token of that line is then judged
+// instead (fail closed); the line sent is not touched.
 func SentAbsoluteFormAuthority(env *envelope.Envelope) string {
 	if env == nil {
 		return ""

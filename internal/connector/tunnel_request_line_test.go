@@ -56,7 +56,31 @@ func TestClassifyTunnelRequestStart(t *testing.T) {
 		{"binary", "\x00\x01", peekMore, false, true},
 		{"high byte", "\x80abc", peekMore, false, true},
 		{"socks5 byte", "\x05\x01\x00", peekMore, false, true},
-		{"leading space", " GET /", peekMore, false, true},
+		// RFC 9112 §3 whitespace (SP, HTAB, VT, FF, bare CR) separates
+		// the parts, and whitespace before the method is skipped, as the
+		// parser reads the line (USK-1544).
+		{"leading space", " GET /", peekMore, true, true},
+		{"leading space, unlisted method", " POST /x HTTP/1.1", peekMore, true, true},
+		{"leading HTAB", "\tGET /", peekMore, true, true},
+		{"CRLF then leading HTAB", "\r\n\tGET /", peekMore, true, true},
+		{"HTAB after listed method", "GET\t/admin HTTP/1.1", peekMore, true, true},
+		{"HTAB after listed method, no version", "GET\t/admin\r\n", peekMore, true, true},
+		{"VT after listed method", "GET\v/admin", peekMore, true, true},
+		{"FF after listed method", "POST\f/admin", peekMore, true, true},
+		{"HTAB separators, unlisted method", "PROPFIND\t/x\tHTTP/1.1", peekMore, true, true},
+		{"bare CR after method", "GET\r/x HTTP/1.1", peekMore, true, true},
+		{"CR after method, next byte unknown", "GET\r", peekMore, false, false},
+		{"CRLF after method", "GET\r\n", peekMore, false, true},
+		{"only leading whitespace", " \t", peekMore, false, false},
+		{"whitespace-only line behind CRLF", "\r\n \r\nGET / HTTP/1.1\r\n", peekMore, false, true},
+		{"redis inline with HTAB", "SET\tk\tv\r\n", peekMore, false, true},
+		{"memcached get with HTAB", "get\tfoo\r\n", peekMore, false, true},
+		{"timeout, HTAB origin-form", "PROPFIND\t/x", peekTimedOut, true, true},
+		{"timeout, SP HTAB origin-form", "PROPFIND \t/x", peekTimedOut, true, true},
+		{"timeout, listed method SP HTAB", "GET \t/x", peekTimedOut, true, true},
+		{"timeout, HTAB other target", "PROPFIND\tx", peekTimedOut, false, true},
+		{"timeout, trailing CR", "PROPFIND\r", peekTimedOut, false, true},
+		{"timeout, only whitespace", " ", peekTimedOut, false, true},
 		{"token then CRLF", "GE\r\n", peekMore, false, true},
 		// The wait ended with the first line unfinished: the request
 		// target decides.
@@ -120,6 +144,11 @@ func TestClassifyInnerBytes_RequestLineRouting(t *testing.T) {
 		{"timeout, origin-form", "PROPFIND /", peekTimedOut, InnerHTTP1, true},
 		{"timeout, other target", "PROPFIND x", peekTimedOut, InnerBytechunk, true},
 		{"window full of CR/LF", strings.Repeat("\n", peekHeaderSize), peekWindowFull, InnerHTTP1, true},
+		{"HTAB after method", "GET\t/admin HTTP/1.1\r\n", peekMore, InnerHTTP1, true},
+		{"leading SP", " GET /admin HTTP/1.1\r\n", peekMore, InnerHTTP1, true},
+		{"leading HTAB", "\tGET /admin HTTP/1.1\r\n", peekMore, InnerHTTP1, true},
+		{"redis inline with HTAB", "SET\tk\tv\r\n", peekMore, InnerBytechunk, true},
+		{"memcached with HTAB", "get\tfoo\r\n", peekMore, InnerBytechunk, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -168,6 +197,8 @@ var splitFirstLineCases = []struct {
 	{"CRLF then request line", []string{"\r\n", "POST / HTTP/1.1\r\n"}, true},
 	{"CR then LF and request line", []string{"\r", "\nPOST / HTTP/1.1\r\n"}, true},
 	{"ssh identification split", []string{"SSH-2.0-OpenSSH_9.6p1", " Ubuntu-3\r\n"}, false},
+	{"listed method then HTAB", []string{"GET", "\t/x HTTP/1.1\r\n"}, true},
+	{"method then bare CR", []string{"GET\r", "/x HTTP/1.1\r\n"}, true},
 }
 
 func TestPeekInnerProtocol_RequestLineSplitWrites(t *testing.T) {
@@ -385,6 +416,8 @@ func FuzzClassifyTunnelRequestStart(f *testing.F) {
 		"GET / HTTP/1.1\r\n", "\r\nPOST / HTTP/1.1\r\n", "PROPFIND /x HTTP/1.1\r\n",
 		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n", "*1\r\n$4\r\nPING\r\n", "PROPFIND /",
 		"\r\n\r\n", "", "\x16\x03\x01", "M-SEARCH * HTTP/1.1\r\n",
+		"GET\t/x HTTP/1.1\r\n", " POST /x HTTP/1.1\r\n", "\r\n\tGET /\r\n", "SET\tk\tv\r\n",
+		"GET\r/x HTTP/1.1\r\n", "PROPFIND \t/x\vHTTP/1.1\r\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -415,7 +448,7 @@ func FuzzClassifyTunnelRequestStart(f *testing.F) {
 			if err != nil {
 				continue
 			}
-			wantMethod, _, _ := strings.Cut(string(line), " ")
+			wantMethod := firstRequestLineWord(line)
 			if req.Method != wantMethod {
 				t.Errorf("parser method = %q, routed token %q (input %q)", req.Method, wantMethod, b)
 			}
@@ -424,4 +457,21 @@ func FuzzClassifyTunnelRequestStart(f *testing.F) {
 			}
 		}
 	})
+}
+
+// firstRequestLineWord is the fuzz oracle's reading of the method in line
+// (the request line with its LF): RFC 9112 §3 whitespace — SP, HTAB, VT,
+// FF and a CR not ending the line — before it is skipped and ends it.
+func firstRequestLineWord(line []byte) string {
+	s := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' }
+	i := 0
+	for i < len(s) && isSpace(s[i]) {
+		i++
+	}
+	j := i
+	for j < len(s) && !isSpace(s[j]) {
+		j++
+	}
+	return s[i:j]
 }
