@@ -323,8 +323,10 @@ register_hook("http", "on_request", on_req)
 // TestPluginRequestLine_HTTP1_NoValidation covers Test Plan #7 (user
 // decision 2026-10-20): plugin-written line fields are not validated. A
 // path carrying CR / LF / SP reaches the upstream verbatim — here it
-// splits the request in two — and a wire-observed target with an HTAB
-// passes through unchanged under a header-only plugin.
+// splits the request in two — and a wire-observed target with a control
+// byte passes through unchanged under a header-only plugin. HTAB is not
+// such a byte: it separates the parts of the request line (USK-1544), so
+// a head the plugin's header edit re-serializes carries a single SP there.
 func TestPluginRequestLine_HTTP1_NoValidation(t *testing.T) {
 	t.Run("plugin path with CRLF splits the request", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -350,29 +352,44 @@ register_hook("http", "on_request", on_req)
 		}
 	})
 
-	t.Run("wire HTAB target passes through", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+	headerOnly := []struct {
+		name     string
+		line     string
+		wantLine string
+	}{
+		{"wire control byte in target passes through", "GET /a\x01b HTTP/1.1", "GET /a\x01b HTTP/1.1"},
+		{"wire HTAB separator becomes one SP", "GET\t/a HTTP/1.1", "GET /a HTTP/1.1"},
+	}
+	for _, tc := range headerOnly {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
 
-		up := startRawCaptureUpstream(t, true, nil)
-		_, fwd := startRawWinsForward(t, ctx, `
+			up := startRawCaptureUpstream(t, true, nil)
+			h, fwd := startRawWinsForward(t, ctx, `
 def on_req(msg, ctx):
     msg["headers"].append("X-Added", "1")
 register_hook("http", "on_request", on_req)
 `, up.Addr(), "http", nil)
 
-		c, br := dialForward(t, fwd)
-		if _, err := c.Write([]byte("GET /a\tb HTTP/1.1\r\n" + lineReqTail)); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		if _, _, err := readOneResponse(br); err != nil {
-			t.Fatalf("read response: %v", err)
-		}
-		want := "GET /a\tb HTTP/1.1\r\nhost: example.test\r\nX-Odd:  v\r\nX-Added: 1\r\n\r\n"
-		if got := up.waitBytes(1, len(want)); string(got) != want {
-			t.Errorf("upstream received %q, want %q", got, want)
-		}
-	})
+			clientReq := tc.line + "\r\n" + lineReqTail
+			c, br := dialForward(t, fwd)
+			if _, err := c.Write([]byte(clientReq)); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if _, _, err := readOneResponse(br); err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			want := tc.wantLine + "\r\nhost: example.test\r\nX-Odd:  v\r\nX-Added: 1\r\n\r\n"
+			if got := up.waitBytes(1, len(want)); string(got) != want {
+				t.Errorf("upstream received %q, want %q", got, want)
+			}
+			orig := waitFlow(h.store, "send", "original", nil)
+			if orig == nil || string(orig.RawBytes) != clientReq {
+				t.Errorf("original send variant missing or not the client bytes %q; flows:%s", clientReq, describeFlows(h.store))
+			}
+		})
+	}
 }
 
 // TestPluginRequestLine_HTTP1_LineOnlyKeepsFoldedHeaders (USK-1148
