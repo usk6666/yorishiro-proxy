@@ -79,6 +79,8 @@ func RedialUpstreamH2(
 	if stale == nil {
 		return nil, fmt.Errorf("connector: RedialUpstreamH2: stale is nil")
 	}
+	// USK-1124: one tls_fingerprint read for the TLS dial and the H2 shape.
+	ctx = cfg.withTLSFingerprintStamp(ctx)
 
 	target := ut.Dial
 	if extractHost(target) == "" {
@@ -129,7 +131,7 @@ func RedialUpstreamH2(
 		// USK-1007: preserve the Firefox-shaped upstream H2 fingerprint
 		// across GOAWAY redials (USK-991 browser-parity north-star) —
 		// no-op (Chrome shape) when tls_fingerprint is not firefox.
-		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprint()),
+		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprintForCtx(ctx)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("connector: redial h2 layer: %w", err)

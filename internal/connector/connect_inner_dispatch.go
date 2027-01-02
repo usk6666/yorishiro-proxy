@@ -150,6 +150,8 @@ func BuildPlainH2CStack(
 		return nil, fmt.Errorf("connector: BuildPlainH2CStack: nil conn")
 	}
 
+	// USK-1124: resolve the listener's tls_fingerprint once for this unit.
+	ctx = cfg.withTLSFingerprintStamp(ctx)
 	connID := ConnIDOrGenerate(ctx)
 
 	clientEnvCtx := envelope.EnvelopeContext{
@@ -205,7 +207,7 @@ func newPlainH2CUpstreamLayer(ctx context.Context, upstreamConn net.Conn, connID
 		http2.WithStateReleaser(cfg.PluginV2Engine),
 		// USK-1007: Firefox-shaped upstream H2 fingerprint when
 		// tls_fingerprint=firefox; no-op (Chrome shape) otherwise.
-		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprint()),
+		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprintForCtx(ctx)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("upstream h2 layer: %w", err)

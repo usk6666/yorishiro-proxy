@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/usk6666/yorishiro-proxy/internal/config"
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
 )
 
@@ -591,9 +592,25 @@ func (m *Manager) ListenerStatuses() []ListenerStatus {
 			status.UpstreamProxyTemplate = rot.Template
 			status.UpstreamProxyRotationPolicy = rot.Policy
 		}
+		if m.buildCfg != nil {
+			status.TLSFingerprint = listenerTLSFingerprint(m.buildCfg, name)
+		}
 		out = append(out, status)
 	}
 	return out
+}
+
+// listenerTLSFingerprint is the effective tls_fingerprint identity of the
+// named listener (USK-1124): its own value, else the global value, else
+// the "none" default. Lock order m.mu → bc mutexes, as everywhere.
+func listenerTLSFingerprint(bc *connector.BuildConfig, name string) string {
+	if v, ok := bc.TLSFingerprintForListener(name); ok {
+		return v
+	}
+	if v := bc.EffectiveTLSFingerprint(); v != "" {
+		return v
+	}
+	return config.DefaultTLSFingerprint
 }
 
 // ListenerCount returns the number of currently running listeners.
@@ -1105,7 +1122,14 @@ func (m *Manager) SetTLSFingerprint(profile string) {
 // ClearTLSFingerprintForListener; an empty name is DefaultListenerName.
 // No-op when no BuildConfig is bound.
 func (m *Manager) SetTLSFingerprintForListener(name, identity string) {
-	// Scaffolding (USK-1124 red commit): no behavior yet.
+	m.mu.Lock()
+	bc := m.buildCfg
+	m.mu.Unlock()
+
+	if bc == nil {
+		return
+	}
+	bc.SetTLSFingerprintForListener(name, identity)
 }
 
 // ClearTLSFingerprintForListener removes the named listener's own
@@ -1118,7 +1142,14 @@ func (m *Manager) ClearTLSFingerprintForListener(name string) {
 // identity and true, or "" and false when the listener follows the global
 // value or no BuildConfig is bound (USK-1124).
 func (m *Manager) TLSFingerprintForListener(name string) (string, bool) {
-	return "", false
+	m.mu.Lock()
+	bc := m.buildCfg
+	m.mu.Unlock()
+
+	if bc == nil {
+		return "", false
+	}
+	return bc.TLSFingerprintForListener(name)
 }
 
 // SetMaxConcurrentStreams installs a runtime override for the HTTP/2

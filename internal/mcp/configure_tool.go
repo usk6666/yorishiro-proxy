@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,15 +27,16 @@ type configureInput struct {
 	Operation string `json:"operation,omitempty" jsonschema:"operation type: merge (default) or replace"`
 
 	// Name scopes per-listener configuration sections to a specific
-	// listener (USK-826). Currently scopes upstream_proxy only — all
-	// other sections (capture_scope, tls_passthrough, intercept_rules,
-	// auto_transform, ...) remain process-global regardless of this
-	// field. Empty defaults to the "default" listener.
+	// listener. It scopes upstream_proxy (USK-826; empty defaults to the
+	// "default" listener) and tls_fingerprint (USK-1124; empty changes the
+	// global value instead). All other sections (capture_scope,
+	// tls_passthrough, intercept_rules, auto_transform, ...) remain
+	// process-global regardless of this field.
 	//
 	// Returns an error when the named listener is not running, to
 	// surface chained-MITM misconfiguration loudly rather than
 	// silently dropping the per-listener directive.
-	Name string `json:"name,omitempty" jsonschema:"listener name; currently scopes upstream_proxy only, other sections remain process-global (default: 'default')"`
+	Name string `json:"name,omitempty" jsonschema:"listener name; scopes upstream_proxy (default: 'default') and tls_fingerprint (omitted: the global value); other sections remain process-global"`
 
 	// UpstreamProxy configures the upstream proxy URL or rotating
 	// template (USK-826 + USK-959). Accepts two shapes:
@@ -84,8 +86,10 @@ type configureInput struct {
 
 	// TLSFingerprint sets the TLS ClientHello fingerprint profile for upstream connections.
 	// Valid values: "chrome", "firefox", "safari", "edge", "random", "none" (standard crypto/tls).
-	// If omitted, the current setting is not changed.
-	TLSFingerprint *string `json:"tls_fingerprint,omitempty" jsonschema:"TLS fingerprint profile: chrome, firefox, safari, edge, random, none"`
+	// If omitted, the current setting is not changed. Without name it
+	// changes the global value (resend / fuzz included); with name only
+	// that running listener's own value (USK-1124).
+	TLSFingerprint *string `json:"tls_fingerprint,omitempty" jsonschema:"TLS fingerprint profile: chrome, firefox, safari, edge, random, none. Without name: the global value (resend and fuzz use it); with name: that listener only"`
 
 	// MaxConnections dynamically changes the maximum number of concurrent proxy connections.
 	// Existing connections exceeding the new limit are not interrupted.
@@ -465,7 +469,8 @@ func (s *Server) registerConfigure() {
 			"Only specified sections are modified — use this tool for in-session partial updates instead of " +
 			"re-calling `proxy_start` (which fully resets all prior settings on every invocation). " +
 			"Settings are session-only — to persist them use the config file. " +
-			"The optional top-level 'name' field scopes upstream_proxy to a single listener (default: 'default'); " +
+			"The optional top-level 'name' field scopes upstream_proxy (default: 'default') and tls_fingerprint " +
+			"(omitted: the global value, which resend and fuzz use) to a single listener; " +
 			"other sections (capture_scope, tls_passthrough, intercept_rules, auto_transform, ...) currently remain " +
 			"process-global regardless of 'name'. Multi-listener chained MITM requires per-listener upstream_proxy " +
 			"scoping (USK-826). Full reference: call docs(topic=\"configure\").",
@@ -939,15 +944,60 @@ func (s *Server) configureSOCKS5(input configureInput, result *configureResult) 
 }
 
 // configureTLSFingerprint applies TLS fingerprint profile configuration if provided.
+//
+// USK-1124: with name, only that listener's own value changes, and the
+// listener must be running (the configureUpstreamProxy rule). Without
+// name, the global value changes (resend / fuzz transport included); the
+// default listener's own value, if it has one, is set to the same value,
+// and the other running listeners that keep their own value are listed.
 func (s *Server) configureTLSFingerprint(input configureInput, result *configureResult) error {
 	if input.TLSFingerprint == nil {
 		return nil
+	}
+	if input.Name != "" {
+		return s.configureListenerTLSFingerprint(input.Name, *input.TLSFingerprint, result)
 	}
 	if err := s.applyTLSFingerprint(*input.TLSFingerprint); err != nil {
 		return fmt.Errorf("tls_fingerprint: %w", err)
 	}
 	profile := s.currentTLSFingerprint()
 	result.TLSFingerprint = &profile
+	if managerIsNil(s.connector.manager) {
+		return nil
+	}
+	if _, ok := s.connector.manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); ok {
+		s.connector.manager.SetTLSFingerprintForListener(proxybuild.DefaultListenerName, profile)
+	}
+	var unchanged []string
+	for _, st := range listenerStatuses(s.connector.manager) {
+		if st.Name == proxybuild.DefaultListenerName {
+			continue
+		}
+		if _, ok := s.connector.manager.TLSFingerprintForListener(st.Name); ok {
+			unchanged = append(unchanged, st.Name)
+		}
+	}
+	sort.Strings(unchanged)
+	result.TLSFingerprintUnchangedListeners = unchanged
+	return nil
+}
+
+// configureListenerTLSFingerprint sets the named listener's own
+// tls_fingerprint (USK-1124).
+func (s *Server) configureListenerTLSFingerprint(name, value string, result *configureResult) error {
+	if !listenerRunning(s.connector.manager, name) {
+		if name == proxybuild.DefaultListenerName {
+			return fmt.Errorf("tls_fingerprint: %w", proxybuild.ErrNotRunning)
+		}
+		return fmt.Errorf("tls_fingerprint: listener %q: %w", name, proxybuild.ErrListenerNotFound)
+	}
+	fp, err := normalizeTLSFingerprint(value)
+	if err != nil {
+		return fmt.Errorf("tls_fingerprint: %w", err)
+	}
+	s.connector.manager.SetTLSFingerprintForListener(name, fp)
+	result.TLSFingerprint = &fp
+	result.Warnings = append(result.Warnings, s.listenerTLSFingerprintWarning())
 	return nil
 }
 

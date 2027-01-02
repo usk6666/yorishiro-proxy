@@ -218,7 +218,8 @@ func canonicalRedialALPNOffer(clientALPN string) []string {
 
 // ALPNCacheKeyFromConfig constructs an ALPNCacheKey for the given upstream
 // target using the TLS configuration from BuildConfig. The fingerprint
-// component reads via EffectiveUTLSProfile so a runtime
+// component reads via EffectiveUTLSProfileForCtx (the listener's own
+// value first, USK-1124) so a runtime
 // proxy_start / configure fingerprint switch produces a distinct cache
 // key — ALPN learned under the previous fingerprint is not reused for
 // dials that should now use a different uTLS profile (USK-809). The
@@ -233,7 +234,7 @@ func ALPNCacheKeyFromConfig(ctx context.Context, ut UpstreamTarget, cfg *BuildCo
 	key := ALPNCacheKey{
 		HostPort:    ut.Dial,
 		ServerName:  ut.tlsHost(),
-		Fingerprint: cfg.EffectiveUTLSProfile(),
+		Fingerprint: cfg.EffectiveUTLSProfileForCtx(ctx),
 	}
 	if cfg.ClientCert != nil {
 		key.ClientCertHash = hashCert(cfg.ClientCert)

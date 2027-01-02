@@ -516,7 +516,9 @@ func NewForwardUpstreamH2Layer(
 		http2.WithStateReleaser(cfg.PluginV2Engine),
 		http2.WithGoAwayObserver(onGoAway),
 		// USK-1007: Firefox-shaped upstream H2 fingerprint when
-		// tls_fingerprint=firefox; no-op (Chrome shape) otherwise.
+		// tls_fingerprint=firefox; no-op (Chrome shape) otherwise. The
+		// global tier by design: TCP forward follows the global value, not
+		// a listener's own one (USK-1124).
 		http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprint()),
 	)
 	if err != nil {
@@ -782,12 +784,13 @@ func PerformClientMITM(
 //     cfg.ResolvePerHostTLS(target) — which remains private until a
 //     downstream Issue (USK-915) needs it.
 //
-//   - cfg.EffectiveUTLSProfile and cfg.EffectiveUpstreamProxyForCtx
+//   - cfg.EffectiveUTLSProfileForCtx and cfg.EffectiveUpstreamProxyForCtx
 //     continue to govern uTLS profile selection and upstream-proxy
-//     traversal exactly as in the BuildConnectionStack callsite.
-//     EffectiveUTLSProfile — not EffectiveTLSFingerprint — is the dial
-//     accessor: it resolves the "none" opt-out sentinel that tlslayer
-//     would otherwise reject as an unknown parrot name (USK-1021).
+//     traversal exactly as in the BuildConnectionStack callsite, so a
+//     ctx naming a listener gets that listener's tls_fingerprint
+//     (USK-1124). The uTLS profile accessor — not the identity one — is
+//     the dial accessor: it resolves the "none" opt-out sentinel that
+//     tlslayer would otherwise reject as an unknown parrot name (USK-1021).
 //
 //   - Observability: the (tls, on_handshake) hook fires for the "client"
 //     side (proxy dialing upstream) when snap is non-nil. Forward callers
