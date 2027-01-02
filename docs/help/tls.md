@@ -48,6 +48,8 @@ YP_TLS_FINGERPRINT=firefox yorishiro-proxy
 }
 ```
 
+**Per listener:** `proxy_start` `tls_fingerprint`, or `configure` with `name`, gives one listener its own value, so two listeners can present different browsers at the same time. A listener's own value comes first, then the global value (CLI flag / environment / config file, or `configure` without `name`), then `none`. `resend_*` and `fuzz_*` always use the global value. TCP forwards (`tcp_forwards`) use the global value too. `query` `status` shows each listener's value in `listeners[].tls_fingerprint`.
+
 The fingerprint is **runtime-mutable**: subsequent outbound dials use the new profile, while connections already pinned to a pooled upstream Layer retain the fingerprint they were established with.
 
 When nothing is configured, the profile resolves to `none` on every path — live MITM traffic, resend, and fuzz. Name a browser profile to opt in to spoofing. Earlier versions resolved an unset profile to `firefox`; set `firefox` explicitly to keep that behavior. Values are case-insensitive, and an unknown value (for example a typo like `firefx`) is rejected at config load, at the `-tls-fingerprint` flag, and by the `proxy_start` / `configure` tools, instead of silently falling back to a Go-native ClientHello.

@@ -2,7 +2,7 @@
 
 Start (or initialize) the proxy server with optional configuration. The proxy listens on the specified address and begins intercepting HTTP/HTTPS/SOCKS5 traffic.
 
-**Reset semantics (USK-407)**: each `proxy_start` call fully resets all prior session settings to the values supplied in the request. Fields omitted from the request revert to their defaults — including `capture_scope`, `tls_passthrough`, `intercept_rules`, `auto_transform`, `tcp_forwards`, SOCKS5 auth, TLS fingerprint, and connection/timeout limits. Use `proxy_start` for first-time startup or session initialization. For in-session partial updates to a running listener (adding a single rule, changing one timeout, etc.), use the `configure` tool instead — call `docs(topic="configure")`.
+**Reset semantics (USK-407)**: each `proxy_start` call fully resets all prior session settings to the values supplied in the request. Fields omitted from the request revert to their defaults — including `capture_scope`, `tls_passthrough`, `intercept_rules`, `auto_transform`, `tcp_forwards`, SOCKS5 auth, this listener's own `tls_fingerprint`, and connection/timeout limits. Use `proxy_start` for first-time startup or session initialization. For in-session partial updates to a running listener (adding a single rule, changing one timeout, etc.), use the `configure` tool instead — call `docs(topic="configure")`.
 
 ## Parameters
 
@@ -100,7 +100,9 @@ Each entry maps a local port number (string key) to either:
 - **Target scope**: every `target` is checked against `target_scope` (Policy and Agent layers). An entry whose target is denied fails the whole `proxy_start` (nothing stays bound). The check repeats on every accepted connection before the target is contacted, and open connections are closed when a scope change denies their target. The scheme checked is the upstream leg's (`https` iff `upstream_tls`). See `docs(topic="security")`, section "`tcp_forwards` gate".
 
 ### tls_fingerprint (string, optional)
-TLS ClientHello fingerprint profile for upstream connections.
+TLS ClientHello fingerprint profile for this listener's upstream connections.
+
+The value belongs to this listener only: other listeners keep theirs, and `resend_*` / `fuzz_*` keep using the global value (the config file / `-tls-fingerprint` value, or what `configure` without `name` last set). The result carries a `warnings` entry saying so, with the current global value. Omitted: the listener has no value of its own and follows the global value. Restarting a listener without `tls_fingerprint` clears its own value; `proxy_stop` alone does not. An unknown value fails the call before the listener starts. Change the global value with `configure` (without `name`); change this listener's value while it runs with `configure` and `name`.
 - `"none"` (default): Use standard Go crypto/tls (no fingerprint mimicry); HTTP/2 pseudo-headers go upstream in the order the client sent them.
 - `"firefox"`: Mimic Firefox browser TLS fingerprint, HTTP/2 shape included (camoufox coherence).
 - `"chrome"`: Mimic Chrome browser TLS fingerprint.

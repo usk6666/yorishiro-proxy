@@ -56,6 +56,8 @@ The recorded send-direction GRPCStart Flow seeds the per-variant base envelope; 
 
 - `flow_id`, `target_addr`, `scheme`, `service`, `method`, `metadata[]`, `encoding`, `accept_encoding[]`, `content_type`, `messages[]`, `trailer_metadata[]`, `tls_fingerprint`, `tag`, `timeout_ms`
 
+`tls_fingerprint` is informational: every fuzz request uses the global fingerprint (the value `configure` without `name` sets), not a listener's own value.
+
 Call `docs(topic="resend_grpc")` for the inherited fields. Documentation here is on fuzz-specific fields only.
 
 ### positions (array, REQUIRED)

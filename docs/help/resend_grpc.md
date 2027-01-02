@@ -91,7 +91,7 @@ Optional Send-direction trailer HEADERS. When supplied, the request terminates v
 Per-call timeout covering dial+handshake+send+receive. Default `30000`.
 
 ### tls_fingerprint (string, optional)
-Informational v1; per-call selection deferred.
+Informational v1; per-call selection deferred. The global fingerprint is used (the value `configure` without `name` sets), not a listener's own value.
 
 ### tag (string, optional)
 Tag stored on the new flow's `Tags` map.

@@ -35,6 +35,8 @@ When `flow_id` is set, the recorded send seeds the per-variant base envelope; us
 
 - `flow_id`, `method`, `scheme`, `authority`, `path`, `raw_query`, `headers[]`, `body`, `body_encoding`, `body_set`, `body_patches[]`, `override_host`, `tls_fingerprint`, `http_version`, `timeout_ms`, `tag`
 
+`tls_fingerprint` is informational: every fuzz request uses the global fingerprint (the value `configure` without `name` sets), not a listener's own value.
+
 Call `docs(topic="resend_http")` for the inherited fields. Documentation here is on fuzz-specific fields only.
 
 `body_patches[]` are applied to the base body before positions, with the same semantics as `resend_http`: a `json_path` patch replaces only the target value's bytes (key order, whitespace, escapes elsewhere are kept; with duplicate keys the last occurrence is rewritten). `value` passes through the MCP JSON layer as float64 / map, so use `value_json` (raw JSON text, spliced verbatim) for exact large integers or raw JSON — e.g. `{"json_path": "$.big", "value_json": "12345678901234567890"}`.

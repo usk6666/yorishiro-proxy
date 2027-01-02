@@ -73,7 +73,7 @@ Per-message-deflate (RFC 7692). Requires the upgrade to negotiate deflate via `f
 Per-call timeout covering dial+upgrade+send+receive. Default `30000`.
 
 ### tls_fingerprint (string, optional)
-Informational v1; per-call selection deferred.
+Informational v1; per-call selection deferred. The global fingerprint is used (the value `configure` without `name` sets), not a listener's own value.
 
 ### tag (string, optional)
 Tag stored on the new flow's `Tags` map.

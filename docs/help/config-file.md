@@ -96,7 +96,7 @@ The template is probe-expanded at load time, so a malformed template (wrong sche
 
 ### `tls_fingerprint`
 
-TLS ClientHello fingerprint profile for upstream HTTPS connections. A browser name uses uTLS to mimic that browser's TLS fingerprint, evading JA3/JA4-based bot detection. The upstream HTTP/2 connection preface (SETTINGS, WINDOW_UPDATE, pseudo-header order) follows the same profile.
+TLS ClientHello fingerprint profile for upstream HTTPS connections — the global value. It applies to every listener that has no value of its own and to `resend_*` / `fuzz_*`; `proxy_start` `tls_fingerprint` gives one listener its own value. A browser name uses uTLS to mimic that browser's TLS fingerprint, evading JA3/JA4-based bot detection. The upstream HTTP/2 connection preface (SETTINGS, WINDOW_UPDATE, pseudo-header order) follows the same profile.
 
 | Type | Default | Valid values |
 |------|---------|-------------|

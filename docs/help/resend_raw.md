@@ -51,7 +51,7 @@ Offset-based byte patches applied to the recovered bytes. Mutually exclusive wit
 Skip TLS server certificate verification when `use_tls=true`.
 
 ### tls_fingerprint (string, optional)
-Informational v1; per-call selection deferred.
+Informational v1; per-call selection deferred. The global fingerprint is used (the value `configure` without `name` sets), not a listener's own value.
 
 ### timeout_ms (integer, optional)
 Per-call timeout covering dial+handshake+send+receive. Default `30000`.

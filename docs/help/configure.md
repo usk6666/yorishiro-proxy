@@ -13,7 +13,7 @@ How the configuration should be applied.
 Upstream proxy URL. Set to a proxy URL to route traffic, set to `""` (empty string) to disable (direct connection). If omitted, the current setting is not changed.
 - Supported schemes: `http://host:port`, `socks5://host:port`
 - Authentication: `http://user:pass@host:port`, `socks5://user:pass@host:port`
-- Applies to the listener named by the top-level `name` field (default `"default"`), which must be running. `name` scopes only `upstream_proxy`; every other section is process-wide.
+- Applies to the listener named by the top-level `name` field (default `"default"`), which must be running. `name` scopes `upstream_proxy` and `tls_fingerprint`; every other section is process-wide.
 
 The same two forms as `proxy_start` are accepted (call `docs(topic="proxy_start", section="upstream_proxy (string or object, optional)")` for the details):
 - **String**: a fixed URL, or `""` for direct. `""` also removes a rotation.
@@ -351,12 +351,24 @@ The matching fields that are set are AND-ed; a rule with none of them applies to
 Sets the TLS ClientHello fingerprint profile for upstream connections at runtime.
 - Valid values: `"chrome"`, `"firefox"`, `"safari"`, `"edge"`, `"random"`, `"none"` (standard crypto/tls).
 - If omitted, the current setting is not changed.
+- **Without `name`**: changes the global value, which `resend_*` / `fuzz_*` and every listener without its own value use. If the `default` listener has its own value, it is set to the same value. Other running listeners with their own value (from `proxy_start` or a named `configure`) keep it; the result lists them in `tls_fingerprint_unchanged_listeners`.
+- **With `name`**: changes only that listener's own value. The listener must be running. The global value, resend and fuzz are not changed; the result carries a `warnings` entry saying so.
+- `query` `status` shows each listener's value in `listeners[].tls_fingerprint`; the top-level `tls_fingerprint` is the global value.
 
 ### Change TLS fingerprint profile
 ```json
 // configure
 {
   "tls_fingerprint": "firefox"
+}
+```
+
+### Change one listener's TLS fingerprint
+```json
+// configure
+{
+  "name": "browser",
+  "tls_fingerprint": "chrome"
 }
 ```
 

@@ -27,6 +27,8 @@ When `flow_id` is set, the upgrade Stream's send/receive Flows seed the upgrade-
 
 - `flow_id`, `target_addr`, `scheme`, `path`, `raw_query`, `opcode`, `fin`, `payload`, `body_encoding`, `payload_set`, `masked`, `mask`, `close_code`, `close_reason`, `compressed`, `tls_fingerprint`, `tag`, `timeout_ms`
 
+`tls_fingerprint` is informational: every fuzz request uses the global fingerprint (the value `configure` without `name` sets), not a listener's own value.
+
 Call `docs(topic="resend_ws")` for the inherited fields. Documentation here is on fuzz-specific fields only.
 
 ### positions (array, REQUIRED)
