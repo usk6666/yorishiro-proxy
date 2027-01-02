@@ -2346,6 +2346,27 @@ type queryUpstreamProxyRuleEntry struct {
 	Direct                      bool     `json:"direct,omitempty"`
 }
 
+// queryUpstreamProxyRules maps a listener's upstream_proxy_rules to the
+// status form, redacting every URL and template (USK-1122).
+func queryUpstreamProxyRules(rules []config.UpstreamProxyRule) []queryUpstreamProxyRuleEntry {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]queryUpstreamProxyRuleEntry, 0, len(rules))
+	for _, r := range rules {
+		e := queryUpstreamProxyRuleEntry{Hosts: append([]string(nil), r.Hosts...), Direct: r.Direct}
+		if up := r.UpstreamProxy; up != nil {
+			e.UpstreamProxy = connector.RedactProxyURL(up.URL)
+			e.UpstreamProxyTemplate = connector.RedactProxyURL(up.URLTemplate)
+			if up.Rotation != nil {
+				e.UpstreamProxyRotationPolicy = up.Rotation.Policy
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // queryStatusResult is the response for the status resource.
 //
 // H1Upstream (USK-1000) carries the HTTP/1.x upstream redial / replay
@@ -2471,6 +2492,7 @@ func (s *Server) populateManagerStatus(result *queryStatusResult) {
 				UpstreamProxyRotationPolicy: st.UpstreamProxyRotationPolicy,
 				TransparentMode:             st.TransparentMode,
 				TLSFingerprint:              st.TLSFingerprint,
+				UpstreamProxyRules:          queryUpstreamProxyRules(st.UpstreamProxyRules),
 			}
 			result.Listeners = append(result.Listeners, entry)
 		}

@@ -1125,10 +1125,8 @@ func (c *ProxyConfig) Validate() error {
 	if err := c.GRPCSchema.Validate(); err != nil {
 		return err
 	}
-	if c.UpstreamProxyStruct != nil {
-		if err := c.UpstreamProxyStruct.Validate(); err != nil {
-			return err
-		}
+	if err := c.validateUpstreamProxy(); err != nil {
+		return err
 	}
 	if err := c.TargetScopePolicy.Validate(); err != nil {
 		return fmt.Errorf("target_scope_policy: %w", err)
@@ -1146,6 +1144,17 @@ func (c *ProxyConfig) Validate() error {
 		return err
 	}
 	return c.FlowSink.Validate()
+}
+
+// validateUpstreamProxy checks the structured upstream_proxy object and
+// the per-destination upstream_proxy_rules (USK-1122).
+func (c *ProxyConfig) validateUpstreamProxy() error {
+	if c.UpstreamProxyStruct != nil {
+		if err := c.UpstreamProxyStruct.Validate(); err != nil {
+			return err
+		}
+	}
+	return ValidateUpstreamProxyRules(c.UpstreamProxyRules)
 }
 
 // UnmarshalJSON implements json.Unmarshaler for ProxyConfig.

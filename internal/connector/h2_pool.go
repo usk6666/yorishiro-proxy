@@ -106,9 +106,13 @@ func poolKeyForH2(ctx context.Context, ut UpstreamTarget, cfg *BuildConfig, host
 	// keyspace). Resolver errors are swallowed here (key minted with
 	// empty proxyURL); the live dial path catches the error via
 	// EffectiveUpstreamProxyForCtxErr and fails closed there.
+	//
+	// USK-1122: resolved for ut.Dial, the target the dial itself resolves
+	// with, so a listener's upstream_proxy_rules key the pool exactly as
+	// they route the dial.
 	proxyURL := ""
 	if cfg != nil {
-		if u := cfg.EffectiveUpstreamProxyForCtx(ctx); u != nil {
+		if u, _ := cfg.EffectiveUpstreamProxyForTargetErr(ctx, ut.Dial); u != nil {
 			proxyURL = u.String()
 		}
 	}

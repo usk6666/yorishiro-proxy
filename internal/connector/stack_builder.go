@@ -134,6 +134,13 @@ type BuildConfig struct {
 	rotationByListenerMu sync.RWMutex
 	rotationByListener   map[string]*RotationResolver
 
+	// upstreamProxyRules stores each listener's compiled
+	// upstream_proxy_rules (USK-1122), consulted by
+	// EffectiveUpstreamProxyForTargetErr above the listener's rotation
+	// and static URL. Same writer / reader split as rotationByListener.
+	upstreamProxyRulesMu sync.RWMutex
+	upstreamProxyRules   map[string]*UpstreamProxyRules
+
 	// HostTLSResolver resolves per-host TLS overrides (InsecureSkipVerify,
 	// ClientCert, RootCAs). Nil means use global settings for all hosts.
 	HostTLSResolver *HostTLSResolver
@@ -542,6 +549,7 @@ func (c *BuildConfig) ReleaseConnectionState(connID string) {
 	for _, r := range resolvers {
 		r.ReleaseConnection(connID)
 	}
+	c.releaseRuleConnectionState(connID)
 }
 
 // EffectiveUpstreamProxyForCtx returns the upstream proxy URL the live
@@ -553,7 +561,11 @@ func (c *BuildConfig) ReleaseConnectionState(connID string) {
 //     Present-but-nil is honoured as an explicit "direct dial" — the
 //     resolver returns nil without consulting any lower-priority slot.
 //     Used by control-plane resend / fuzz per-iteration rotation
-//     (residential proxy IP switching).
+//     (residential proxy IP switching). Below it, and above every
+//     listener slot that follows, the listener's upstream_proxy_rules are
+//     matched against the dial target stamped on ctx (USK-1122; see
+//     EffectiveUpstreamProxyForTargetErr). A match is final; a direct
+//     rule returns nil.
 //  1. Per-listener RotationResolver installed via SetRotationForListener
 //     for the ctx's listener name (USK-959). The resolver mints / picks
 //     an expanded URL according to its policy. A resolver error (macro
@@ -588,30 +600,13 @@ func (c *BuildConfig) EffectiveUpstreamProxyForCtx(ctx context.Context) *url.URL
 // open internet.
 //
 // Resolution order matches EffectiveUpstreamProxyForCtx; the only
-// difference is the surfaced error on rotation failure.
+// difference is the surfaced error on rotation failure. It is
+// EffectiveUpstreamProxyForTargetErr with the dial target stamped on ctx
+// (ContextWithDialTarget), which the listener's upstream_proxy_rules
+// match against (USK-1122); a call site that knows the target without
+// stamping it calls EffectiveUpstreamProxyForTargetErr directly.
 func (c *BuildConfig) EffectiveUpstreamProxyForCtxErr(ctx context.Context) (*url.URL, error) {
-	if c == nil {
-		return nil, nil
-	}
-	if u, present := UpstreamProxyOverrideFromContext(ctx); present {
-		return u, nil
-	}
-	if name := ListenerNameFromContext(ctx); name != "" {
-		c.rotationByListenerMu.RLock()
-		resolver := c.rotationByListener[name]
-		c.rotationByListenerMu.RUnlock()
-		if resolver != nil {
-			target := DialTargetFromContext(ctx)
-			return resolver.Resolve(ctx, name, target)
-		}
-		c.upstreamProxyPerListenerMu.RLock()
-		u, ok := c.upstreamProxyPerListener[name]
-		c.upstreamProxyPerListenerMu.RUnlock()
-		if ok {
-			return u, nil
-		}
-	}
-	return c.EffectiveUpstreamProxy(), nil
+	return c.EffectiveUpstreamProxyForTargetErr(ctx, DialTargetFromContext(ctx))
 }
 
 // EffectiveTLSFingerprint returns the *global tier* of the TLS
@@ -2370,7 +2365,9 @@ func buildRawPassthroughStack(
 		upstreamTLSCfg.RootCAs = hostTLS.rootCAs.RootCAs
 	}
 
-	upstreamProxy, proxyErr := cfg.EffectiveUpstreamProxyForCtxErr(ctx)
+	// Resolved for the target this function dials (USK-1122), so the
+	// listener's upstream_proxy_rules route it even if ctx was not stamped.
+	upstreamProxy, proxyErr := cfg.EffectiveUpstreamProxyForTargetErr(ctx, target)
 	if proxyErr != nil {
 		clientTLSConn.Close()
 		slog.WarnContext(ctx, "connector: upstream proxy rotation failed (raw passthrough); failing closed",

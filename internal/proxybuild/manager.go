@@ -155,6 +155,11 @@ type Manager struct {
 	// resolver's internal state. Mutations guarded by m.mu.
 	upstreamProxyRotationPerListener map[string]*upstreamProxyRotationEntry
 
+	// upstreamProxyRulesPerListener keeps each listener's
+	// upstream_proxy_rules as given (USK-1122) for status surfaces; the
+	// compiled form lives on the BuildConfig. Mutations guarded by m.mu.
+	upstreamProxyRulesPerListener map[string][]config.UpstreamProxyRule
+
 	mu        sync.Mutex
 	listeners map[string]*listenerEntry
 
@@ -599,6 +604,7 @@ func (m *Manager) ListenerStatuses() []ListenerStatus {
 		if m.buildCfg != nil {
 			status.TLSFingerprint = listenerTLSFingerprint(m.buildCfg, name)
 		}
+		status.UpstreamProxyRules = cloneUpstreamProxyRules(m.upstreamProxyRulesPerListener[name])
 		out = append(out, status)
 	}
 	return out
@@ -1062,9 +1068,56 @@ func (m *Manager) SetUpstreamProxyRotationForListener(name string, cfg *connecto
 }
 
 // SetUpstreamProxyRulesForListener installs the named listener's
-// upstream_proxy_rules (USK-1122). An empty list clears them.
+// upstream_proxy_rules (USK-1122) on the bound BuildConfig and records
+// them for status surfaces. The rules are validated and compiled first;
+// an invalid list returns the error and leaves the previous rules in
+// place. An empty (or nil) list clears them. Replacing the rules drops
+// the rotation state of the previous template rules. An empty name is
+// treated as DefaultListenerName.
 func (m *Manager) SetUpstreamProxyRulesForListener(name string, rules []config.UpstreamProxyRule) error {
+	if name == "" {
+		name = DefaultListenerName
+	}
+	compiled, err := connector.CompileUpstreamProxyRules(rules, name)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if compiled == nil {
+		delete(m.upstreamProxyRulesPerListener, name)
+	} else {
+		if m.upstreamProxyRulesPerListener == nil {
+			m.upstreamProxyRulesPerListener = make(map[string][]config.UpstreamProxyRule)
+		}
+		m.upstreamProxyRulesPerListener[name] = cloneUpstreamProxyRules(rules)
+	}
+	bc := m.buildCfg
+	m.mu.Unlock()
+	if bc != nil {
+		bc.SetUpstreamProxyRulesForListener(name, compiled)
+	}
 	return nil
+}
+
+// cloneUpstreamProxyRules deep-copies rules so a status snapshot never
+// aliases the Manager's record (or the caller's input).
+func cloneUpstreamProxyRules(rules []config.UpstreamProxyRule) []config.UpstreamProxyRule {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]config.UpstreamProxyRule, len(rules))
+	for i, r := range rules {
+		out[i] = config.UpstreamProxyRule{Hosts: append([]string(nil), r.Hosts...), Direct: r.Direct}
+		if r.UpstreamProxy != nil {
+			up := *r.UpstreamProxy
+			if up.Rotation != nil {
+				rot := *up.Rotation
+				up.Rotation = &rot
+			}
+			out[i].UpstreamProxy = &up
+		}
+	}
+	return out
 }
 
 // UpstreamProxyRotationForListener returns the operator-supplied

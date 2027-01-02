@@ -524,6 +524,10 @@ func (s *Server) resetSettingsToDefaults(listenerName string) {
 	// value and the resend transport are changed only by configure.
 	if !managerIsNil(s.connector.manager) {
 		s.connector.manager.ClearTLSFingerprintForListener(listenerName)
+		// USK-1122: clear this listener's upstream_proxy_rules; the call's
+		// own list (or the config-file default) is installed afterwards.
+		// Clearing cannot fail.
+		_ = s.connector.manager.SetUpstreamProxyRulesForListener(listenerName, nil)
 	}
 
 	// Reset global client certificate.
@@ -567,6 +571,9 @@ func (s *Server) applyProxyStartSettings(input *proxyStartInput, parsedForwards 
 // starts.
 func (s *Server) applyProxyStartPipeline(input *proxyStartInput) error {
 	if err := s.applyProxyStartUpstreamProxy(input); err != nil {
+		return err
+	}
+	if err := s.applyProxyStartUpstreamProxyRules(input); err != nil {
 		return err
 	}
 	if len(input.TLSPassthrough) > 0 {
@@ -633,6 +640,26 @@ func (s *Server) applyProxyStartUpstreamProxy(input *proxyStartInput) error {
 		}
 	}
 	return nil
+}
+
+// applyProxyStartUpstreamProxyRules installs the starting listener's
+// upstream_proxy_rules (USK-1122). resetSettingsToDefaults has already
+// cleared the listener's previous rules, so an omitted or empty list
+// leaves it with none. An invalid list is an error and the caller stops
+// the listener.
+func (s *Server) applyProxyStartUpstreamProxyRules(input *proxyStartInput) error {
+	if len(input.UpstreamProxyRules) == 0 {
+		return nil
+	}
+	if managerIsNil(s.connector.manager) {
+		return fmt.Errorf("upstream_proxy_rules: proxy manager is not initialized")
+	}
+	listenerName := input.Name
+	if listenerName == "" {
+		listenerName = proxybuild.DefaultListenerName
+	}
+	// The error already names upstream_proxy_rules[i].
+	return s.connector.manager.SetUpstreamProxyRulesForListener(listenerName, input.UpstreamProxyRules)
 }
 
 // applyProxyStartTLS validates and applies TLS-related settings (fingerprint, client cert).
@@ -1001,6 +1028,16 @@ func (s *Server) applyProxyDefaults(input *proxyStartInput) {
 	s.applyProxyDefaultStrings(input, d)
 	s.applyProxyDefaultJSON(input, d)
 	s.applyProxyDefaultSlicesAndMaps(input, d)
+	applyProxyDefaultUpstreamProxyRules(input, d)
+}
+
+// applyProxyDefaultUpstreamProxyRules merges the config file's
+// upstream_proxy_rules (USK-1122) into an input that omits them. An
+// explicit empty list is kept: it installs no rules.
+func applyProxyDefaultUpstreamProxyRules(input *proxyStartInput, d *config.ProxyConfig) {
+	if input.UpstreamProxyRules == nil && len(d.UpstreamProxyRules) > 0 {
+		input.UpstreamProxyRules = append([]config.UpstreamProxyRule(nil), d.UpstreamProxyRules...)
+	}
 }
 
 // applyProxyDefaultStrings merges simple string defaults from config into the input.

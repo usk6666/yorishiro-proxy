@@ -94,6 +94,39 @@ Upstream proxy for proxy chaining on the live MITM data path. Supports HTTP and 
 
 The template is probe-expanded at load time, so a malformed template (wrong scheme, missing port, CR/LF) fails at startup rather than at the first dial. See [Upstream proxy](upstream-proxy.md#ip-rotation) for details.
 
+### `upstream_proxy_rules`
+
+Per-destination upstream proxy rules for the listener — the default that every `proxy_start` call which omits `upstream_proxy_rules` inherits, just as it inherits `upstream_proxy`. Rules are evaluated in order against the host of the dial target (the port is ignored); the **first matching rule wins and is final** — a `direct` rule does not fall through to `upstream_proxy`. A target that matches no rule uses `upstream_proxy` as before. Rules do not apply to `resend_*` / `fuzz_*`.
+
+| Type | Default |
+|------|---------|
+| `array` of rule objects | `[]` (no rules) |
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `hosts` | `string[]` | Required. Hostname or IP literal (exact match), or `*.domain`: every subdomain of `domain` at **any depth** (`a.b.domain` too), never `domain` itself and never an IP. This differs from `host_tls`, where `*.` matches one label only. No port, no trailing dot. A pattern that repeats an earlier one fails the load |
+| `upstream_proxy` | `object` | Upstream for matching targets, in the object form of `upstream_proxy` above: `url`, or `url_template` + `rotation`. Each template rule rotates on its own. Mutually exclusive with `direct` |
+| `direct` | `boolean` | `true` dials matching targets without any upstream proxy. Mutually exclusive with `upstream_proxy` |
+
+```json
+{
+  "upstream_proxy": "http://proxy.corp.example:3128",
+  "upstream_proxy_rules": [
+    {"hosts": ["api.example.com"], "direct": true},
+    {"hosts": ["*.example.com", "198.51.100.7"], "upstream_proxy": {"url": "socks5://127.0.0.1:1080"}},
+    {
+      "hosts": ["*.shop.example"],
+      "upstream_proxy": {
+        "url_template": "http://user-country-jp-session-§__nonce§:pass@gw.residential.example:8000",
+        "rotation": {"policy": "per_target_host"}
+      }
+    }
+  ]
+}
+```
+
+Put specific exceptions before broad patterns: a broad `direct` rule such as `*.example.com` sends every subdomain, however deep, from the real source IP. In transparent mode the dial target is the original destination IP, so only IP rules match. See [Upstream proxy](upstream-proxy.md#per-destination-rules).
+
 ### `tls_fingerprint`
 
 TLS ClientHello fingerprint profile for upstream HTTPS connections — the global value. It applies to every listener that has no value of its own and to `resend_*` / `fuzz_*`; `proxy_start` `tls_fingerprint` gives one listener its own value. A browser name uses uTLS to mimic that browser's TLS fingerprint, evading JA3/JA4-based bot detection. The upstream HTTP/2 connection preface (SETTINGS, WINDOW_UPDATE, pseudo-header order) follows the same profile.

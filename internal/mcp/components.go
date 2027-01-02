@@ -345,6 +345,9 @@ type ListenerStatus struct {
 	// TLSFingerprint is the listener's effective tls_fingerprint identity
 	// (USK-1124): its own value when set, else the global value, else "none".
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// UpstreamProxyRules is the listener's upstream_proxy_rules as given
+	// (USK-1122), URLs unredacted; query_tool redacts before publishing.
+	UpstreamProxyRules []config.UpstreamProxyRule `json:"upstream_proxy_rules,omitempty"`
 }
 
 // managerIsNil reports whether m is either a nil interface or wraps a
@@ -390,6 +393,7 @@ func listenerStatuses(m proxyManager) []ListenerStatus {
 				UpstreamProxyRotationPolicy: s.UpstreamProxyRotationPolicy,
 				TransparentMode:             s.TransparentMode,
 				TLSFingerprint:              s.TLSFingerprint,
+				UpstreamProxyRules:          s.UpstreamProxyRules,
 			}
 		}
 		return out

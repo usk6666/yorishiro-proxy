@@ -201,7 +201,15 @@ func probeExpandTemplate(tpl string) error {
 	if !strings.HasPrefix(expanded, "http://") && !strings.HasPrefix(expanded, "socks5://") {
 		return fmt.Errorf("expanded URL must use scheme http:// or socks5://")
 	}
-	u, err := url.Parse(expanded)
+	return checkUpstreamProxyURL(expanded, "expanded URL")
+}
+
+// checkUpstreamProxyURL mirrors connector.ParseUpstreamProxy (scheme
+// http or socks5, a host and a port) without importing it. label names
+// the value in the error ("expanded URL", "url"). No error quotes raw,
+// which may carry userinfo credentials (CWE-532).
+func checkUpstreamProxyURL(raw, label string) error {
+	u, err := url.Parse(raw)
 	if err != nil {
 		// e.g. an unsubstituted §-macro left in the URL — the section
 		// sign is rejected by url.Parse as invalid userinfo. Surfacing
@@ -216,17 +224,20 @@ func probeExpandTemplate(tpl string) error {
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
-		return fmt.Errorf("parse expanded URL: %w", err)
+		return fmt.Errorf("parse %s: %w", label, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "socks5" {
+		return fmt.Errorf("%s must use scheme http:// or socks5://", label)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("expanded URL has no host")
+		return fmt.Errorf("%s has no host", label)
 	}
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil {
-		return fmt.Errorf("expanded URL must include a port (e.g. %s://host:port)", u.Scheme)
+		return fmt.Errorf("%s must include a port (e.g. %s://host:port)", label, u.Scheme)
 	}
 	if host == "" || port == "" {
-		return fmt.Errorf("expanded URL has empty host or port")
+		return fmt.Errorf("%s has empty host or port", label)
 	}
 	return nil
 }
