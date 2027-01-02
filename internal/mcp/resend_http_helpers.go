@@ -299,6 +299,19 @@ type resendHTTPEnvelopeMeta struct {
 	// Warnings are operator-visible notes about the built request (e.g.
 	// the inherited request body was truncated at record time; USK-1400).
 	Warnings []string
+	// DialWarnings are operator-visible notes about where the dial
+	// decision came from (USK-1064). They are kept apart from Warnings so
+	// fuzz_http can drop the USK-1400 truncation note for a body position
+	// without dropping these.
+	DialWarnings []string
+	// TLSUpgraded reports that the dial uses TLS although the resolved
+	// scheme is not https, because the recorded stream's upstream leg was
+	// observed as TLS (USK-1064). resolveResendHTTPDial takes it as input.
+	TLSUpgraded bool
+	// DeclaredScheme and ObservedUpstreamTLSVersion are the two facts the
+	// upgrade reconciled; wrapResendHTTPRunError names them on failure.
+	DeclaredScheme             string
+	ObservedUpstreamTLSVersion string
 }
 
 // resendHTTPTruncatedWarningPrefix is the stable part of the warning
@@ -338,7 +351,18 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 	path, rawQuery = f.path, f.rawQuery
 	origHeaders, origBody, recordedVersion := f.headers, f.body, f.httpVersion
 
-	httpVersion, err := resolveResendHTTPVersion(input.HTTPVersion, recordedVersion, scheme)
+	// USK-1064: reconcile the recovered (possibly client-declared) scheme
+	// with the transport the proxy observed, before the version is
+	// resolved: an upgraded dial is TLS, so a recorded h2 / h2c flow goes
+	// out as h2 (TLS + ALPN), and an explicit http_version h2 is checked
+	// against that transport. scheme itself is never rewritten.
+	prov := applyResendHTTPDialGroundTruth(ctx, input, &f)
+	transportScheme := scheme
+	if prov.TLSUpgraded {
+		transportScheme = "https"
+	}
+
+	httpVersion, err := resolveResendHTTPVersion(input.HTTPVersion, recordedVersion, transportScheme)
 	if err != nil {
 		return nil, resendHTTPEnvelopeMeta{}, err
 	}
@@ -346,7 +370,9 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 	sendsTruncated := resendHTTPSendsTruncated(input, &f)
 
 	if allowReplay && f.replay != nil && input.Headers == nil && httpVersion == f.replayVersion {
-		return buildResendHTTPReplayEnvelopeWithMeta(input, &f, path, rawQuery, sendsTruncated)
+		env, meta, err := buildResendHTTPReplayEnvelopeWithMeta(input, &f, path, rawQuery, sendsTruncated)
+		prov.stamp(&meta)
+		return env, meta, err
 	}
 
 	headers := origHeaders
@@ -383,11 +409,122 @@ func (s *Server) buildResendHTTPEnvelopeCore(ctx context.Context, input *resendH
 	// open the new Stream row, so generate it here. RFC-001 streams are
 	// per-resend (each invocation creates a fresh Stream + Flow pair).
 	env.StreamID = uuid.NewString()
-	return env, resendHTTPEnvelopeMeta{
+	meta := resendHTTPEnvelopeMeta{
 		HostInjected:    injected,
 		UserHeaderCount: preInjectionCount,
 		Warnings:        warnings,
-	}, nil
+	}
+	prov.stamp(&meta)
+	return env, meta, nil
+}
+
+// resendHTTPDialProvenance is what applyResendHTTPDialGroundTruth decided
+// about the dial of a resend (USK-1064); stamp copies it onto the
+// envelope metadata both resend_http and fuzz_http hold.
+type resendHTTPDialProvenance struct {
+	TLSUpgraded                bool
+	DeclaredScheme             string
+	ObservedUpstreamTLSVersion string
+	Warnings                   []string
+}
+
+func (p resendHTTPDialProvenance) stamp(meta *resendHTTPEnvelopeMeta) {
+	meta.TLSUpgraded = p.TLSUpgraded
+	meta.DeclaredScheme = p.DeclaredScheme
+	meta.ObservedUpstreamTLSVersion = p.ObservedUpstreamTLSVersion
+	meta.DialWarnings = p.Warnings
+}
+
+// applyResendHTTPDialGroundTruth is USK-1064, the HTTP twin of resend_grpc's
+// applyResendGRPCDialGroundTruth (USK-1056). It runs only on the flow_id
+// path: without a recording there is nothing to reconcile.
+//
+// The scheme a flow_id resend recovers is ground truth on an HTTP/1.x
+// flow — the HTTP/1 Layer stamps it from its own config (https on a TLS
+// MITM, http on the plain forward proxy) — but client-declared on an
+// HTTP/2 flow: the h2 assembler records `:scheme` verbatim, so an h2
+// request over TLS that declares `:scheme: http` (or omits it, which the
+// fallback resolves to http) would be replayed in cleartext on port 80,
+// credentials included. The second, independently recorded source is
+// Stream.ConnInfo.TLSVersion, which RecordStep stamps from the upstream
+// leg's TLS snapshot. It is used as a one-sided oracle:
+//
+//   - Upgrade only. An observed TLS version turns a non-https dial into a
+//     TLS dial; its absence is never evidence of cleartext. ConnInfo is
+//     stamped only from Receive envelopes, so a stream that never got a
+//     response carries no observation and is not upgraded — that bound is
+//     accepted here and tracked separately (USK-1066).
+//   - HTTP/2 origin only, decided on the recorded Flow.HTTPVersion ("h2" or
+//     "h2c"; h2 vs h2c itself is derived from the declared :scheme and
+//     says nothing about the transport). An HTTP/1.x scheme is the Layer's
+//     config, and on a tcp_forwards listener with tls:false /
+//     upstream_tls:true it is legitimately http while the upstream leg is
+//     TLS, so it must not be upgraded. An empty or unknown version is not
+//     upgraded either.
+//   - The caller's word wins: an explicit scheme (the documented escape
+//     hatch is scheme "http") or an explicit http_version h2c disables it.
+//   - Only the transport changes. msg.Scheme, the wire :scheme, the
+//     recorded source Flow.URL and Stream.Scheme are never rewritten
+//     (MITM Principle 1); the new Send flow records scheme http with
+//     http_version h2.
+//
+// Known false positive, as for USK-1056: a tcp_forwards h2 listener with
+// tls:false and upstream_tls:true records h2c with a TLS observation; the
+// upgraded dial then goes TLS to the client-written authority and fails at
+// the handshake, and wrapResendHTTPRunError names the escape hatch.
+//
+// Separately, the dial target always comes from the recorded authority,
+// which is client-declared on every HTTP version; without override_host
+// the caller is told so.
+func applyResendHTTPDialGroundTruth(ctx context.Context, input *resendHTTPInput, f *resendHTTPBaseFields) resendHTTPDialProvenance {
+	var p resendHTTPDialProvenance
+	if input.FlowID == "" {
+		return p
+	}
+	if resendHTTPUpgradeEligible(input, f) {
+		p.TLSUpgraded = true
+		p.DeclaredScheme = f.scheme
+		p.ObservedUpstreamTLSVersion = f.observedUpstreamTLSVersion
+		// %q on both recorded strings: ConnInfo.TLSVersion is bounded on
+		// the live recorder path but copied verbatim by manage
+		// import_flows, and warnings[] reaches the AI agent without the
+		// Output Filter (CWE-117).
+		p.Warnings = append(p.Warnings, fmt.Sprintf("resend_http: the recorded flow declares scheme %q, but the proxy observed %q on the upstream leg of that stream; dialling with TLS. The resent request still carries scheme %q (wire fidelity). Pass scheme=\"http\" to force a cleartext replay.",
+			f.scheme, f.observedUpstreamTLSVersion, f.scheme))
+		slog.WarnContext(ctx, "resend_http: upgrading resend dial to TLS from observed transport",
+			"flow_id", input.FlowID,
+			"declared_scheme", f.scheme,
+			"observed_tls_version", f.observedUpstreamTLSVersion,
+			"authority", f.authority,
+		)
+	}
+	if input.OverrideHost == "" && input.Authority == "" {
+		// Normal operation, so Debug (Log Level Guidelines); the caller,
+		// who can pass override_host, is told through warnings[].
+		p.Warnings = append(p.Warnings, fmt.Sprintf("resend_http: the dial target was derived from the recorded flow's client-declared authority (%q); no recorded field pins the address the proxy originally connected to. Pass override_host to control the dial explicitly.",
+			f.authority))
+		slog.DebugContext(ctx, "resend_http: dial target derived from client-declared authority",
+			"flow_id", input.FlowID,
+			"authority", f.authority,
+		)
+	}
+	return p
+}
+
+// resendHTTPUpgradeEligible is the USK-1064 upgrade condition; see
+// applyResendHTTPDialGroundTruth.
+func resendHTTPUpgradeEligible(input *resendHTTPInput, f *resendHTTPBaseFields) bool {
+	if input.Scheme != "" || strings.EqualFold(input.HTTPVersion, envelope.HTTPVersionH2C) {
+		return false
+	}
+	if strings.EqualFold(f.scheme, "https") || f.observedUpstreamTLSVersion == "" {
+		return false
+	}
+	switch strings.ToLower(f.httpVersion) {
+	case envelope.HTTPVersionH2, envelope.HTTPVersionH2C:
+		return true
+	}
+	return false
 }
 
 // resendHTTPSendsTruncated reports whether the request will carry an
@@ -498,6 +635,10 @@ type resendHTTPBaseFields struct {
 	// rawBodyCut is true when the recorded raw body was cut at a cap;
 	// the replay envelope then re-frames with Content-Length = len(body).
 	rawBodyCut bool
+	// observedUpstreamTLSVersion is the recorded Stream's
+	// ConnInfo.TLSVersion ("" when ConnInfo is absent): the TLS version
+	// the proxy itself observed on the upstream leg (USK-1064).
+	observedUpstreamTLSVersion string
 }
 
 // buildResendHTTPReplayEnvelope applies the caller's overrides to the
@@ -605,6 +746,12 @@ func (s *Server) inheritResendHTTPFlow(ctx context.Context, flowID string, f *re
 	if f.scheme == "" {
 		f.scheme = resendHTTPFallbackScheme(stream)
 	}
+	// USK-1064: the transport the proxy observed on the upstream leg, a
+	// second source beside the recovered scheme. ConnInfo is nil for a
+	// stream that never saw a Receive envelope with a TLS snapshot.
+	if stream.ConnInfo != nil {
+		f.observedUpstreamTLSVersion = stream.ConnInfo.TLSVersion
+	}
 	if !inheritResendHTTPReplay(sendFlow, f) {
 		f.headers = flowMapToSortedHTTPHeaders(sendFlow.Headers)
 	}
@@ -640,9 +787,11 @@ func (s *Server) inheritResendHTTPFlow(ctx context.Context, flowID string, f *re
 // recorded Stream's handshake transport, allowlisted to the scope engine's
 // {http, https} vocabulary (flow.Stream.Scheme's canonical live values are
 // "https" / "http" / "tcp"), then fall back to "http". "http" is the
-// conservative default because a schemeless resend dials plaintext —
-// resolveResendHTTPDial derives useTLS from this same value — so declaring
-// it as plaintext is what makes a plaintext-scoped deny fire.
+// conservative default because a schemeless resend dials plaintext unless
+// the recorded upstream leg was observed as TLS (USK-1064: the builder then
+// upgrades the dial, see applyResendHTTPDialGroundTruth, and the wire legs
+// of the scope check follow the transport) — so declaring it as plaintext
+// is what makes a plaintext-scoped deny fire on a plaintext dial.
 //
 // Flow.URL.Scheme itself is deliberately left untouched (MITM Principle 1):
 // the default belongs to the resend *plan*, not to the recorded value.
@@ -818,11 +967,17 @@ func flowMapToSortedHTTPHeaders(headers map[string][]string) []envelope.KeyValue
 // SNI server name from the synthesised HTTPMessage and the optional
 // override_host. override_host wins for the dial target while the request's
 // :authority stays untouched (the smuggling / wrong-server-routing pattern).
-func resolveResendHTTPDial(msg *envelope.HTTPMessage, overrideHost string) (addr string, useTLS bool, sni string, err error) {
+//
+// useTLS is an https msg.Scheme or tlsUpgraded — the builder's USK-1064
+// decision (resendHTTPEnvelopeMeta.TLSUpgraded) that the recorded upstream
+// leg was TLS although the recovered scheme is not https. msg.Scheme alone
+// does not decide it. An upgraded dial without a port in the authority
+// takes 443.
+func resolveResendHTTPDial(msg *envelope.HTTPMessage, overrideHost string, tlsUpgraded bool) (addr string, useTLS bool, sni string, err error) {
 	if msg.Authority == "" {
 		return "", false, "", errors.New("resend_http: authority is empty")
 	}
-	useTLS = strings.EqualFold(msg.Scheme, "https")
+	useTLS = tlsUpgraded || strings.EqualFold(msg.Scheme, "https")
 	if overrideHost != "" {
 		// The authority is not dialled: it stays on the wire as written
 		// (Host / :authority), judged by the scope's name legs.
@@ -837,6 +992,22 @@ func resolveResendHTTPDial(msg *envelope.HTTPMessage, overrideHost string) (addr
 		return "", false, "", fmt.Errorf("resend_http: %w", err)
 	}
 	return addr, useTLS, sni, nil
+}
+
+// wrapResendHTTPRunError applies the tool's error prefix to a failure
+// from runResendHTTP and — only when USK-1064 upgraded the dial to TLS —
+// names that decision and the escape hatch out of it. The warnings in
+// meta reach the caller only through a successful result, so without this
+// a failed upgraded dial (the accepted tcp_forwards false positive, see
+// applyResendHTTPDialGroundTruth) would surface as a bare handshake error.
+// The non-upgraded wrap is byte-identical to the previous text; the
+// recorded strings are %q-quoted as in the warning.
+func wrapResendHTTPRunError(meta resendHTTPEnvelopeMeta, err error) error {
+	if !meta.TLSUpgraded {
+		return fmt.Errorf("resend_http: %w", err)
+	}
+	return fmt.Errorf("resend_http: %w (the dial was upgraded to TLS because the proxy observed %q on the recorded stream's upstream leg while its scheme was %q; pass scheme=\"http\" to force a cleartext replay)",
+		err, meta.ObservedUpstreamTLSVersion, meta.DeclaredScheme)
 }
 
 // resolveDialAuthority derives the (host:port, sni) dial pair from an
@@ -939,9 +1110,17 @@ func validateDialPort(addr, port string) error {
 // USK-1430: the absolute-form authority judged is the one in the target
 // the Channel actually writes for env (http1.SentAbsoluteFormAuthority):
 // a replayed Host-less absolute-form recording keeps its target.
-func (s *Server) checkResendHTTPScope(env *envelope.Envelope, addr, overrideHost string) error {
+//
+// USK-1064: the wire legs (dial address, authority name, Host values,
+// absolute-form authority) are judged on the transport scheme — https when
+// useTLS, else http — because `schemes` is a transport-confidentiality
+// predicate (RFC-001 §3.8), as on the live HTTPScopeStep and
+// checkFuzzHTTPVariantScope. The canonical leg keeps msg.Scheme. They
+// differ only when the dial was upgraded to TLS from the recorded
+// transport; both must pass.
+func (s *Server) checkResendHTTPScope(env *envelope.Envelope, addr, overrideHost string, useTLS bool) error {
 	msg := env.Message.(*envelope.HTTPMessage)
-	return s.checkResendHTTPScopeHostHeaders(msg, addr, overrideHost, msg.Headers, http1.SentAbsoluteFormAuthority(env))
+	return s.checkResendHTTPScopeHostHeaders(msg, addr, overrideHost, useTLS, msg.Headers, http1.SentAbsoluteFormAuthority(env))
 }
 
 // checkResendHTTPScopeHostHeaders is checkResendHTTPScope with the Host
@@ -953,12 +1132,17 @@ func (s *Server) checkResendHTTPScope(env *envelope.Envelope, addr, overrideHost
 // request-target that is written ("" for any other form, or to skip the
 // leg): fuzz_http's plan check passes "" when a position or §var§
 // rewrites the path.
-func (s *Server) checkResendHTTPScopeHostHeaders(msg *envelope.HTTPMessage, addr, overrideHost string, hostHeaders []envelope.KeyValue, absoluteFormAuthority string) error {
+func (s *Server) checkResendHTTPScopeHostHeaders(msg *envelope.HTTPMessage, addr, overrideHost string, useTLS bool, hostHeaders []envelope.KeyValue, absoluteFormAuthority string) error {
 	canonical := resendHTTPRequestURL(msg)
 	if err := s.checkTargetScopeURL(canonical); err != nil {
 		return err
 	}
-	scheme := strings.ToLower(canonical.Scheme)
+	// The wire legs are judged on the connection's transport (USK-1064;
+	// see checkResendHTTPScope).
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
 	path := envelope.WirePath(canonical)
 	// The dial address is checked even without override_host (USK-1312):
 	// net/url reads an unbracketed "::" authority as host ":", which the
@@ -1077,7 +1261,9 @@ type resendHTTPDialConfig struct {
 // Channel.Next reads the response. Every call opens a fresh connection —
 // no pooling — so upstream proxy rotation keeps working per variant.
 //
-// useTLS is decided by the caller from msg.Scheme + override_host. SNI is
+// useTLS is decided by the caller through resolveResendHTTPDial: an https
+// msg.Scheme, or the builder's USK-1064 upgrade from the recorded
+// transport (resendHTTPEnvelopeMeta.TLSUpgraded). SNI is
 // the override host when provided so that wrong-server routing produces a
 // matching ClientHello.
 //

@@ -468,7 +468,10 @@
                   }
                 ],
                 "status_code": 200,
-                "stream_id": "<uuid:5>"
+                "stream_id": "<uuid:5>",
+                "warnings": [
+                  "resend_http: the dial target was derived from the recorded flow's client-declared authority (\"<upstream>\"); no recorded field pins the address the proxy originally connected to. Pass override_host to control the dial explicitly."
+                ]
               },
               "type": "text"
             }
@@ -512,7 +515,10 @@
               }
             ],
             "status_code": 200,
-            "stream_id": "<uuid:5>"
+            "stream_id": "<uuid:5>",
+            "warnings": [
+              "resend_http: the dial target was derived from the recorded flow's client-declared authority (\"<upstream>\"); no recorded field pins the address the proxy originally connected to. Pass override_host to control the dial explicitly."
+            ]
           }
         }
       }

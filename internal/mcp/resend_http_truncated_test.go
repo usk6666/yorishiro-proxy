@@ -132,17 +132,28 @@ func parsedTruncHit(t *testing.T, b []byte) ([]string, []byte) {
 	return cls, body
 }
 
+// truncWarnings returns the USK-1400 truncation warnings in warnings. A
+// flow_id resend also carries the USK-1064 dial-provenance note, which is
+// not what these tests are about.
+func truncWarnings(warnings []string) []string {
+	var out []string
+	for _, w := range warnings {
+		if strings.Contains(w, resendHTTPTruncatedWarningPrefix) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 func assertOneTruncWarning(t *testing.T, warnings []string, mustContain ...string) {
 	t.Helper()
-	if len(warnings) != 1 {
+	trunc := truncWarnings(warnings)
+	if len(trunc) != 1 {
 		t.Fatalf("warnings = %q, want exactly one truncation warning", warnings)
 	}
-	if !strings.Contains(warnings[0], resendHTTPTruncatedWarningPrefix) {
-		t.Errorf("warning %q does not contain %q", warnings[0], resendHTTPTruncatedWarningPrefix)
-	}
 	for _, s := range mustContain {
-		if !strings.Contains(warnings[0], s) {
-			t.Errorf("warning %q does not contain %q", warnings[0], s)
+		if !strings.Contains(trunc[0], s) {
+			t.Errorf("warning %q does not contain %q", trunc[0], s)
 		}
 	}
 }
@@ -292,8 +303,8 @@ func TestResendHTTP_TruncatedBodyOverrideNoWarning(t *testing.T) {
 			if len(cls) != 1 || cls[0] != strconv.Itoa(len(tc.want)) {
 				t.Errorf("Content-Length = %q, want [%d]", cls, len(tc.want))
 			}
-			if len(out.Warnings) != 0 {
-				t.Errorf("warnings = %q, want none for a whole-body override", out.Warnings)
+			if trunc := truncWarnings(out.Warnings); len(trunc) != 0 {
+				t.Errorf("warnings = %q, want no truncation warning for a whole-body override", out.Warnings)
 			}
 		})
 	}
@@ -306,8 +317,8 @@ func TestResendHTTP_TruncatedBodyOverrideNoWarning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildFuzzHTTPPlan: %v", err)
 	}
-	if len(plan.warnings) != 0 {
-		t.Errorf("fuzz plan warnings = %q, want none with a body position", plan.warnings)
+	if trunc := truncWarnings(plan.warnings); len(trunc) != 0 {
+		t.Errorf("fuzz plan warnings = %q, want no truncation warning with a body position", plan.warnings)
 	}
 }
 
@@ -334,13 +345,15 @@ func TestResendHTTP_TruncatedBodyPatchesStillWarn(t *testing.T) {
 }
 
 // Test Plan row 7: a flow that was not truncated gets no `warnings` key
-// from resend_http or fuzz_http.
+// from resend_http or fuzz_http. override_host pins the dial so that the
+// USK-1064 dial-provenance note (flow_id without override_host) is not
+// what is being measured.
 func TestResendHTTP_NotTruncatedNoWarnings(t *testing.T) {
 	up, hits := startReplayCapture(t)
 	cs, store := setupReplaySession(t)
 	id := seedReplayFlow(t, store, replaySeed{raw: replayCase2(up), version: "http/1.1", body: []byte(`{"k":"v","n":1}`)})
 
-	res, _ := callReplayResend(t, cs, map[string]any{"flow_id": id})
+	res, _ := callReplayResend(t, cs, map[string]any{"flow_id": id, "override_host": up})
 	if res.IsError {
 		t.Fatalf("resend_http failed: %s", extractTextContent(res))
 	}
@@ -350,8 +363,9 @@ func TestResendHTTP_NotTruncatedNoWarnings(t *testing.T) {
 	}
 
 	_, text := callTruncFuzz(t, cs, map[string]any{
-		"flow_id":   id,
-		"positions": []map[string]any{{"path": "headers[0].value", "payloads": []string{"z"}}},
+		"flow_id":       id,
+		"override_host": up,
+		"positions":     []map[string]any{{"path": "headers[0].value", "payloads": []string{"z"}}},
 	})
 	waitReplayHit(t, hits)
 	if strings.Contains(text, `"warnings"`) {

@@ -11,7 +11,7 @@ The resend goes out over the protocol the original flow used — it is not silen
 | Source of the decision | Result |
 |------------------------|--------|
 | `http_version` supplied | that protocol (`http/1.1`, `h2` or `h2c`) |
-| `flow_id` whose recorded `http_version` is `h2` / `h2c` | HTTP/2: `h2` (TLS, ALPN) when the resolved scheme is `https`, `h2c` (cleartext, prior knowledge) when it is `http` |
+| `flow_id` whose recorded `http_version` is `h2` / `h2c` | HTTP/2: `h2` (TLS, ALPN) when the resolved scheme is `https` or the dial is upgraded to TLS (see "What decides the dial in Mode A"), `h2c` (cleartext, prior knowledge) otherwise |
 | `flow_id` whose recorded `http_version` is `http/1.0` | `http/1.0` |
 | anything else (HTTP/1.1 flow, unversioned flow, from-scratch request) | `http/1.1` |
 
@@ -35,6 +35,15 @@ When `flow_id` is set, the original recorded send is loaded from the Stream stor
 
 **Truncated recordings.** When the recorded request body was cut at record time (`max_record_body_size`; the flow shows `body_truncated: true`), only the recorded leading bytes exist, so those are what is sent. The request is not rejected: `Content-Length` is set to the length of the body actually sent (every `Content-Length` header keeps its name casing and position; none is added to the headers when the recording had none). On the default HTTP/1.x replay path an inherited `Transfer-Encoding: chunked` is dropped and the body is framed by a `Content-Length` of that length; a synthetic HTTP/1.x send (an `http_version` switch, and every `fuzz_http` request) keeps an inherited `Transfer-Encoding` header as it is, adds a `Content-Length` only when none is present, and writes the recorded body without chunk framing. In every case the result carries a `warnings` entry. An explicit `headers` list is sent as given — `Content-Length` is not adjusted and the warning says so. Replacing the body as a whole (`body`, or `body_set: true`) sends no truncated data and gives no warning; `body_patches` alone edit the recorded bytes and still warn.
 
+**What decides the dial in Mode A.** The recorded `scheme` and `authority` are what the client declared: on an HTTP/2 flow `:scheme` and `:authority` are recorded verbatim, and on every flow the authority is the client's. On an HTTP/1.x flow the scheme is the listener's own (TLS MITM or plain forward), not a client claim.
+
+- **Transport.** On an HTTP/2 flow (recorded `http_version` `h2` or `h2c`), a recovered scheme other than `https` — including a missing `:scheme` — is reconciled against `conn_info.tls_version`, which the recorder writes from the **upstream leg's** TLS snapshot. When it is non-empty the resend dials with TLS anyway (port 443 when the authority has none, HTTP/2 as `h2`) and reports it in `warnings`, so a declared `:scheme: http` cannot replay the recorded credentials in cleartext. The request still carries the recorded scheme on the wire (`:scheme: http`), and the new send flow records it with `http_version: "h2"`; the recorded flow is not modified. The check is one-sided: an empty `tls_version` (cleartext, or no response was received) never changes the dial, and a recovered `https` is never downgraded. HTTP/1.x and unversioned flows are not affected.
+- **Overrides win.** An explicit `scheme` disables the upgrade — pass `scheme: "http"` to force a cleartext replay — and so does `http_version: "h2c"`. `http_version: "h2"` without `scheme` is accepted once the dial is upgraded.
+- **Target scope.** The dial address, the authority name and the `Host` values are checked against the scheme of the connection actually used (`https` for an upgraded dial); the request URL is checked on the recorded scheme. Both must pass.
+- **Dial target.** Without `override_host` the dial goes to the recorded, client-declared authority, and `warnings` says so. Pass `override_host` to pin it.
+
+> Known false positive: in a `tcp_forwards` topology with a plaintext client leg and `upstream_tls: true`, the recorded authority is the forward listener (plaintext) while the observed TLS belongs to the upstream beyond it. The upgrade then attempts TLS against the plaintext listener and fails; the error names the upgrade. Pass `scheme: "http"` for that topology.
+
 ### Mode B: from-scratch (`flow_id` empty)
 
 When `flow_id` is empty, `method`, `scheme`, `authority`, and `path` are all REQUIRED up-front. Headers and body must be supplied explicitly (or are sent empty).
@@ -48,7 +57,7 @@ Recorded HTTP stream id. When set, omitted fields are inherited from the origina
 HTTP method (e.g. `"GET"`, `"POST"`). Required when `flow_id` is empty.
 
 ### scheme (string, conditional)
-`"http"` or `"https"`. Required when `flow_id` is empty.
+`"http"` or `"https"`. Required when `flow_id` is empty. With `flow_id`, an explicit value also disables the TLS upgrade described in Mode A.
 
 ### authority (string, conditional)
 Host / `:authority` value (e.g. `"example.com:8443"`). Required when `flow_id` is empty. Sent as `:authority` over HTTP/2; over HTTP/1.1 it is the default Host header when none is supplied.
@@ -108,7 +117,7 @@ Tag stored on the new flow's `Tags` map. Useful for grouping resends.
 - `body` / `body_encoding` — response body, masked by SafetyFilter Output Filter when active
 - `duration_ms` — wall-clock duration of the call
 - `tag` — echoed back when supplied
-- `warnings` — omitted when empty; e.g. a note that the inherited request body was truncated at record time (see Mode A)
+- `warnings` — omitted when empty; e.g. the Mode A dial notes (the dial target is the client-declared authority; the dial was upgraded to TLS from the observed transport), or a note that the inherited request body was truncated at record time (see Mode A)
 
 ## Examples
 

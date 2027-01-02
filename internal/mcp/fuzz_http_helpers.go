@@ -228,7 +228,7 @@ func (s *Server) buildFuzzHTTPPlan(ctx context.Context, input *fuzzHTTPInput) (*
 		return nil, fmt.Errorf("fuzz_http: base envelope has %T, expected *HTTPMessage", baseEnv.Message)
 	}
 
-	addr, useTLS, sni, err := resolveResendHTTPDial(baseMsg, input.OverrideHost)
+	addr, useTLS, sni, err := resolveResendHTTPDial(baseMsg, input.OverrideHost, meta.TLSUpgraded)
 	if err != nil {
 		return nil, err
 	}
@@ -243,20 +243,24 @@ func (s *Server) buildFuzzHTTPPlan(ctx context.Context, input *fuzzHTTPInput) (*
 	if !fuzzHTTPPlanPathVaries(baseMsg, input.Positions) {
 		absAuthority = http1.SyntheticAbsoluteFormAuthority(baseMsg)
 	}
-	if err := s.checkResendHTTPScopeHostHeaders(baseMsg, addr, input.OverrideHost, hostHeaders, absAuthority); err != nil {
+	if err := s.checkResendHTTPScopeHostHeaders(baseMsg, addr, input.OverrideHost, useTLS, hostHeaders, absAuthority); err != nil {
 		return nil, err
 	}
 
 	totalVariants := 1
-	warnings := meta.Warnings
+	truncWarnings := meta.Warnings
 	for _, p := range input.Positions {
 		totalVariants *= len(p.Payloads)
 		if p.Path == "body" {
 			// Every variant replaces the whole body, so none sends the
-			// truncated recording (USK-1400).
-			warnings = nil
+			// truncated recording (USK-1400). The dial notes (USK-1064)
+			// still apply to every variant.
+			truncWarnings = nil
 		}
 	}
+	var warnings []string
+	warnings = append(warnings, meta.DialWarnings...)
+	warnings = append(warnings, truncWarnings...)
 
 	return &fuzzHTTPPlan{
 		baseEnv:         baseEnv,
