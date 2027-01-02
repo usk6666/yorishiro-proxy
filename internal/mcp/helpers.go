@@ -186,8 +186,8 @@ func (s *Server) checkTargetScopeAddr(scheme, addr string) error {
 // the path that reaches addr (an HTTP request target), so `path_prefix`
 // rules apply to that leg: an address-only check can never match a
 // path_prefix allow (false deny) nor a path_prefix deny (bypass).
-func (s *Server) checkTargetScopeAddrPath(scheme, addr, path string) error {
-	return checkTargetScopeAddrPathHelper(s.connector.targetScope, scheme, addr, path)
+func (s *Server) checkTargetScopeAddrPath(scheme, addr string, path *connector.ScopePath) error {
+	return checkTargetScopeAddrPreparedHelper(s.connector.targetScope, scheme, addr, path)
 }
 
 // checkTargetScopeAddrHelper checks a host:port address against the given target scope rules.
@@ -200,6 +200,12 @@ func checkTargetScopeAddrHelper(ts *connector.TargetScope, scheme, addr string) 
 // checkTargetScopeAddrPathHelper is the shared body of the address checks;
 // path "" is the address-only form. See Server.checkTargetScopeAddrPath.
 func checkTargetScopeAddrPathHelper(ts *connector.TargetScope, scheme, addr, path string) error {
+	return checkTargetScopeAddrPreparedHelper(ts, scheme, addr, connector.NewScopePath(path))
+}
+
+// checkTargetScopeAddrPreparedHelper is checkTargetScopeAddrPathHelper
+// with the path prepared once by the caller (USK-1131).
+func checkTargetScopeAddrPreparedHelper(ts *connector.TargetScope, scheme, addr string, path *connector.ScopePath) error {
 	if ts == nil || !ts.HasRules() {
 		return nil
 	}
@@ -220,7 +226,7 @@ func checkTargetScopeAddrPathHelper(ts *connector.TargetScope, scheme, addr, pat
 		}
 		port, _ = strconv.Atoi(portStr)
 	}
-	allowed, reason := ts.CheckTarget(scheme, host, port, path)
+	allowed, reason := ts.CheckTargetPrepared(scheme, host, port, path)
 	if !allowed {
 		return fmt.Errorf("request blocked by target scope: host %q is %s", host, reason)
 	}
@@ -235,12 +241,12 @@ func checkTargetScopeAddrPathHelper(ts *connector.TargetScope, scheme, addr, pat
 // does not require the Host value to be allow-listed, so a Host naming a
 // different (non-denied) vhost on an allowed address can still be sent.
 // headers is only read. Returns nil in open mode.
-func checkHostHeaderLegs(ts *connector.TargetScope, scheme string, headers []envelope.KeyValue, path, dialAddr string) error {
+func checkHostHeaderLegs(ts *connector.TargetScope, scheme string, headers []envelope.KeyValue, path *connector.ScopePath, dialAddr string) error {
 	if ts == nil || !ts.HasRules() {
 		return nil
 	}
 	for _, v := range envelope.HostHeaderValues(headers) {
-		if allowed, reason := ts.CheckHostHeader(scheme, v, path, dialAddr); !allowed {
+		if allowed, reason := ts.CheckHostHeaderPrepared(scheme, v, path, dialAddr); !allowed {
 			return fmt.Errorf("request blocked by target scope: Host header %q is %s", v, reason)
 		}
 	}
@@ -256,11 +262,11 @@ func checkHostHeaderLegs(ts *connector.TargetScope, scheme string, headers []env
 // It matters most with override_host, where the dial address and the
 // authority differ — an h2 resend carries no Host header, so nothing else
 // compares :authority with the dialled port. Returns nil in open mode.
-func checkAuthorityNameLeg(ts *connector.TargetScope, scheme, authority, path, dialAddr string) error {
+func checkAuthorityNameLeg(ts *connector.TargetScope, scheme, authority string, path *connector.ScopePath, dialAddr string) error {
 	if ts == nil || !ts.HasRules() || authority == "" {
 		return nil
 	}
-	if allowed, reason := ts.CheckAuthority(scheme, authority, path, dialAddr); !allowed {
+	if allowed, reason := ts.CheckAuthorityPrepared(scheme, authority, path, dialAddr); !allowed {
 		return fmt.Errorf("request blocked by target scope: authority %q is %s", authority, reason)
 	}
 	return nil
@@ -278,14 +284,14 @@ func checkAuthorityNameLeg(ts *connector.TargetScope, scheme, authority, path, d
 // http1.SentAbsoluteFormAuthority for a replay envelope); the target is
 // never rewritten. Returns nil in open mode and for an empty authority
 // (any other target form).
-func checkAbsoluteFormPathLeg(ts *connector.TargetScope, scheme, authority, path, dialAddr string) error {
+func checkAbsoluteFormPathLeg(ts *connector.TargetScope, scheme, authority string, path *connector.ScopePath, dialAddr string) error {
 	if ts == nil || !ts.HasRules() {
 		return nil
 	}
 	if authority == "" {
 		return nil
 	}
-	if allowed, reason := ts.CheckAbsoluteFormAuthority(scheme, authority, path, dialAddr); !allowed {
+	if allowed, reason := ts.CheckAbsoluteFormAuthorityPrepared(scheme, authority, path, dialAddr); !allowed {
 		return fmt.Errorf("request blocked by target scope: absolute-form request-target authority %q is %s", authority, reason)
 	}
 	return nil

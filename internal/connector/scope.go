@@ -75,7 +75,12 @@ type TargetRule struct {
 	// literal, case-sensitive prefix comparison — not a glob. It must start
 	// with "/" and contain no "*", "?" or "#" (config.ValidateTargetRule).
 	// The path is matched in either its wire form or its percent-decoded
-	// form (USK-1139, see PathPrefixMatches).
+	// form (USK-1139, see PathPrefixMatches), and in every reading an
+	// upstream may apply — percent-decoded once, "%2F" decoded or kept,
+	// "\" read as "/" or not, segment ";" parameters dropped or kept,
+	// dot-segments removed and "//" collapsed — with the prefix read the
+	// same way: a deny matches when any reading does, an allow only when
+	// all do (USK-1131, scope_path.go).
 	// When empty, all paths are matched. A check without a path
 	// (CheckTarget with "") never matches a rule with a PathPrefix; the
 	// connection gates use CheckHost instead (USK-1130).
@@ -118,13 +123,20 @@ func NewTargetScope() *TargetScope {
 // Returns allowed=true if the target is permitted, and a reason string
 // explaining the decision when blocked.
 func (s *TargetScope) CheckTarget(scheme, hostname string, port int, path string) (allowed bool, reason string) {
+	return s.CheckTargetPrepared(scheme, hostname, port, NewScopePath(path))
+}
+
+// CheckTargetPrepared is CheckTarget with the path prepared once by the
+// caller (NewScopePath), for a caller that judges one request on several
+// legs (USK-1131). path must not be nil.
+func (s *TargetScope) CheckTargetPrepared(scheme, hostname string, port int, path *ScopePath) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.checkTargetLocked(scheme, hostname, port, path)
 }
 
 // checkTargetLocked is CheckTarget for a caller already holding s.mu.
-func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path string) (allowed bool, reason string) {
+func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path *ScopePath) (allowed bool, reason string) {
 	// 0. Fail closed on a dial host or port no rule can name (rules exist only).
 	if reason, blocked := s.dialHostFailClosedLocked(hostname, port); blocked {
 		return false, reason
@@ -132,14 +144,14 @@ func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path 
 
 	// 1. Policy denies (highest priority).
 	for _, rule := range s.policyDenies {
-		if matchTargetRule(rule, scheme, hostname, port, path) {
+		if matchDenyRule(rule, scheme, hostname, port, path) {
 			return false, "blocked by policy deny rule"
 		}
 	}
 
 	// 2. Agent denies.
 	for _, rule := range s.agentDenies {
-		if matchTargetRule(rule, scheme, hostname, port, path) {
+		if matchDenyRule(rule, scheme, hostname, port, path) {
 			return false, "blocked by agent deny rule"
 		}
 	}
@@ -148,7 +160,7 @@ func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path 
 	if len(s.policyAllows) > 0 {
 		matched := false
 		for _, rule := range s.policyAllows {
-			if matchTargetRule(rule, scheme, hostname, port, path) {
+			if matchAllowRule(rule, scheme, hostname, port, path) {
 				matched = true
 				break
 			}
@@ -162,7 +174,7 @@ func (s *TargetScope) checkTargetLocked(scheme, hostname string, port int, path 
 	if len(s.agentAllows) > 0 {
 		matched := false
 		for _, rule := range s.agentAllows {
-			if matchTargetRule(rule, scheme, hostname, port, path) {
+			if matchAllowRule(rule, scheme, hostname, port, path) {
 				matched = true
 				break
 			}
@@ -244,12 +256,12 @@ func (s *TargetScope) CheckHost(scheme, hostname string, port int) (allowed, pat
 	}
 
 	for _, rule := range s.policyDenies {
-		if matchTargetRule(rule, scheme, hostname, port, "") {
+		if matchDenyRule(rule, scheme, hostname, port, noPath) {
 			return false, false, "blocked by policy deny rule"
 		}
 	}
 	for _, rule := range s.agentDenies {
-		if matchTargetRule(rule, scheme, hostname, port, "") {
+		if matchDenyRule(rule, scheme, hostname, port, noPath) {
 			return false, false, "blocked by agent deny rule"
 		}
 	}
@@ -274,17 +286,13 @@ func matchAllowLayerHost(rules []TargetRule, scheme, hostname string, port int) 
 		return true, false
 	}
 	for _, rule := range rules {
-		if rule.PathPrefix == "" {
-			if matchTargetRule(rule, scheme, hostname, port, "") {
-				return true, false
-			}
+		if !matchTargetRule(rule, scheme, hostname, port) {
 			continue
 		}
-		hostOnly := rule
-		hostOnly.PathPrefix = ""
-		if matchTargetRule(hostOnly, scheme, hostname, port, "") {
-			conditional = true
+		if rule.PathPrefix == "" {
+			return true, false
 		}
+		conditional = true
 	}
 	return conditional, conditional
 }
@@ -296,18 +304,24 @@ func matchAllowLayerHost(rules []TargetRule, scheme, hostname string, port int) 
 // leg, not an allow rule, admits: the destination must still not be
 // denied.
 func (s *TargetScope) CheckDenyOnly(scheme, hostname string, port int, path string) (allowed bool, reason string) {
+	return s.CheckDenyOnlyPrepared(scheme, hostname, port, NewScopePath(path))
+}
+
+// CheckDenyOnlyPrepared is CheckDenyOnly with the path prepared once by
+// the caller (NewScopePath, USK-1131). sp must not be nil.
+func (s *TargetScope) CheckDenyOnlyPrepared(scheme, hostname string, port int, sp *ScopePath) (allowed bool, reason string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if reason, blocked := s.dialHostFailClosedLocked(hostname, port); blocked {
 		return false, reason
 	}
 	for _, rule := range s.policyDenies {
-		if matchTargetRule(rule, scheme, hostname, port, path) {
+		if matchDenyRule(rule, scheme, hostname, port, sp) {
 			return false, "blocked by policy deny rule"
 		}
 	}
 	for _, rule := range s.agentDenies {
-		if matchTargetRule(rule, scheme, hostname, port, path) {
+		if matchDenyRule(rule, scheme, hostname, port, sp) {
 			return false, "blocked by agent deny rule"
 		}
 	}
@@ -361,10 +375,11 @@ func (s *TargetScope) CheckURL(u *url.URL) (allowed bool, reason string) {
 	scheme := strings.ToLower(u.Scheme)
 	hostname := u.Hostname()
 	port, portOK := urlScopePort(scheme, u)
-	// USK-1139: match on the wire-form path; matchTargetRule also tries
-	// its percent-decoded form, so a net/url-parsed URL and a Flow.URL
-	// built by envelope.URLFromWirePath decide identically.
-	path := envelope.WirePath(u)
+	// USK-1139: match on the wire-form path; the path predicates also try
+	// its percent-decoded form and its other readings, so a net/url-parsed
+	// URL and a Flow.URL built by envelope.URLFromWirePath decide
+	// identically. An empty path is sent as "/" and judged so (USK-1131).
+	path := NewScopePath(URLScopePath(u))
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -605,7 +620,8 @@ func validateAgentAllowsLocked(policyAllows, agentAllows []TargetRule) error {
 //   - If the policy rule restricts ports, the agent rule's ports must be a subset
 //   - If the policy rule restricts schemes, the agent rule's schemes must be a subset
 //   - If the policy rule restricts path prefix, the agent rule's path prefix must
-//     be equal to or more specific (longer) than the policy rule's
+//     be equal to or more specific (longer) than the policy rule's, literally
+//     and in every path reading (USK-1131, prefixCoveredBy)
 func isRuleCoveredByPolicy(policyAllows []TargetRule, agentRule TargetRule) bool {
 	for _, policyRule := range policyAllows {
 		if ruleCoversRule(policyRule, agentRule) {
@@ -655,7 +671,7 @@ func ruleCoversRule(covering, covered TargetRule) bool {
 			// covered matches all paths but covering restricts — not covered.
 			return false
 		}
-		if !strings.HasPrefix(covered.PathPrefix, covering.PathPrefix) {
+		if !prefixCoveredBy(covering.PathPrefix, covered.PathPrefix) {
 			return false
 		}
 	}
@@ -703,24 +719,16 @@ func hostnameCoveredBy(covering, covered string) bool {
 	return false
 }
 
-// MatchTargetRule reports whether a target matches a single TargetRule —
-// the exact predicate CheckTarget applies. It is exported so the MCP
-// security tool can name the rule that decided a test_target verdict without
-// keeping a copy that drifts from the engine (USK-1129).
-func MatchTargetRule(rule TargetRule, scheme, hostname string, port int, path string) bool {
-	return matchTargetRule(rule, scheme, hostname, port, path)
-}
-
-// matchTargetRule checks if a target matches a single TargetRule.
-// All non-empty/non-nil fields in the rule must match (AND logic).
-func matchTargetRule(rule TargetRule, scheme, hostname string, port int, path string) bool {
+// matchTargetRule checks a target against a TargetRule's host, port and
+// scheme conditions: every non-empty/non-nil one must match (AND logic).
+// The PathPrefix condition is judged after it, by matchDenyRule or
+// matchAllowRule (scope_path.go), because deny and allow read the path
+// differently (USK-1131).
+func matchTargetRule(rule TargetRule, scheme, hostname string, port int) bool {
 	if rule.Hostname != "" && !matchHostname(rule.Hostname, hostname) {
 		return false
 	}
 	if len(rule.Ports) > 0 && !containsInt(rule.Ports, port) {
-		return false
-	}
-	if rule.PathPrefix != "" && !PathPrefixMatches(path, rule.PathPrefix) {
 		return false
 	}
 	if len(rule.Schemes) > 0 && !containsStringFold(rule.Schemes, scheme) {
@@ -729,15 +737,18 @@ func matchTargetRule(rule TargetRule, scheme, hostname string, port int, path st
 	return true
 }
 
-// PathPrefixMatches reports whether a path_prefix rule matches path, which is
-// the request path in wire form (USK-1139). The rule matches when either the
-// wire form or its single-pass percent-decoded form
-// (envelope.LenientDecodePath) starts with prefix, so "/admin" matches
-// "/admin", "/%61dmin" and "/adm%69n" alike, and a prefix written in encoded
-// form ("/a%20b") still matches the wire bytes it names. For deny rules this
-// fails closed; every path a rule matched before USK-1139 on HTTP/1.x
-// (decoded) or HTTP/2 (wire) is still matched. Dot-segment removal, "%2F"
-// semantics and case folding are out of scope here (USK-1131).
+// PathPrefixMatches is the wire-or-decoded half of the path_prefix
+// condition, path being the request path in wire form (USK-1139): it
+// reports whether either the wire form or its single-pass percent-decoded
+// form (envelope.LenientDecodePath) starts with prefix, so "/admin"
+// matches "/admin", "/%61dmin" and "/adm%69n" alike, and a prefix written
+// in encoded form ("/a%20b") still matches the wire bytes it names.
+//
+// The engine builds on it (USK-1131, scope_path.go): a deny rule also
+// matches when any other reading of the path an upstream may apply
+// (dot-segments, "%2F", "\", ";" parameters, doubled "/") starts with
+// the prefix, and an allow rule needs this check and every reading to
+// match. Case is never folded.
 func PathPrefixMatches(path, prefix string) bool {
 	if strings.HasPrefix(path, prefix) {
 		return true

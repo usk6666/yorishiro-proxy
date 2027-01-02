@@ -46,6 +46,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/usk6666/yorishiro-proxy/internal/connector"
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 	"github.com/usk6666/yorishiro-proxy/internal/flow"
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http1"
@@ -1350,21 +1351,24 @@ func (s *Server) checkFuzzHTTPVariantScope(plan *fuzzHTTPPlan, variantMsg *envel
 	if plan.useTLS {
 		connScheme = "https"
 	}
-	if err := s.checkTargetScopeAddrPath(connScheme, plan.dialAddr, variantMsg.Path); err != nil {
+	// An empty variant path is sent as "/", so it is judged as "/". One
+	// prepared path serves every leg below (USK-1131).
+	path := connector.NewScopePath(connector.RequestScopePath(variantMsg.Method, variantMsg.Path))
+	if err := s.checkTargetScopeAddrPath(connScheme, plan.dialAddr, path); err != nil {
 		return err
 	}
-	if err := checkAuthorityNameLeg(s.connector.targetScope, connScheme, variantMsg.Authority, variantMsg.Path, plan.dialAddr); err != nil {
+	if err := checkAuthorityNameLeg(s.connector.targetScope, connScheme, variantMsg.Authority, path, plan.dialAddr); err != nil {
 		return err
 	}
 	// USK-1167: the encoder writes the variant's Host header lines, so each
 	// value — after headers[N].value / .name positions and §var§ expansion —
 	// is judged against the dialled address on the connection scheme.
-	if err := checkHostHeaderLegs(s.connector.targetScope, connScheme, variantMsg.Headers, variantMsg.Path, plan.dialAddr); err != nil {
+	if err := checkHostHeaderLegs(s.connector.targetScope, connScheme, variantMsg.Headers, path, plan.dialAddr); err != nil {
 		return err
 	}
 	// USK-1274: the variant's path is written verbatim as the
 	// request-target; in absolute form its authority is a name leg.
-	return checkAbsoluteFormPathLeg(s.connector.targetScope, connScheme, http1.SyntheticAbsoluteFormAuthority(variantMsg), variantMsg.Path, plan.dialAddr)
+	return checkAbsoluteFormPathLeg(s.connector.targetScope, connScheme, http1.SyntheticAbsoluteFormAuthority(variantMsg), path, plan.dialAddr)
 }
 
 // runFuzzHTTPSingleExchange runs one variant's send/receive cycle and

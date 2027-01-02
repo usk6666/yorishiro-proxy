@@ -448,6 +448,7 @@ func (dr *dechunkedReader) readChunkSizeLine() (string, error) {
 			dr.captureChunkBytes(line[:maxChunkSizeLineLen])
 			return "", fmt.Errorf("chunk-size line exceeds maximum length %d", maxChunkSizeLineLen)
 		}
+		line = bytes.Clone(line) // the next ReadSlice overwrites the bufio buffer line points into
 		var extra []byte
 		extra, lineErr = dr.r.ReadSlice('\n')
 		line = append(line, extra...)

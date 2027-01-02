@@ -87,6 +87,7 @@ func (s *HTTPScopeStep) Process(ctx context.Context, env *envelope.Envelope) Res
 	switch msg := env.Message.(type) {
 	case *envelope.HTTPMessage:
 		return s.processRequest(ctx, env, scopeRequest{
+			method:    msg.Method,
 			authority: msg.Authority,
 			path:      msg.Path,
 			headers:   msg.Headers,
@@ -99,6 +100,7 @@ func (s *HTTPScopeStep) Process(ctx context.Context, env *envelope.Envelope) Res
 		// Layers rebuild a parseable :path from Service / Method, so an
 		// overridden Service / Method is what the upstream receives.
 		return s.processRequest(ctx, env, scopeRequest{
+			method:    "POST",
 			authority: msg.Authority,
 			path:      envelope.GRPCStartWirePath(msg),
 			headers:   msg.Metadata,
@@ -109,11 +111,12 @@ func (s *HTTPScopeStep) Process(ctx context.Context, env *envelope.Envelope) Res
 }
 
 // scopeRequest is the protocol-neutral, read-only view of a request that
-// HTTPScopeStep judges: the client-written authority, the request path
-// (without the query) and the header list whose "host" values are name
+// HTTPScopeStep judges: the request method, the client-written
+// authority, the request path (without the query) and the header list whose "host" values are name
 // legs. Each protocol maps its own Message onto it; headers is the
 // Message's own slice, never copied or modified (MITM Principle 1).
 type scopeRequest struct {
+	method    string
 	authority string
 	path      string
 	headers   []envelope.KeyValue
@@ -131,7 +134,12 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 	// msg.Scheme itself is left untouched — it is recorded and forwarded
 	// as the wire declared it.
 	scheme := transportScopeScheme(env)
-	path := req.path
+	// An empty path is sent as "/" (absolute-form without a path, or an
+	// origin-form the Layers fill in), so it is judged as "/"; only
+	// CONNECT keeps "" — it carries no path. The Message is not changed.
+	// The path is prepared once and shared by every leg below, so its
+	// readings are computed once per request (USK-1131).
+	path := connector.NewScopePath(connector.RequestScopePath(req.method, req.path))
 
 	dialTarget := env.Context.TargetHost
 	allowed := s.checkNameLeg(scheme, req.authority, path, dialTarget)
@@ -154,7 +162,7 @@ func (s *HTTPScopeStep) processRequest(ctx context.Context, env *envelope.Envelo
 		// USK-1274: an HTTP/1.x absolute-form request-target goes out
 		// verbatim, and a server routes on its authority, not on Host
 		// (RFC 9112 §3.2.2).
-		allowed, _ = s.scope.CheckAbsoluteFormAuthority(scheme, env.Context.AbsoluteFormAuthority, path, dialTarget)
+		allowed, _ = s.scope.CheckAbsoluteFormAuthorityPrepared(scheme, env.Context.AbsoluteFormAuthority, path, dialTarget)
 	}
 	if allowed && env.Context.ConnectAuthority != "" {
 		allowed, _ = s.checkConnectAuthority(env.Context.ConnectAuthority, bindTo != nil)
@@ -206,10 +214,11 @@ func (s *HTTPScopeStep) connectTunnelAdmit(ctx context.Context, env *envelope.En
 	dialTarget := env.Context.TargetHost
 	transparent := connector.TransparentScopeFromContext(ctx) != nil
 	scheme := transportScopeScheme(env)
-	var path string
+	var rawPath string
 	if msg, ok := env.Message.(*envelope.HTTPMessage); ok {
-		path = msg.Path
+		rawPath = msg.Path
 	}
+	path := connector.NewScopePath(rawPath)
 	return func() (bool, string) {
 		if !s.scope.HasRules() {
 			return true, ""
@@ -225,9 +234,9 @@ func (s *HTTPScopeStep) connectTunnelAdmit(ctx context.Context, env *envelope.En
 
 // checkHostPort checks scheme, the host and port of hostPort (a port-less
 // value takes the scheme's default port) and path against the scope.
-func (s *HTTPScopeStep) checkHostPort(scheme, hostPort, path string) bool {
+func (s *HTTPScopeStep) checkHostPort(scheme, hostPort string, path *connector.ScopePath) bool {
 	host, port := splitScopeHostPort(scheme, hostPort)
-	allowed, _ := s.scope.CheckTarget(scheme, host, port, path)
+	allowed, _ := s.scope.CheckTargetPrepared(scheme, host, port, path)
 	return allowed
 }
 
@@ -243,12 +252,12 @@ func (s *HTTPScopeStep) checkHostPort(scheme, hostPort, path string) bool {
 // the binding only after every name check passed, so a refused name is
 // never looked up. Explicit-proxy, CONNECT and tcp_forward connections
 // carry no TransparentScope and never get here.
-func (s *HTTPScopeStep) checkTransparentDial(scheme, dialTarget, path string) (allowed, needBinding bool) {
+func (s *HTTPScopeStep) checkTransparentDial(scheme, dialTarget string, path *connector.ScopePath) (allowed, needBinding bool) {
 	if s.checkHostPort(scheme, dialTarget, path) {
 		return true, false
 	}
 	host, port := splitScopeHostPort(scheme, dialTarget)
-	if ok, _ := s.scope.CheckDenyOnly(scheme, host, port, path); !ok {
+	if ok, _ := s.scope.CheckDenyOnlyPrepared(scheme, host, port, path); !ok {
 		return false, false
 	}
 	return true, true
@@ -276,8 +285,8 @@ func transparentRequestNames(req scopeRequest, env *envelope.Envelope) []string 
 // the authority to be allow-listed. With no dial target it is the full
 // check. The whole authority is split exactly as before (lenient port
 // parse, default port inference).
-func (s *HTTPScopeStep) checkNameLeg(scheme, authority, path, dialTarget string) bool {
-	allowed, _ := s.scope.CheckAuthority(scheme, authority, path, dialTarget)
+func (s *HTTPScopeStep) checkNameLeg(scheme, authority string, path *connector.ScopePath, dialTarget string) bool {
+	allowed, _ := s.scope.CheckAuthorityPrepared(scheme, authority, path, dialTarget)
 	return allowed
 }
 
@@ -288,9 +297,9 @@ func (s *HTTPScopeStep) checkNameLeg(scheme, authority, path, dialTarget string)
 // on the wire would otherwise reach a vhost no check saw; HTTP/2 forwards
 // a regular "host" header next to :authority. Every value must pass.
 // headers is only read.
-func (s *HTTPScopeStep) checkHostHeaders(scheme string, headers []envelope.KeyValue, path, dialTarget string) bool {
+func (s *HTTPScopeStep) checkHostHeaders(scheme string, headers []envelope.KeyValue, path *connector.ScopePath, dialTarget string) bool {
 	for _, v := range envelope.HostHeaderValues(headers) {
-		if ok, _ := s.scope.CheckHostHeader(scheme, v, path, dialTarget); !ok {
+		if ok, _ := s.scope.CheckHostHeaderPrepared(scheme, v, path, dialTarget); !ok {
 			return false
 		}
 	}
