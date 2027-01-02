@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"strconv"
+	"strings"
 )
 
 // Diverse upstream corpus for the differential oracle (USK-1023, M49 P1).
@@ -140,6 +141,13 @@ func DifferentialHTTP1Corpus() []DifferentialHTTP1Case {
 			"Transfer-Encoding: chunked\r\n" +
 			"\r\n" +
 			diffCorpusChunkDataLineBytes)},
+		// A chunk-size line of exactly 4096 bytes including CRLF, the
+		// parser's maximum chunk-size line length (USK-1550).
+		{Name: "chunked-size-line-4096", Response: []byte("HTTP/1.1 200 OK\r\n" +
+			"Content-Type: text/plain\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"\r\n" +
+			diffCorpusChunkSizeLine4096Body)},
 
 		{Name: "set-cookie-casing", Response: diffCLResponse("200 OK",
 			"Set-Cookie: a=1; Path=/; HttpOnly\r\n"+
@@ -244,6 +252,9 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 		{Name: "request-chunked-data-line-bytes", Request: diffCorpusPOST("request-chunked-data-line-bytes",
 			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n",
 			diffCorpusChunkDataLineBytes), Response: ok},
+		{Name: "request-chunked-size-line-4096", Request: diffCorpusPOST("request-chunked-size-line-4096",
+			"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n",
+			diffCorpusChunkSizeLine4096Body), Response: ok},
 		{Name: "request-obs-fold", Request: func(up string) []byte {
 			return []byte("GET http://" + up + "/differential/request-obs-fold HTTP/1.1\r\n" +
 				"Host: " + up + "\r\n" +
@@ -264,6 +275,13 @@ func diffCorpusFramingCases() []DifferentialHTTP1Case {
 const diffCorpusChunkDataLineBytes = "3\r\nab\n\r\n" +
 	"3\r\ncd\r\r\n" +
 	"2\r\n\r\n\r\n" +
+	"0\r\n\r\n"
+
+// diffCorpusChunkSizeLine4096Body is a chunked body whose first chunk-size
+// line is exactly 4096 bytes including CRLF: the hex size, then a chunk
+// extension padding the line (RFC 9112 §7.1.1; USK-1550).
+var diffCorpusChunkSizeLine4096Body = "5;" + strings.Repeat("e", 4096-4) + "\r\nhello\r\n" +
+	"6\r\n world\r\n" +
 	"0\r\n\r\n"
 
 // diffCorpusPOST returns a Request func for an absolute-form POST to
