@@ -38,6 +38,10 @@ func TestParseRequest_RequestLineWhitespace(t *testing.T) {
 		{name: "leading HTAB", line: "\tGET /admin HTTP/1.1\r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "HTTP/1.1", wantAnomaly: true},
 		{name: "HTAB HTTP/0.9 style", line: "GET\t/admin\r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "HTTP/1.1", wantAnomaly: true},
 		{name: "CRLF prefix and leading HTAB", line: "\r\n\tGET /admin HTTP/1.1\r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "HTTP/1.1", wantAnomaly: true, wantLeading: 2},
+		{name: "trailing HTAB after version", line: "GET /admin HTTP/1.1\t\r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "HTTP/1.1\t", wantAnomaly: true},
+		{name: "trailing SP after version", line: "GET /admin HTTP/1.0 \r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "HTTP/1.0 ", wantAnomaly: true},
+		{name: "trailing SP after target", line: "GET /admin \r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "", wantAnomaly: true},
+		{name: "extra word after version", line: "GET /admin HTTP/1.1 x\r\n", wantMethod: "GET", wantURI: "/admin", wantProto: "HTTP/1.1 x", wantAnomaly: true},
 		{name: "U+00A0 in target is not a separator", line: "GET /a\xc2\xa0b HTTP/1.1\r\n", wantMethod: "GET", wantURI: "/a\xc2\xa0b", wantProto: "HTTP/1.1"},
 		{name: "U+0085 in target is not a separator", line: "GET /a\xc2\x85b HTTP/1.1\r\n", wantMethod: "GET", wantURI: "/a\xc2\x85b", wantProto: "HTTP/1.1"},
 	}
@@ -92,6 +96,8 @@ func TestParseRequest_RequestLineWhitespace_Detail(t *testing.T) {
 		{"GET\f/ HTTP/1.1\r\n", []string{"FF separator"}},
 		{"GET\r/ HTTP/1.1\r\n", []string{"bare CR separator"}},
 		{"\tGET\t\t/ HTTP/1.1\r\n", []string{"leading whitespace", "HTAB separator", "repeated separator"}},
+		{"GET / HTTP/1.1\t\r\n", []string{"trailing whitespace"}},
+		{"GET / HTTP/1.1 x\r\n", []string{"extra words after version"}},
 	}
 	for _, tt := range tests {
 		req, err := ParseRequest(bufio.NewReader(strings.NewReader(tt.line + "Host: a\r\n\r\n")))
