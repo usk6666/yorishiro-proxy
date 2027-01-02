@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/usk6666/yorishiro-proxy/internal/connector"
 	httputilpkg "github.com/usk6666/yorishiro-proxy/internal/connector/transport"
 	"github.com/usk6666/yorishiro-proxy/internal/envelope"
 	"github.com/usk6666/yorishiro-proxy/internal/flow"
@@ -484,7 +485,7 @@ func (s *Server) checkResendWSScope(plan *resendWSPlan) error {
 		}
 	}
 	host := []envelope.KeyValue{{Name: "Host", Value: plan.upgradeURL.Host}}
-	return checkHostHeaderLegs(s.connector.targetScope, scheme, host, envelope.WirePath(plan.upgradeURL), plan.dialAddr)
+	return checkHostHeaderLegs(s.connector.targetScope, scheme, host, connector.NewScopePath(envelope.WirePath(plan.upgradeURL)), plan.dialAddr)
 }
 
 // buildResendWSEnvelope constructs the Send envelope and the wire bytes
