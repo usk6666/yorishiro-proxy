@@ -17,6 +17,8 @@ The schema mirrors `resend_ws` plus a `positions[]` list. The cartesian product 
 
 When `flow_id` is set, the upgrade Stream's send/receive Flows seed the upgrade-dance URL/headers and the negotiated `Sec-WebSocket-Extensions` value used by deflate.
 
+The dial is decided as in `resend_ws` (see "What decides the dial in Mode A" in `docs(topic="resend_ws")`): a WebSocket-over-HTTP/2 flow whose declared scheme is not `wss` is dialled with TLS when the proxy observed TLS on that stream's connection, for every variant. `scheme: "ws"` forces cleartext. The result's `warnings[]` reports it.
+
 ### Mode B: from-scratch fuzz (`flow_id` empty)
 
 `target_addr` and `path` are REQUIRED up-front. `compressed=true` is rejected because no extension was negotiated.
@@ -110,6 +112,7 @@ The `fuzz_macro_results` table (one row per hook invocation) keys on `(fuzz_id, 
   - `payloads` (object): position path -> chosen payload, for correlation
   - `error` / `duration_ms`
 - `duration_ms` / `tag`
+- `warnings` (array of strings, omitted when empty) — how the base plan's dial was derived in Mode A, as in `resend_ws`
 
 ## Aggregation: outlier-driven triage (recommended workflow)
 

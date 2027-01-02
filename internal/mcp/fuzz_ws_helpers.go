@@ -1112,6 +1112,9 @@ func cloneResendWSPlanForFuzz(base *resendWSPlan) *resendWSPlan {
 	if base.upgradeHeaders != nil {
 		out.upgradeHeaders = append([]envelope.KeyValue(nil), base.upgradeHeaders...)
 	}
+	if base.warnings != nil {
+		out.warnings = append([]string(nil), base.warnings...)
+	}
 	if base.upgradeURL != nil {
 		copyURL := *base.upgradeURL
 		out.upgradeURL = &copyURL

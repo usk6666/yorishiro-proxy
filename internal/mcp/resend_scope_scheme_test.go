@@ -147,6 +147,51 @@ func TestResendScopeScheme_NonTLSDialMatchesSchemeConditionedRules(t *testing.T)
 				})
 			},
 		},
+		{
+			// USK-1065: a dial upgraded to TLS from the recorded transport
+			// keeps the declared scheme on the canonical leg (http) but is
+			// judged on https on the wire legs, even when the dial address
+			// equals the canonical authority.
+			name:        "ws/upgraded_dial_judged_on_transport_scheme",
+			agentDenies: []connector.TargetRule{{Hostname: "h.example", Schemes: []string{"https"}}},
+			run: func(s *Server) error {
+				return s.checkResendWSScope(&resendWSPlan{
+					useTLS:     true,
+					upgradeURL: &url.URL{Scheme: "http", Host: "h.example:8443", Path: "/"},
+					dialAddr:   "h.example:8443",
+				})
+			},
+			wantErr:         true,
+			wantErrContains: "blocked by agent deny rule",
+		},
+		{
+			// Negative control: the same plan dialling cleartext is not
+			// caught by an https-only deny.
+			name:        "ws/cleartext_dial_not_caught_by_https_deny",
+			agentDenies: []connector.TargetRule{{Hostname: "h.example", Schemes: []string{"https"}}},
+			run: func(s *Server) error {
+				return s.checkResendWSScope(&resendWSPlan{
+					useTLS:     false,
+					upgradeURL: &url.URL{Scheme: "http", Host: "h.example:8443", Path: "/"},
+					dialAddr:   "h.example:8443",
+				})
+			},
+		},
+		{
+			// Both readings must pass: an upgraded plan is still caught by
+			// a deny on its declared scheme.
+			name:        "ws/upgraded_dial_still_judged_on_declared_scheme",
+			agentDenies: []connector.TargetRule{{Hostname: "h.example", Schemes: []string{"http"}}},
+			run: func(s *Server) error {
+				return s.checkResendWSScope(&resendWSPlan{
+					useTLS:     true,
+					upgradeURL: &url.URL{Scheme: "http", Host: "h.example:8443", Path: "/"},
+					dialAddr:   "h.example:8443",
+				})
+			},
+			wantErr:         true,
+			wantErrContains: "blocked by agent deny rule",
+		},
 
 		// --- resend_grpc ------------------------------------------------
 		{

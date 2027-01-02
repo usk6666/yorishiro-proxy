@@ -131,6 +131,10 @@ type fuzzWSResult struct {
 	Variants          []fuzzWSVariantRow `json:"variants"`
 	DurationMs        int64              `json:"duration_ms"`
 	Tag               string             `json:"tag,omitempty"`
+
+	// Warnings tells the caller how the base plan's dial was derived
+	// (USK-1065).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // fuzzWSVariantRow is one variant's compact result row. Opcode + scalar
@@ -229,5 +233,6 @@ func (s *Server) handleFuzzWS(ctx context.Context, _ *gomcp.CallToolRequest, inp
 		Variants:          rows,
 		DurationMs:        duration.Milliseconds(),
 		Tag:               input.Tag,
+		Warnings:          plan.base.warnings,
 	}, nil
 }
