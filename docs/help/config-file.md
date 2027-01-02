@@ -104,7 +104,7 @@ Per-destination upstream proxy rules for the listener — the default that every
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `hosts` | `string[]` | Required. Hostname or IP literal (exact match), or `*.domain`: every subdomain of `domain` at **any depth** (`a.b.domain` too), never `domain` itself and never an IP. This differs from `host_tls`, where `*.` matches one label only. No port, no trailing dot. A pattern that repeats an earlier one fails the load |
+| `hosts` | `string[]` | Required. Hostname or IP literal (exact match), or `*.domain`: every subdomain of `domain` at **any depth** (`a.b.domain` too), never `domain` itself and never an IP or a host whose last label is a number (`x.foo.123`). This differs from `host_tls`, where `*.` matches one label only. No port, no trailing dot. A pattern that repeats an earlier one fails the load |
 | `upstream_proxy` | `object` | Upstream for matching targets, in the object form of `upstream_proxy` above: `url`, or `url_template` + `rotation`. Each template rule rotates on its own. Mutually exclusive with `direct` |
 | `direct` | `boolean` | `true` dials matching targets without any upstream proxy. Mutually exclusive with `upstream_proxy` |
 

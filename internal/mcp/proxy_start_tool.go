@@ -345,15 +345,8 @@ func (s *Server) handleProxyStart(ctx context.Context, _ *gomcp.CallToolRequest,
 	// USK-1117: per-listener forward_as_received (config default merged).
 	listenerOpts.ForwardAsReceived = input.ForwardAsReceived != nil && *input.ForwardAsReceived
 
-	// USK-1124: tls_fingerprint is this listener's own value. Reject an
-	// unknown value before the listener starts, so a bad call never runs
-	// the post-start reset below.
-	if input.TLSFingerprint != "" {
-		fp, err := normalizeTLSFingerprint(input.TLSFingerprint)
-		if err != nil {
-			return nil, nil, fmt.Errorf("tls_fingerprint: %w", err)
-		}
-		input.TLSFingerprint = fp
+	if err := validateProxyStartBeforeStart(&input, listenerName); err != nil {
+		return nil, nil, err
 	}
 
 	// Start the listener BEFORE resetting/applying settings.
@@ -409,6 +402,27 @@ func (s *Server) handleProxyStart(ctx context.Context, _ *gomcp.CallToolRequest,
 		result.Warnings = []string{s.listenerTLSFingerprintWarning()}
 	}
 	return nil, result, nil
+}
+
+// validateProxyStartBeforeStart rejects per-listener values that must
+// fail the call before the listener starts, so a bad call neither binds
+// nor runs the post-start reset.
+func validateProxyStartBeforeStart(input *proxyStartInput, listenerName string) error {
+	// USK-1124: tls_fingerprint is this listener's own value. Reject an
+	// unknown value.
+	if input.TLSFingerprint != "" {
+		fp, err := normalizeTLSFingerprint(input.TLSFingerprint)
+		if err != nil {
+			return fmt.Errorf("tls_fingerprint: %w", err)
+		}
+		input.TLSFingerprint = fp
+	}
+	// USK-1122: reject an invalid upstream_proxy_rules list with the same
+	// validate-and-compile step the install uses.
+	if _, err := connector.CompileUpstreamProxyRules(input.UpstreamProxyRules, listenerName); err != nil {
+		return err
+	}
+	return nil
 }
 
 // transparentListenerOptions validates the transparent-mode inputs
@@ -645,8 +659,8 @@ func (s *Server) applyProxyStartUpstreamProxy(input *proxyStartInput) error {
 // applyProxyStartUpstreamProxyRules installs the starting listener's
 // upstream_proxy_rules (USK-1122). resetSettingsToDefaults has already
 // cleared the listener's previous rules, so an omitted or empty list
-// leaves it with none. An invalid list is an error and the caller stops
-// the listener.
+// leaves it with none. handleProxyStart has already rejected an invalid
+// list before the listener started; an error here still stops it.
 func (s *Server) applyProxyStartUpstreamProxyRules(input *proxyStartInput) error {
 	if len(input.UpstreamProxyRules) == 0 {
 		return nil

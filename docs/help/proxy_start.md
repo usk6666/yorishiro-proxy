@@ -50,7 +50,7 @@ The `proxy_start` result does not echo the upstream proxy. Read it back with `qu
 Per-destination upstream proxy for this listener: send some hosts through a residential proxy, some direct, some through a regional gateway, and the rest through `upstream_proxy`.
 
 Each rule has:
-- **hosts** (array of strings, required): hostname or IP literal (exact match), or `*.domain`. `*.domain` matches every subdomain of `domain` at **any depth** (`a.b.domain` too) but never `domain` itself and never an IP. This differs from `host_tls`, where `*.` matches one label only. No port, no trailing dot.
+- **hosts** (array of strings, required): hostname or IP literal (exact match), or `*.domain`. `*.domain` matches every subdomain of `domain` at **any depth** (`a.b.domain` too) but never `domain` itself and never an IP or a host whose last label is a number (`x.foo.123`). This differs from `host_tls`, where `*.` matches one label only. No port, no trailing dot.
 - **upstream_proxy** (object): `{"url": "<URL>"}`, or `{"url_template": "<template>", "rotation": {"policy": "<policy>"}}`, the same object form as `upstream_proxy` above. Each template rule rotates on its own (its own `per_connection` / `per_target_host` / `sticky` memory). A region is chosen in the template, e.g. `user-country-jp-session-§__nonce§`.
 - **direct** (boolean): `true` dials matching targets with no upstream proxy.
 

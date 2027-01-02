@@ -80,8 +80,9 @@ func CompileUpstreamProxyRules(rules []config.UpstreamProxyRule, listenerName st
 // An exact pattern matches the host in the FoldDialEquivalent form (case,
 // one trailing dot, IPv6 brackets and spelling, IPv4-mapped IPv6). A
 // "*.domain" pattern matches a host that ends in ".domain" at any depth;
-// it never matches domain itself, an IP literal, or a legacy IPv4
-// spelling. The matcher is deliberately not host_tls's, whose "*." is one
+// it never matches domain itself, an IP literal, a legacy IPv4
+// spelling, or a host whose last label is a number
+// (hostcanon.NumericUnparsable), which a resolver may read as an address. The matcher is deliberately not host_tls's, whose "*." is one
 // level only.
 func (rs *UpstreamProxyRules) match(target string) *compiledUpstreamProxyRule {
 	if rs == nil || target == "" {
@@ -94,7 +95,7 @@ func (rs *UpstreamProxyRules) match(target string) *compiledUpstreamProxyRule {
 	host = strings.ToLower(host)
 	folded := hostcanon.FoldDialEquivalent(host)
 	_, isIP := hostcanon.FoldIP(host)
-	wildcardable := !isIP && !hostcanon.LegacyIPv4Spelling(host)
+	wildcardable := !isIP && !hostcanon.LegacyIPv4Spelling(host) && !hostcanon.NumericUnparsable(host)
 	for i := range rs.rules {
 		r := &rs.rules[i]
 		if _, ok := r.exact[folded]; ok {
