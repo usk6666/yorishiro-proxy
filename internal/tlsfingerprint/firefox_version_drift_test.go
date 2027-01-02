@@ -77,3 +77,19 @@ func TestFirefoxAutoProfilePinnedTo120(t *testing.T) {
 			"ceiling moved — revisit USK-1014.", v)
 	}
 }
+
+// TestChromeAutoProfilePinnedTo133 is a DRIFT DETECTOR for USK-1565: the
+// Chromium HTTP/2 send-shape in internal/layer/http2/fingerprint.go
+// (chrome* constants) is pinned to Chrome 133, the version uTLS v1.8.2
+// aliases HelloChrome_Auto to. When a uTLS bump moves HelloChrome_Auto,
+// re-check the H2 shape against that Chromium version.
+func TestChromeAutoProfilePinnedTo133(t *testing.T) {
+	if helloJA3(t, utls.HelloChrome_Auto) == "" {
+		t.Fatal("empty HelloChrome_Auto JA3")
+	}
+	if v := utls.HelloChrome_Auto.Version; v != "133" {
+		t.Fatalf("HelloChrome_Auto.Version = %q, want \"133\": uTLS moved the "+
+			"Chrome parrot — re-check the Chromium H2 shape in "+
+			"internal/layer/http2/fingerprint.go.", v)
+	}
+}

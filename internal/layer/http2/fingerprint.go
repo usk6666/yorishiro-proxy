@@ -43,6 +43,9 @@ const (
 	// (H2HeadersEvent.PseudoOrder; :method :scheme :authority :path when
 	// there is none).
 	H2FingerprintNone
+	// H2FingerprintChrome is the Chromium-shaped ClientRole send-fingerprint
+	// for tls_fingerprint "chrome" and "edge".
+	H2FingerprintChrome
 )
 
 // Firefox HTTP/2 wire constants.

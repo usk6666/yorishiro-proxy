@@ -15,8 +15,8 @@
 //     stream-0 WINDOW_UPDATE increment, and the request pseudo-header order
 //     match the Firefox FF120 goldens (USK-1007).
 //
-// The chrome sub-test asserts the Chrome-shape baseline (both axes) and the
-// none and unset sub-tests assert the standard-TLS / not-a-browser baseline
+// The chrome and edge sub-tests assert the Chromium shape (both axes,
+// USK-1565) and the none and unset sub-tests assert the standard-TLS / not-a-browser baseline
 // with the client's own pseudo-header order (USK-1438), so an accidental
 // profile bleed (e.g. "none" silently dialing Firefox) is caught as a
 // regression rather than passing silently.
@@ -71,16 +71,30 @@ var firefoxH2Shape = fpH2Shape{
 	pseudo:     []string{":method", ":path", ":authority", ":scheme"},
 }
 
-// defaultH2Shape is the proxy's historical (Chrome-ish) baseline that every
-// non-firefox browser profile resolves to via resolveH2Fingerprint ("none"
-// shares its SETTINGS and window but not its pseudo-header order, see
-// noneH2Shape): SETTINGS 1:4096, 2:0, 3:500, 4:16777216, 5:16384
-// (MAX_CONCURRENT_STREAMS present), a 16 MiB - 65535 connection-window bump,
-// and pseudo-header order :method :scheme :authority :path.
-//
-// It is named "default", not "chrome", because it is the proxy's own
-// pre-USK-1007 send-shape rather than a real Chrome 120 capture; the chrome
-// sub-test asserts it as a baseline.
+// chromeH2Shape pins the Chromium goldens (USK-1565; Chromium
+// net/http/http_network_session.cc / .h and net/spdy/spdy_http_utils.cc,
+// Chrome 133 = uTLS HelloChrome_Auto): SETTINGS 1:65536, 2:0, 4:6291456,
+// 6:262144 in wire order (no MAX_CONCURRENT_STREAMS, no MAX_FRAME_SIZE), a
+// stream-0 WINDOW_UPDATE increment of 15663105 (15 MiB - 65535), and
+// pseudo-header order :method :authority :scheme :path. Akamai:
+// 1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p. tls_fingerprint
+// "edge" uses the same H2 shape.
+var chromeH2Shape = fpH2Shape{
+	settings: []frame.Setting{
+		{ID: frame.SettingHeaderTableSize, Value: 65536},
+		{ID: frame.SettingEnablePush, Value: 0},
+		{ID: frame.SettingInitialWindowSize, Value: 6291456},
+		{ID: frame.SettingMaxHeaderListSize, Value: 262144},
+	},
+	connWindow: 15663105,
+	pseudo:     []string{":method", ":authority", ":scheme", ":path"},
+}
+
+// defaultH2Shape is the proxy's historical send-shape, whose SETTINGS and
+// window "none" shares (its pseudo-header order differs, see noneH2Shape):
+// SETTINGS 1:4096, 2:0, 3:500, 4:16777216, 5:16384 (MAX_CONCURRENT_STREAMS
+// present), a 16 MiB - 65535 connection-window bump, and pseudo-header
+// order :method :scheme :authority :path. It is not a browser capture.
 var defaultH2Shape = fpH2Shape{
 	settings: []frame.Setting{
 		{ID: frame.SettingHeaderTableSize, Value: 4096},
@@ -123,7 +137,9 @@ func TestE2E_FingerprintCoherence_UpstreamShape(t *testing.T) {
 		wantH2      fpH2Shape
 	}{
 		{"firefox", "firefox", &utls.HelloFirefox_Auto, firefoxH2Shape},
-		{"chrome", "chrome", &utls.HelloChrome_Auto, defaultH2Shape},
+		{"chrome", "chrome", &utls.HelloChrome_Auto, chromeH2Shape},
+		// edge: uTLS HelloEdge_Auto ClientHello, Chromium H2 shape.
+		{"edge", "edge", &utls.HelloEdge_Auto, chromeH2Shape},
 		// USK-1021 regression: proxy_start used to install the raw "none"
 		// sentinel as the live-dial override instead of resolving it to ""
 		// (standard TLS) at the dial seam, so the MITM upstream dial failed

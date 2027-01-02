@@ -10,9 +10,22 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/layer/http2/hpack"
 )
 
-// chromeConnWindowIncrement is the default (Chrome-shaped) stream-0
-// WINDOW_UPDATE increment: 16 MiB - 65535.
-const chromeConnWindowIncrement = uint32(defaultLargeConnWindow - defaultConnectionWindowSize)
+// historicalConnWindowIncrement is the stream-0 WINDOW_UPDATE increment of
+// the historical default (and none) shape: 16 MiB - 65535.
+const historicalConnWindowIncrement = uint32(defaultLargeConnWindow - defaultConnectionWindowSize)
+
+// Chromium HTTP/2 goldens (USK-1565), from Chromium
+// net/http/http_network_session.cc / .h and net/spdy/spdy_http_utils.cc,
+// Chrome 133 (uTLS HelloChrome_Auto). Akamai passive-HTTP/2 fingerprint:
+// 1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p.
+var chromeWantSettings = []frame.Setting{
+	{ID: frame.SettingHeaderTableSize, Value: 65536},
+	{ID: frame.SettingEnablePush, Value: 0},
+	{ID: frame.SettingInitialWindowSize, Value: 6291456},
+	{ID: frame.SettingMaxHeaderListSize, Value: 262144},
+}
+
+const chromeWantConnWindowIncrement uint32 = 15663105 // 15 MiB - 65535
 
 // TestResolveH2Fingerprint verifies that only "firefox" on a ClientRole
 // Layer resolves to the Firefox shape, "" / "none" on a ClientRole Layer to
@@ -29,8 +42,12 @@ func TestResolveH2Fingerprint(t *testing.T) {
 		{"firefox_mixed_case_client", "FireFox", ClientRole, H2FingerprintFirefox},
 		{"firefox_padded_client", "  firefox  ", ClientRole, H2FingerprintFirefox},
 		{"firefox_server_ignored", "firefox", ServerRole, H2FingerprintDefault},
-		{"chrome_client", "chrome", ClientRole, H2FingerprintDefault},
-		{"edge_client", "edge", ClientRole, H2FingerprintDefault},
+		{"chrome_client", "chrome", ClientRole, H2FingerprintChrome},
+		{"chrome_padded_mixed_case_client", " Chrome ", ClientRole, H2FingerprintChrome},
+		{"edge_client", "edge", ClientRole, H2FingerprintChrome},
+		{"edge_upper_case_client", "EDGE", ClientRole, H2FingerprintChrome},
+		{"chrome_server_ignored", "chrome", ServerRole, H2FingerprintDefault},
+		{"edge_server_ignored", "edge", ServerRole, H2FingerprintDefault},
 		{"safari_client", "safari", ClientRole, H2FingerprintDefault},
 		{"random_client", "random", ClientRole, H2FingerprintDefault},
 		{"none_client", "none", ClientRole, H2FingerprintNone},
@@ -94,8 +111,14 @@ func TestConnWindowIncrement(t *testing.T) {
 	if got := connWindowIncrement(H2FingerprintFirefox); got != firefoxConnWindowIncrement {
 		t.Errorf("connWindowIncrement(firefox) = %d, want %d", got, firefoxConnWindowIncrement)
 	}
-	if got := connWindowIncrement(H2FingerprintDefault); got != chromeConnWindowIncrement {
-		t.Errorf("connWindowIncrement(default) = %d, want %d", got, chromeConnWindowIncrement)
+	if got := connWindowIncrement(H2FingerprintDefault); got != historicalConnWindowIncrement {
+		t.Errorf("connWindowIncrement(default) = %d, want %d", got, historicalConnWindowIncrement)
+	}
+	if got := connWindowIncrement(H2FingerprintNone); got != historicalConnWindowIncrement {
+		t.Errorf("connWindowIncrement(none) = %d, want %d", got, historicalConnWindowIncrement)
+	}
+	if got := connWindowIncrement(H2FingerprintChrome); got != chromeWantConnWindowIncrement {
+		t.Errorf("connWindowIncrement(chrome) = %d, want %d", got, chromeWantConnWindowIncrement)
 	}
 }
 
@@ -111,6 +134,10 @@ func TestConnCreditPolicyFor(t *testing.T) {
 	}{
 		{"firefox client", H2FingerprintFirefox, ClientRole, connCreditPolicy{batch: 4 << 20}},
 		{"default client", H2FingerprintDefault, ClientRole, connCreditPolicy{batch: 8 << 20, strict: true, idle: 5 * time.Second}},
+		{"none client", H2FingerprintNone, ClientRole, connCreditPolicy{batch: 8 << 20, strict: true, idle: 5 * time.Second}},
+		// Half of the 15 MiB Chromium connection window: (65535 + 15663105) / 2.
+		{"chrome client", H2FingerprintChrome, ClientRole, connCreditPolicy{batch: 7864320, strict: true, idle: 5 * time.Second}},
+		{"chrome server", H2FingerprintChrome, ServerRole, connCreditPolicy{}},
 		{"default server", H2FingerprintDefault, ServerRole, connCreditPolicy{}},
 		{"firefox server", H2FingerprintFirefox, ServerRole, connCreditPolicy{}},
 	} {
@@ -135,6 +162,18 @@ func TestDefaultLocalSettings(t *testing.T) {
 		ff.InitialWindowSize != firefoxInitialWindowSize ||
 		ff.MaxFrameSize != firefoxMaxFrameSize {
 		t.Errorf("defaultLocalSettings(firefox) = %+v, want firefox values", ff)
+	}
+
+	cr := defaultLocalSettings(H2FingerprintChrome)
+	wantCr := Settings{
+		HeaderTableSize:   65536,
+		EnablePush:        0,
+		InitialWindowSize: 6291456,
+		MaxFrameSize:      16384,
+		MaxHeaderListSize: 262144,
+	}
+	if cr != wantCr {
+		t.Errorf("defaultLocalSettings(chrome) = %+v, want %+v", cr, wantCr)
 	}
 
 	def := defaultLocalSettings(H2FingerprintDefault)
@@ -174,15 +213,19 @@ func TestLayer_ClientRole_FirefoxSettings_Wire(t *testing.T) {
 }
 
 // TestLayer_ClientRole_DefaultSettings_NoRegression locks the pre-USK-1007
-// Chrome-shaped ClientRole wire output for the unset and explicit-"chrome"
-// cases. Any drift here is a backward-compat break.
+// historical ClientRole wire output for every profile without a dedicated
+// H2 shape (unset, none, random, safari, unknown). Any drift here is a
+// backward-compat break. chrome / edge have their own shape since USK-1565
+// (TestLayer_ClientRole_ChromeSettings_Wire).
 func TestLayer_ClientRole_DefaultSettings_NoRegression(t *testing.T) {
 	cases := []struct {
 		name string
 		opts []Option
 	}{
 		{"unset", nil},
-		{"chrome", []Option{WithH2Fingerprint("chrome")}},
+		{"none", []Option{WithH2Fingerprint("none")}},
+		{"random", []Option{WithH2Fingerprint("random")}},
+		{"safari", []Option{WithH2Fingerprint("safari")}},
 		{"unknown_profile", []Option{WithH2Fingerprint("brave")}},
 	}
 	for _, tc := range cases {
@@ -199,10 +242,52 @@ func TestLayer_ClientRole_DefaultSettings_NoRegression(t *testing.T) {
 				{ID: frame.SettingMaxFrameSize, Value: defaultMaxFrameSize},
 			}
 			assertSettingsEqual(t, params, want)
-			if inc != chromeConnWindowIncrement {
-				t.Errorf("default conn WINDOW_UPDATE increment = %d, want %d", inc, chromeConnWindowIncrement)
+			if inc != historicalConnWindowIncrement {
+				t.Errorf("default conn WINDOW_UPDATE increment = %d, want %d", inc, historicalConnWindowIncrement)
 			}
 		})
+	}
+}
+
+// TestLayer_ClientRole_ChromeSettings_Wire drives the full New() boot with
+// WithH2Fingerprint("chrome" / "edge") and asserts the wire SETTINGS frame
+// carries exactly Chromium's 1:65536, 2:0, 4:6291456, 6:262144 in that
+// order (no MAX_CONCURRENT_STREAMS, no MAX_FRAME_SIZE) and that the
+// connection WINDOW_UPDATE raises the window to 15 MiB (USK-1565).
+func TestLayer_ClientRole_ChromeSettings_Wire(t *testing.T) {
+	for _, profile := range []string{"chrome", "edge", " Chrome ", "EDGE"} {
+		t.Run(profile, func(t *testing.T) {
+			_, peer, cleanup := startClientLayer(t, WithH2Fingerprint(profile))
+			defer cleanup()
+
+			params, inc := readInitialSettingsAndConnWindow(t, peer)
+			assertSettingsEqual(t, params, chromeWantSettings)
+			for _, id := range []frame.SettingID{frame.SettingMaxConcurrentStreams, frame.SettingMaxFrameSize} {
+				if _, ok := findSetting(params, id); ok {
+					t.Errorf("chrome SETTINGS contains setting 0x%x, want absent: %+v", id, params)
+				}
+			}
+			if inc != chromeWantConnWindowIncrement {
+				t.Errorf("chrome conn WINDOW_UPDATE increment = %d, want %d", inc, chromeWantConnWindowIncrement)
+			}
+		})
+	}
+}
+
+// TestLayer_ServerRole_ChromeIgnored: WithH2Fingerprint("chrome") leaves a
+// ServerRole Layer on the historical shape.
+func TestLayer_ServerRole_ChromeIgnored(t *testing.T) {
+	_, peer, cleanup := startServerLayer(t, WithH2Fingerprint("chrome"))
+	defer cleanup()
+
+	params := readInitialSettings(t, peer)
+	v, ok := findSetting(params, frame.SettingHeaderTableSize)
+	if !ok || v != defaultHeaderTableSize {
+		t.Errorf("ServerRole HEADER_TABLE_SIZE = (%d, %v), want (%d, true) — chrome must not apply",
+			v, ok, defaultHeaderTableSize)
+	}
+	if v, ok := findSetting(params, frame.SettingMaxConcurrentStreams); !ok || v != defaultMaxConcurrentStreams {
+		t.Errorf("ServerRole MAX_CONCURRENT_STREAMS = (%d, %v), want (%d, true)", v, ok, defaultMaxConcurrentStreams)
 	}
 }
 
@@ -251,6 +336,26 @@ func TestAppendRequestPseudoHeaders_Order(t *testing.T) {
 		fields := BuildHeaderFieldsFromEventWithFingerprint(env, evt, H2FingerprintFirefox)
 		assertPseudoOrder(t, fields, []string{":method", ":path", ":scheme"})
 	})
+	t.Run("chrome_order", func(t *testing.T) {
+		fields := BuildHeaderFieldsFromEventWithFingerprint(env, base, H2FingerprintChrome)
+		assertPseudoOrder(t, fields, []string{":method", ":authority", ":scheme", ":path"})
+	})
+	t.Run("chrome_empty_authority", func(t *testing.T) {
+		evt := &H2HeadersEvent{Method: "GET", Scheme: "https", Path: "/"}
+		fields := BuildHeaderFieldsFromEventWithFingerprint(env, evt, H2FingerprintChrome)
+		assertPseudoOrder(t, fields, []string{":method", ":scheme", ":path"})
+	})
+	t.Run("chrome_extended_connect_protocol_last", func(t *testing.T) {
+		evt := &H2HeadersEvent{Method: "CONNECT", Scheme: "https", Authority: "example.com", Path: "/", ConnectProtocol: "websocket"}
+		fields := BuildHeaderFieldsFromEventWithFingerprint(env, evt, H2FingerprintChrome)
+		assertPseudoOrder(t, fields, []string{":method", ":authority", ":scheme", ":path", ":protocol"})
+	})
+	t.Run("chrome_ignores_relayed_order", func(t *testing.T) {
+		evt := *base
+		evt.PseudoOrder = []string{":path", ":scheme", ":method", ":authority"}
+		fields := BuildHeaderFieldsFromEventWithFingerprint(env, &evt, H2FingerprintChrome)
+		assertPseudoOrder(t, fields, []string{":method", ":authority", ":scheme", ":path"})
+	})
 	t.Run("firefox_extended_connect_protocol_last", func(t *testing.T) {
 		evt := &H2HeadersEvent{Method: "CONNECT", Scheme: "https", Authority: "example.com", Path: "/", ConnectProtocol: "websocket"}
 		fields := BuildHeaderFieldsFromEventWithFingerprint(env, evt, H2FingerprintFirefox)
@@ -269,7 +374,10 @@ func TestLayer_Firefox_NativeSend_PseudoOrder(t *testing.T) {
 		want []string
 	}{
 		{"firefox", []Option{WithH2Fingerprint("firefox")}, []string{":method", ":path", ":authority", ":scheme"}},
+		{"chrome", []Option{WithH2Fingerprint("chrome")}, []string{":method", ":authority", ":scheme", ":path"}},
+		{"edge", []Option{WithH2Fingerprint("edge")}, []string{":method", ":authority", ":scheme", ":path"}},
 		{"default", nil, []string{":method", ":scheme", ":authority", ":path"}},
+		{"safari", []Option{WithH2Fingerprint("safari")}, []string{":method", ":scheme", ":authority", ":path"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,7 +406,71 @@ func TestLayer_Firefox_NativeSend_PseudoOrder(t *testing.T) {
 	}
 }
 
+// TestLayer_FirstHeaderBlock_NoTableSizeUpdate: a ClientRole Layer whose
+// local HEADER_TABLE_SIZE is 65536 (chrome, firefox) must not open its first
+// HEADERS block with an HPACK dynamic table size update (RFC 7541 §6.3,
+// 001xxxxx) while the peer's HEADER_TABLE_SIZE is still the initial 4096:
+// the encoder table is sized by the peer's setting (RFC 9113 §6.5.2), not
+// by our own, and Chromium / Firefox send no such prefix (USK-1565).
+func TestLayer_FirstHeaderBlock_NoTableSizeUpdate(t *testing.T) {
+	for _, profile := range []string{"chrome", "edge", "firefox", "none"} {
+		t.Run(profile, func(t *testing.T) {
+			l, peer, cleanup := startClientLayer(t, WithH2Fingerprint(profile))
+			defer cleanup()
+			peer.consumePeerSettings(t)
+
+			ch, err := l.OpenStream(context.Background())
+			if err != nil {
+				t.Fatalf("OpenStream: %v", err)
+			}
+			go func() {
+				_ = ch.Send(context.Background(), &envelope.Envelope{
+					Direction: envelope.Send,
+					Message: &H2HeadersEvent{
+						Method: "GET", Scheme: "https", Authority: "example.com", Path: "/p",
+						EndStream: true,
+					},
+				})
+			}()
+
+			block := readHeadersBlock(t, peer)
+			if len(block) == 0 {
+				t.Fatal("empty HEADERS block")
+			}
+			if block[0]&0xe0 == 0x20 {
+				t.Errorf("first HEADERS block starts with a dynamic table size update (0x%02x): %x", block[0], block)
+			}
+			if _, err := hpack.NewDecoder(4096).Decode(block); err != nil {
+				t.Errorf("block does not decode with a 4096 table: %v", err)
+			}
+		})
+	}
+}
+
 // --- helpers ---
+
+// readHeadersBlock returns the header block fragment of the first HEADERS
+// frame the peer reads.
+func readHeadersBlock(t *testing.T, p *h2Peer) []byte {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := p.rd.ReadFrame()
+		if err != nil {
+			t.Fatalf("read HEADERS: %v", err)
+		}
+		if f.Header.Type != frame.TypeHeaders {
+			continue
+		}
+		block, berr := f.HeaderBlockFragment()
+		if berr != nil {
+			t.Fatalf("HeaderBlockFragment: %v", berr)
+		}
+		return append([]byte(nil), block...)
+	}
+	t.Fatal("did not observe HEADERS within deadline")
+	return nil
+}
 
 func assertSettingsEqual(t *testing.T, got, want []frame.Setting) {
 	t.Helper()

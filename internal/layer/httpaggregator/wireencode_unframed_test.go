@@ -29,6 +29,8 @@ func TestEncodeUnframedSendRaw(t *testing.T) {
 	}{
 		{"default", http2.ClientFingerprint(""), []string{":method", ":scheme", ":authority", ":path"}},
 		{"firefox", http2.ClientFingerprint("firefox"), []string{":method", ":path", ":authority", ":scheme"}},
+		{"chrome", http2.ClientFingerprint("chrome"), []string{":method", ":authority", ":scheme", ":path"}},
+		{"edge", http2.ClientFingerprint("edge"), []string{":method", ":authority", ":scheme", ":path"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := EncodeUnframedSendRaw(env, tc.fp)
@@ -58,6 +60,12 @@ func TestEncodeUnframedSendRaw(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	for _, profile := range []string{"chrome", "edge", " Chrome "} {
+		if got := http2.ClientFingerprint(profile); got != http2.H2FingerprintChrome {
+			t.Errorf("ClientFingerprint(%q) = %d, want H2FingerprintChrome (%d)", profile, got, http2.H2FingerprintChrome)
+		}
 	}
 
 	streamed := &envelope.Envelope{Direction: envelope.Send, Message: &envelope.HTTPMessage{Method: "GET", BodyStream: &envelope.BodyStream{}}}
