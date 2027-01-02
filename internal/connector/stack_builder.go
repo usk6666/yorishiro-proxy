@@ -66,6 +66,17 @@ type BuildConfig struct {
 	// the *string pointer. A nil load means "fall back to TLSFingerprint".
 	tlsFingerprintDynamic atomic.Pointer[string]
 
+	// tlsFingerprintPerListener stores the fingerprint identity a listener
+	// was started with (proxy_start tls_fingerprint) or set to by a named
+	// configure, keyed by listener name (USK-1124). It sits above the
+	// global tier (tlsFingerprintDynamic / TLSFingerprint) and is read
+	// through EffectiveTLSFingerprintForCtx. An absent entry means the
+	// listener follows the global value; entries are deleted, never stored
+	// empty. Writers are MCP-tool goroutines, readers the per-connection
+	// dial path, hence the RWMutex (the upstreamProxyPerListener shape).
+	tlsFingerprintPerListenerMu sync.RWMutex
+	tlsFingerprintPerListener   map[string]string
+
 	// ClientCert is the global mTLS client certificate for upstream, if any.
 	ClientCert *tls.Certificate
 
@@ -1268,7 +1279,7 @@ func buildALPNRoutedStack(
 	var cacheKey ALPNCacheKey
 	cachedALPN, cacheHit := "", false
 	if cfg.ALPNCache != nil {
-		cacheKey = ALPNCacheKeyFromConfig(ut, cfg)
+		cacheKey = ALPNCacheKeyFromConfig(ctx, ut, cfg)
 		if entry, ok := cfg.ALPNCache.Get(cacheKey); ok {
 			cachedALPN = entry.Protocol
 			cacheHit = true
@@ -1608,7 +1619,7 @@ func buildSniffFirstStack(
 	// Step 5: cache the learned upstream pick. Single string per Resolved
 	// Decision #13 / User-Confirmed Decision #U2 — schema unchanged.
 	if cfg.ALPNCache != nil {
-		cacheKey := ALPNCacheKeyFromConfig(ut, cfg)
+		cacheKey := ALPNCacheKeyFromConfig(ctx, ut, cfg)
 		cfg.ALPNCache.Set(cacheKey, upstreamALPN)
 	}
 

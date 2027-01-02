@@ -253,6 +253,10 @@ type proxyStartResult struct {
 	// TransparentMode is "redirect" for a transparent listener, omitted
 	// for an explicit-proxy listener (USK-1316).
 	TransparentMode string `json:"transparent_mode,omitempty"`
+	// Warnings carries one-line notices about the start (USK-1124): a
+	// tls_fingerprint given here applies to this listener's traffic only,
+	// while resend and fuzz keep using the global value.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // registerProxyStart registers the proxy_start MCP tool.

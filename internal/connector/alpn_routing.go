@@ -29,6 +29,7 @@
 package connector
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -228,7 +229,7 @@ func canonicalRedialALPNOffer(clientALPN string) []string {
 // USK-1315: HostPort is the dial target and ServerName the TLS authority's
 // host, so two virtual hosts behind one IP:port learn their ALPN
 // independently.
-func ALPNCacheKeyFromConfig(ut UpstreamTarget, cfg *BuildConfig) ALPNCacheKey {
+func ALPNCacheKeyFromConfig(ctx context.Context, ut UpstreamTarget, cfg *BuildConfig) ALPNCacheKey {
 	key := ALPNCacheKey{
 		HostPort:    ut.Dial,
 		ServerName:  ut.tlsHost(),

@@ -387,6 +387,15 @@ type configureResult struct {
 	// TLSFingerprint is the current TLS fingerprint profile (set when changed).
 	TLSFingerprint *string `json:"tls_fingerprint,omitempty"`
 
+	// TLSFingerprintUnchangedListeners lists the running listeners whose
+	// own tls_fingerprint value kept them on that value when a name-less
+	// configure changed the global value (USK-1124).
+	TLSFingerprintUnchangedListeners []string `json:"tls_fingerprint_unchanged_listeners,omitempty"`
+
+	// Warnings carries one-line notices about the change (USK-1124), e.g.
+	// that a tls_fingerprint set with name applies only to that listener.
+	Warnings []string `json:"warnings,omitempty"`
+
 	// Budget summarizes the current budget state (set when changed).
 	Budget *configureBudgetResult `json:"budget,omitempty"`
 

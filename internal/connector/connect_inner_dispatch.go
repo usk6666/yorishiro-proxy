@@ -162,7 +162,7 @@ func BuildPlainH2CStack(
 	// USK-871: construct upstream first so we can sniff its
 	// SETTINGS_ENABLE_CONNECT_PROTOCOL value before building the
 	// client-facing ServerRole, mirroring it into our advertise.
-	upstreamLayer, err := newPlainH2CUpstreamLayer(upstreamConn, connID, target, cfg)
+	upstreamLayer, err := newPlainH2CUpstreamLayer(ctx, upstreamConn, connID, target, cfg)
 	if err != nil {
 		// http2.New already closed upstreamConn on failure; close the
 		// client conn to release resources.
@@ -190,7 +190,7 @@ func BuildPlainH2CStack(
 // preface goes out at construction). Its scheme "http" is what
 // RedialUpstreamH2 keys on to redial plain h2c (USK-1383). On error
 // http2.New has already closed upstreamConn.
-func newPlainH2CUpstreamLayer(upstreamConn net.Conn, connID, target string, cfg *BuildConfig) (*http2.Layer, error) {
+func newPlainH2CUpstreamLayer(ctx context.Context, upstreamConn net.Conn, connID, target string, cfg *BuildConfig) (*http2.Layer, error) {
 	upstreamEnvCtx := WithUpstreamPeer(envelope.EnvelopeContext{
 		ConnID:     connID,
 		TargetHost: target,

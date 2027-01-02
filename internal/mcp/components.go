@@ -191,6 +191,20 @@ type proxyManager interface {
 	// substitute the "none" boot default — empty is the canonical "no
 	// fingerprint configured" sentinel.
 	TLSFingerprint() string
+	// SetTLSFingerprintForListener installs the named listener's own
+	// tls_fingerprint identity (USK-1124). The MCP layer validates and
+	// lowercases the value first. Empty clears the listener's own value so
+	// the global value applies to it again. An empty name is treated as
+	// DefaultListenerName.
+	SetTLSFingerprintForListener(name, identity string)
+	// ClearTLSFingerprintForListener removes the named listener's own
+	// tls_fingerprint value (USK-1124). Equivalent to
+	// SetTLSFingerprintForListener(name, "").
+	ClearTLSFingerprintForListener(name string)
+	// TLSFingerprintForListener returns the named listener's own
+	// tls_fingerprint value and whether one is set (USK-1124). It does not
+	// fall back to the global value.
+	TLSFingerprintForListener(name string) (string, bool)
 	// SetMaxConcurrentStreams installs a runtime override for the
 	// HTTP/2 SETTINGS_MAX_CONCURRENT_STREAMS advertised to clients on
 	// the inbound (ServerRole) Layer (USK-862). Next-connection
@@ -324,6 +338,9 @@ type ListenerStatus struct {
 	UpstreamProxyTemplate       string `json:"upstream_proxy_template,omitempty"`
 	UpstreamProxyRotationPolicy string `json:"upstream_proxy_rotation_policy,omitempty"`
 	TransparentMode             string `json:"transparent_mode,omitempty"`
+	// TLSFingerprint is the listener's effective tls_fingerprint identity
+	// (USK-1124): its own value when set, else the global value, else "none".
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 }
 
 // managerIsNil reports whether m is either a nil interface or wraps a
@@ -368,6 +385,7 @@ func listenerStatuses(m proxyManager) []ListenerStatus {
 				UpstreamProxyTemplate:       s.UpstreamProxyTemplate,
 				UpstreamProxyRotationPolicy: s.UpstreamProxyRotationPolicy,
 				TransparentMode:             s.TransparentMode,
+				TLSFingerprint:              s.TLSFingerprint,
 			}
 		}
 		return out

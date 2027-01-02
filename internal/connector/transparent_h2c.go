@@ -158,7 +158,7 @@ func (h *TransparentHandler) handleH2C(ctx context.Context, pc *PeekConn, dst ne
 	}
 	defer h.forgetDial(up)
 
-	upstreamLayer, err := newPlainH2CUpstreamLayer(up, connID, target, bc)
+	upstreamLayer, err := newPlainH2CUpstreamLayer(ctx, up, connID, target, bc)
 	if err != nil {
 		logger.Warn("transparent h2c stack build failed", "error", err)
 		_ = clientLayer.Close()

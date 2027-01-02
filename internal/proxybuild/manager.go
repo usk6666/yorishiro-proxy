@@ -526,6 +526,10 @@ type ListenerStatus struct {
 	// TransparentMode is the listener's transparent mode ("redirect"),
 	// empty for an explicit-proxy listener (USK-1316).
 	TransparentMode string `json:"transparent_mode,omitempty"`
+	// TLSFingerprint is the fingerprint identity the listener's upstream
+	// connections use (USK-1124): its own value when it has one, the
+	// global value otherwise. Empty when no BuildConfig is bound.
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 }
 
 // ListenerOptions carries per-listener settings for StartNamedWithOptions
@@ -1092,6 +1096,29 @@ func (m *Manager) SetTLSFingerprint(profile string) {
 		return
 	}
 	bc.SetTLSFingerprint(profile)
+}
+
+// SetTLSFingerprintForListener sets the named listener's own fingerprint
+// identity on the bound BuildConfig (USK-1124), so connections accepted on
+// that listener dial with it while the other listeners keep theirs. The
+// MCP layer validates the value first. An empty identity is
+// ClearTLSFingerprintForListener; an empty name is DefaultListenerName.
+// No-op when no BuildConfig is bound.
+func (m *Manager) SetTLSFingerprintForListener(name, identity string) {
+	// Scaffolding (USK-1124 red commit): no behavior yet.
+}
+
+// ClearTLSFingerprintForListener removes the named listener's own
+// fingerprint so it follows the global value again (USK-1124).
+func (m *Manager) ClearTLSFingerprintForListener(name string) {
+	m.SetTLSFingerprintForListener(name, "")
+}
+
+// TLSFingerprintForListener returns the named listener's own fingerprint
+// identity and true, or "" and false when the listener follows the global
+// value or no BuildConfig is bound (USK-1124).
+func (m *Manager) TLSFingerprintForListener(name string) (string, bool) {
+	return "", false
 }
 
 // SetMaxConcurrentStreams installs a runtime override for the HTTP/2

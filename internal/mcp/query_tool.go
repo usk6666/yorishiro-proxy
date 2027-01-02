@@ -2325,6 +2325,11 @@ type queryListenerStatusEntry struct {
 	UpstreamProxyRotationPolicy string `json:"upstream_proxy_rotation_policy,omitempty"`
 	// TransparentMode is "redirect" for a transparent listener (USK-1316).
 	TransparentMode string `json:"transparent_mode,omitempty"`
+	// TLSFingerprint is the tls_fingerprint this listener's upstream dials
+	// use (USK-1124): the listener's own value when proxy_start or configure
+	// with name set one, else the global value. The top-level
+	// tls_fingerprint stays the global value, which resend and fuzz use.
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 }
 
 // queryStatusResult is the response for the status resource.
@@ -2451,6 +2456,7 @@ func (s *Server) populateManagerStatus(result *queryStatusResult) {
 				UpstreamProxyTemplate:       connector.RedactProxyURL(st.UpstreamProxyTemplate),
 				UpstreamProxyRotationPolicy: st.UpstreamProxyRotationPolicy,
 				TransparentMode:             st.TransparentMode,
+				TLSFingerprint:              st.TLSFingerprint,
 			}
 			result.Listeners = append(result.Listeners, entry)
 		}
