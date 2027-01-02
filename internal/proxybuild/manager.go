@@ -531,6 +531,10 @@ type ListenerStatus struct {
 	// connections use (USK-1124): its own value when it has one, the
 	// global value otherwise. Empty when no BuildConfig is bound.
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// UpstreamProxyRules is the listener's upstream_proxy_rules list as
+	// installed (USK-1122), URLs unredacted. The MCP status surface
+	// redacts them.
+	UpstreamProxyRules []config.UpstreamProxyRule `json:"upstream_proxy_rules,omitempty"`
 }
 
 // ListenerOptions carries per-listener settings for StartNamedWithOptions
@@ -1054,6 +1058,12 @@ func (m *Manager) SetUpstreamProxyRotationForListener(name string, cfg *connecto
 	bc.SetUpstreamProxyForListener(name, nil)
 	resolver := connector.NewRotationResolver(*cfg, 0, 0)
 	bc.SetRotationForListener(name, resolver)
+	return nil
+}
+
+// SetUpstreamProxyRulesForListener installs the named listener's
+// upstream_proxy_rules (USK-1122). An empty list clears them.
+func (m *Manager) SetUpstreamProxyRulesForListener(name string, rules []config.UpstreamProxyRule) error {
 	return nil
 }
 

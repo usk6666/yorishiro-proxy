@@ -78,6 +78,13 @@ type proxyStartInput struct {
 	// over HTTP_PROXY/HTTPS_PROXY environment variables.
 	UpstreamProxy any `json:"upstream_proxy,omitempty" jsonschema:"upstream proxy: literal URL string (http://host:port or socks5://host:port) OR object {url|url_template, rotation:{policy: per_request|per_connection|per_target_host|sticky}} for per-listener rotation (USK-959)"`
 
+	// UpstreamProxyRules picks the upstream proxy per dial target host for
+	// this listener (USK-1122). The first matching rule decides; a target
+	// no rule matches follows upstream_proxy. Omitted inherits the
+	// config-file upstream_proxy_rules (none when absent); an empty list
+	// sets none.
+	UpstreamProxyRules []config.UpstreamProxyRule `json:"upstream_proxy_rules,omitempty" jsonschema:"per-destination upstream proxy for this listener: ordered list of {hosts:[pattern...], upstream_proxy:{url}|{url_template, rotation:{policy}} | direct:true}; the first rule whose hosts match the dial target host decides, unmatched targets follow upstream_proxy. Pattern: hostname or IP (exact) or *.domain (any subdomain depth, not domain itself, never an IP). Not used by resend / fuzz. Full reference: call docs(topic=\"proxy_start\")"`
+
 	// TLSPassthrough is a list of domain patterns that should bypass TLS interception.
 	// Supported formats: exact match ("example.com") or wildcard ("*.example.com").
 	// If omitted, no domains are passed through (all TLS is intercepted).

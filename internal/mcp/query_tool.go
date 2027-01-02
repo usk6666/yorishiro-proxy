@@ -2330,6 +2330,20 @@ type queryListenerStatusEntry struct {
 	// with name set one, else the global value. The top-level
 	// tls_fingerprint stays the global value, which resend and fuzz use.
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// UpstreamProxyRules is the listener's upstream_proxy_rules (USK-1122),
+	// with every URL and template redacted.
+	UpstreamProxyRules []queryUpstreamProxyRuleEntry `json:"upstream_proxy_rules,omitempty"`
+}
+
+// queryUpstreamProxyRuleEntry is one upstream_proxy_rules entry as the
+// status resource reports it (USK-1122). Exactly one of UpstreamProxy,
+// UpstreamProxyTemplate and Direct is set.
+type queryUpstreamProxyRuleEntry struct {
+	Hosts                       []string `json:"hosts"`
+	UpstreamProxy               string   `json:"upstream_proxy,omitempty"`
+	UpstreamProxyTemplate       string   `json:"upstream_proxy_template,omitempty"`
+	UpstreamProxyRotationPolicy string   `json:"upstream_proxy_rotation_policy,omitempty"`
+	Direct                      bool     `json:"direct,omitempty"`
 }
 
 // queryStatusResult is the response for the status resource.
