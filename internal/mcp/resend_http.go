@@ -136,7 +136,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	}
 	msg := env.Message.(*envelope.HTTPMessage)
 
-	addr, useTLS, sni, err := resolveResendHTTPDial(msg, input.OverrideHost)
+	addr, useTLS, sni, err := resolveResendHTTPDial(msg, input.OverrideHost, meta.TLSUpgraded)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -207,7 +207,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	// before the MCP result returns.
 	finalizeResendStream(ctx, s.flowStore.store, streamID, input.Tag, err)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resend_http: %w", err)
+		return nil, nil, wrapResendHTTPRunError(meta, err)
 	}
 
 	duration := time.Since(start)

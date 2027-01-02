@@ -228,7 +228,7 @@ func (s *Server) buildFuzzHTTPPlan(ctx context.Context, input *fuzzHTTPInput) (*
 		return nil, fmt.Errorf("fuzz_http: base envelope has %T, expected *HTTPMessage", baseEnv.Message)
 	}
 
-	addr, useTLS, sni, err := resolveResendHTTPDial(baseMsg, input.OverrideHost)
+	addr, useTLS, sni, err := resolveResendHTTPDial(baseMsg, input.OverrideHost, meta.TLSUpgraded)
 	if err != nil {
 		return nil, err
 	}

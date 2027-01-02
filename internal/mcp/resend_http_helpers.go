@@ -299,6 +299,19 @@ type resendHTTPEnvelopeMeta struct {
 	// Warnings are operator-visible notes about the built request (e.g.
 	// the inherited request body was truncated at record time; USK-1400).
 	Warnings []string
+	// DialWarnings are operator-visible notes about where the dial
+	// decision came from (USK-1064). They are kept apart from Warnings so
+	// fuzz_http can drop the USK-1400 truncation note for a body position
+	// without dropping these.
+	DialWarnings []string
+	// TLSUpgraded reports that the dial uses TLS although the resolved
+	// scheme is not https, because the recorded stream's upstream leg was
+	// observed as TLS (USK-1064). resolveResendHTTPDial takes it as input.
+	TLSUpgraded bool
+	// DeclaredScheme and ObservedUpstreamTLSVersion are the two facts the
+	// upgrade reconciled; wrapResendHTTPRunError names them on failure.
+	DeclaredScheme             string
+	ObservedUpstreamTLSVersion string
 }
 
 // resendHTTPTruncatedWarningPrefix is the stable part of the warning
@@ -498,6 +511,10 @@ type resendHTTPBaseFields struct {
 	// rawBodyCut is true when the recorded raw body was cut at a cap;
 	// the replay envelope then re-frames with Content-Length = len(body).
 	rawBodyCut bool
+	// observedUpstreamTLSVersion is the recorded Stream's
+	// ConnInfo.TLSVersion ("" when ConnInfo is absent): the TLS version
+	// the proxy itself observed on the upstream leg (USK-1064).
+	observedUpstreamTLSVersion string
 }
 
 // buildResendHTTPReplayEnvelope applies the caller's overrides to the
@@ -818,7 +835,7 @@ func flowMapToSortedHTTPHeaders(headers map[string][]string) []envelope.KeyValue
 // SNI server name from the synthesised HTTPMessage and the optional
 // override_host. override_host wins for the dial target while the request's
 // :authority stays untouched (the smuggling / wrong-server-routing pattern).
-func resolveResendHTTPDial(msg *envelope.HTTPMessage, overrideHost string) (addr string, useTLS bool, sni string, err error) {
+func resolveResendHTTPDial(msg *envelope.HTTPMessage, overrideHost string, tlsUpgraded bool) (addr string, useTLS bool, sni string, err error) {
 	if msg.Authority == "" {
 		return "", false, "", errors.New("resend_http: authority is empty")
 	}
@@ -837,6 +854,12 @@ func resolveResendHTTPDial(msg *envelope.HTTPMessage, overrideHost string) (addr
 		return "", false, "", fmt.Errorf("resend_http: %w", err)
 	}
 	return addr, useTLS, sni, nil
+}
+
+// wrapResendHTTPRunError applies the tool's error prefix to a failure
+// from runResendHTTP.
+func wrapResendHTTPRunError(meta resendHTTPEnvelopeMeta, err error) error {
+	return fmt.Errorf("resend_http: %w", err)
 }
 
 // resolveDialAuthority derives the (host:port, sni) dial pair from an

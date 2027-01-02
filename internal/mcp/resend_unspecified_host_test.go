@@ -159,7 +159,7 @@ func TestScopeHelpers_UnspecifiedHostBlocked(t *testing.T) {
 	// fuzz_http's plan check shares checkResendHTTPScopeHostHeaders; the
 	// unbracketed "::" authority dials [::]:80 with no override_host.
 	msg := &envelope.HTTPMessage{Method: "GET", Scheme: "http", Authority: "::", Path: "/"}
-	addr, _, _, err := resolveResendHTTPDial(msg, "")
+	addr, _, _, err := resolveResendHTTPDial(msg, "", false)
 	if err != nil {
 		t.Fatalf("resolveResendHTTPDial: %v", err)
 	}

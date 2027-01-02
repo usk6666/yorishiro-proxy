@@ -67,6 +67,13 @@ func waitForWirePathFlow(t *testing.T, h *mcptest.Harness, substr string, exclud
 // the path from a *url.URL). Returns the response :status.
 func h2RawGET(t *testing.T, proxyAddr, target, wirePathWithQuery string) string {
 	t.Helper()
+	return h2RawGETScheme(t, proxyAddr, target, "https", wirePathWithQuery)
+}
+
+// h2RawGETScheme is h2RawGET with the :scheme value written as given —
+// the TLS leg does not stop a client from declaring another one.
+func h2RawGETScheme(t *testing.T, proxyAddr, target, scheme, wirePathWithQuery string) string {
+	t.Helper()
 	raw, err := fpDialCONNECTTunnel(proxyAddr, target)
 	if err != nil {
 		t.Fatalf("CONNECT tunnel: %v", err)
@@ -97,7 +104,7 @@ func h2RawGET(t *testing.T, proxyAddr, target, wirePathWithQuery string) string 
 	enc := hpack.NewEncoder(&hb)
 	for _, f := range []hpack.HeaderField{
 		{Name: ":method", Value: "GET"},
-		{Name: ":scheme", Value: "https"},
+		{Name: ":scheme", Value: scheme},
 		{Name: ":authority", Value: target},
 		{Name: ":path", Value: wirePathWithQuery},
 	} {

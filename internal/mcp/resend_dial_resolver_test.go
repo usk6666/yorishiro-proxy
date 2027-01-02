@@ -24,7 +24,7 @@ func TestResendDialResolvers_MultiColonAuthority(t *testing.T) {
 
 	resolvers := map[string]func(string) (string, error){
 		"resend_http": func(a string) (string, error) {
-			addr, _, _, err := resolveResendHTTPDial(&envelope.HTTPMessage{Scheme: "http", Authority: a}, "")
+			addr, _, _, err := resolveResendHTTPDial(&envelope.HTTPMessage{Scheme: "http", Authority: a}, "", false)
 			return addr, err
 		},
 		"resend_ws": func(a string) (string, error) {
