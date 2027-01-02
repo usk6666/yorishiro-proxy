@@ -140,7 +140,7 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.checkResendHTTPScope(env, addr, input.OverrideHost); err != nil {
+	if err := s.checkResendHTTPScope(env, addr, input.OverrideHost, useTLS); err != nil {
 		return nil, nil, err
 	}
 	if v := s.checkSafetyInput(msg.Body, resendHTTPRequestURL(msg), msg.Headers); v != nil {
@@ -212,6 +212,9 @@ func (s *Server) handleResendHTTP(ctx context.Context, _ *gomcp.CallToolRequest,
 
 	duration := time.Since(start)
 	result := s.formatResendHTTPResult(streamID, respEnv, input.Tag, duration)
-	result.Warnings = append(meta.Warnings, resendHTTPResponseTruncatedWarnings(respEnv)...)
+	var warnings []string
+	warnings = append(warnings, meta.DialWarnings...)
+	warnings = append(warnings, meta.Warnings...)
+	result.Warnings = append(warnings, resendHTTPResponseTruncatedWarnings(respEnv)...)
 	return nil, result, nil
 }
