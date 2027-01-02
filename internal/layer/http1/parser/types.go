@@ -78,6 +78,16 @@ const (
 	// and are forwarded as received. Detail is "N CR/LF bytes before the
 	// request line".
 	AnomalyLeadingEmptyLines AnomalyType = "LeadingEmptyLines"
+	// AnomalyRequestLineWhitespace indicates that the request line was not
+	// three parts joined by single SP bytes: it began with whitespace, or a
+	// separator was HTAB, VT, FF, a bare CR or a run of several such bytes.
+	// RFC 9112 §3 lets a recipient split the request line on any of them,
+	// and lenient servers do; the parser reads the line the same way, so
+	// Method / RequestURI / Proto are the parts such a server acts on. The
+	// line is kept verbatim in WireHead / RawBytes and forwarded as
+	// received unless an edit rebuilds it. Detail names what was seen
+	// (e.g. "HTAB separator", "leading whitespace", "repeated separator").
+	AnomalyRequestLineWhitespace AnomalyType = "RequestLineWhitespace"
 )
 
 // TrailerProvider is implemented by body readers that parse chunked trailers

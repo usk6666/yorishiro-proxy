@@ -77,6 +77,14 @@ const (
 	// forwarded as received. Detail is "N CR/LF bytes before the request
 	// line".
 	AnomalyLeadingEmptyLines AnomalyType = "LeadingEmptyLines"
+	// AnomalyRequestLineWhitespace indicates that the HTTP/1.x request line
+	// began with whitespace or separated its parts with something other
+	// than one SP (HTAB, VT, FF, bare CR, or a run of them). RFC 9112 §3
+	// lets a recipient split on that whitespace; the parser did, so
+	// Method / Path are the parts a lenient server acts on. Envelope.Raw
+	// keeps the line as received, and it was forwarded as received unless
+	// an edit rebuilt it. Detail names what was seen.
+	AnomalyRequestLineWhitespace AnomalyType = "RequestLineWhitespace"
 	// AnomalyBodyTooLarge indicates that a message body which had to be
 	// buffered whole exceeded max_body_size, so the body held is its
 	// leading max_body_size bytes only (USK-1422). Detail is
