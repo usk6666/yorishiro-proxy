@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -132,6 +133,38 @@ func TestProxyStart_UpstreamProxyRules_Invalid(t *testing.T) {
 				t.Errorf("ListenerCount = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// recordingUpstreamProxySetter counts SetUpstreamProxy calls, which only
+// the post-start settings reset makes during proxy_start.
+type recordingUpstreamProxySetter struct{ calls int }
+
+func (r *recordingUpstreamProxySetter) SetUpstreamProxy(*url.URL) { r.calls++ }
+
+// TestProxyStart_UpstreamProxyRules_InvalidRejectedBeforeStart checks an
+// invalid list fails the call before the listener starts: the post-start
+// reset never runs, so the global upstream proxy setters are untouched.
+func TestProxyStart_UpstreamProxyRules_InvalidRejectedBeforeStart(t *testing.T) {
+	manager := newTestProxybuildManager(t)
+	setter := &recordingUpstreamProxySetter{}
+	cs := setupTLSFingerprintTestSession(t, nil, manager, &mockTLSFingerprintSetter{}, WithUpstreamProxySetter(setter))
+
+	result, err := callProxyStart(t, cs, map[string]any{
+		"listen_addr":          "127.0.0.1:0",
+		"upstream_proxy_rules": []any{map[string]any{"hosts": []any{"a.example"}}},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("proxy_start accepted invalid upstream_proxy_rules")
+	}
+	if n := manager.ListenerCount(); n != 0 {
+		t.Errorf("ListenerCount = %d, want 0", n)
+	}
+	if setter.calls != 0 {
+		t.Errorf("SetUpstreamProxy called %d times by the rejected call, want 0 (the post-start reset must not have run)", setter.calls)
 	}
 }
 

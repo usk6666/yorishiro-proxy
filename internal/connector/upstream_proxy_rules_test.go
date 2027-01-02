@@ -71,6 +71,22 @@ func TestUpstreamProxyRules_WildcardAnyDepth(t *testing.T) {
 	}
 }
 
+// TestUpstreamProxyRules_WildcardNeverNumericHost checks "*." never matches
+// a host whose last label is a number but which is not an address
+// (hostcanon.NumericUnparsable): a resolver may read it as an address.
+func TestUpstreamProxyRules_WildcardNeverNumericHost(t *testing.T) {
+	cfg := &BuildConfig{}
+	cfg.SetUpstreamProxyRulesForListener(rulesTestListener, mustCompileRules(t, []config.UpstreamProxyRule{
+		ruleURL([]string{"*.foo.123", "*.bar.0x1f"}, "http://p1.example:8080"),
+	}))
+	ctx := listenerCtx(rulesTestListener)
+	for _, target := range []string{"x.foo.123:443", "y.x.foo.123:443", "x.bar.0x1f:443", "X.BAR.0X1F:443"} {
+		if got := resolveFor(t, cfg, ctx, target); got != "" {
+			t.Errorf("target %q: upstream = %q, want direct (no rule matches a numeric host)", target, got)
+		}
+	}
+}
+
 // TestUpstreamProxyRules_ExactHostAndIP covers exact patterns: the host is
 // compared in the dial-equivalent form and the port is ignored.
 func TestUpstreamProxyRules_ExactHostAndIP(t *testing.T) {
