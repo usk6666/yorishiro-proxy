@@ -233,5 +233,6 @@ func (s *Server) handleFuzzWS(ctx context.Context, _ *gomcp.CallToolRequest, inp
 		Variants:          rows,
 		DurationMs:        duration.Milliseconds(),
 		Tag:               input.Tag,
+		Warnings:          plan.base.warnings,
 	}, nil
 }

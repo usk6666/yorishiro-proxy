@@ -245,6 +245,9 @@ func (s *Server) buildResendWSPlan(ctx context.Context, input *resendWSInput) (*
 		dialAuthority = input.TargetAddr
 	}
 	plan.useTLS = scheme == "wss"
+	// Before the dial target is resolved, so an upgraded dial takes the
+	// TLS default port (443) when the authority carries none.
+	applyResendWSDialGroundTruth(ctx, input, plan, scheme, authority)
 	plan.dialAddr, plan.sni, err = resolveResendWSDialTarget(dialAuthority, plan.useTLS)
 	if err != nil {
 		return nil, err
@@ -276,6 +279,15 @@ func (s *Server) resolveResendWSAddress(ctx context.Context, input *resendWSInpu
 		}
 		scheme, authority, upgradePath, rawQuery = mergeResendWSURL(sendFlow.URL, scheme, authority, upgradePath, rawQuery)
 		plan.upgradeHeaders = flowMapToKeyValues(sendFlow.Headers)
+		// USK-1065: the inputs of applyResendWSDialGroundTruth, read
+		// from the recording before any fallback fills the scheme.
+		plan.recordedHTTPVersion = sendFlow.HTTPVersion
+		if sendFlow.URL != nil {
+			plan.declaredScheme = sendFlow.URL.Scheme
+		}
+		if stream.ConnInfo != nil {
+			plan.observedUpstreamTLSVersion = stream.ConnInfo.TLSVersion
+		}
 		if recvFlow != nil {
 			plan.extensionHeader = firstFlowHeaderValue(recvFlow.Headers, "Sec-WebSocket-Extensions")
 		}
@@ -435,10 +447,103 @@ func resolveResendWSDialTarget(authority string, useTLS bool) (addr, sni string,
 	return addr, sni, nil
 }
 
+// applyResendWSDialGroundTruth is USK-1065, the WebSocket twin of
+// resend_grpc's applyResendGRPCDialGroundTruth (USK-1056) and resend_http's
+// applyResendHTTPDialGroundTruth (USK-1064). It runs only on the flow_id
+// path: without a recording there is nothing to reconcile. scheme and
+// authority are the resolved values buildResendWSPlan dials from.
+//
+// The scheme a flow_id resend recovers is ground truth on an HTTP/1.1
+// WebSocket flow — the HTTP/1 Layer stamps it from its own config — but
+// client-declared on a WebSocket-over-HTTP/2 flow (RFC 8441 extended
+// CONNECT): the h2 assembler records `:scheme` verbatim, so a TLS stream
+// that declared `:scheme: http` (or omitted it) would be replayed in
+// cleartext on port 80, recorded Cookie / Authorization included. The
+// second, independently recorded source is Stream.ConnInfo.TLSVersion. It
+// is used as a one-sided oracle:
+//
+//   - Upgrade only. An observed TLS version turns a ws dial into a TLS
+//     dial; its absence is never evidence of cleartext, and a wss
+//     recording stays on TLS.
+//   - HTTP/2 origin only, decided on the recorded Flow.HTTPVersion ("h2"
+//     or "h2c"; h2 vs h2c is itself derived from the declared :scheme).
+//     An HTTP/1.1, empty or unknown version is not upgraded.
+//   - The caller's word wins: an explicit scheme (the escape hatch is
+//     scheme "ws") disables it. An explicit target_addr does not: it
+//     moves the dial, not its transport.
+//   - Only the transport changes: plan.useTLS, and the default dial port
+//     derived from it. The scheme, the authority, plan.upgradeURL (whose
+//     Scheme stays the declared one), the Host header and the recorded
+//     Flow / Stream are never rewritten (MITM Principle 1). The ALPN of
+//     the upgraded dial stays http/1.1 (dialResendWSUpstream).
+//
+// Known false positive, as for USK-1056 / USK-1064: a tcp_forwards h2
+// listener with tls:false and upstream_tls:true records h2c with a TLS
+// observation; the upgraded dial then goes TLS to the client-written
+// authority and fails at the handshake, and wrapResendWSRunError names
+// the escape hatch.
+//
+// Separately, without target_addr the dial target is the recorded
+// authority, which is client-declared on every HTTP version; the caller is
+// told so.
+func applyResendWSDialGroundTruth(ctx context.Context, input *resendWSInput, plan *resendWSPlan, scheme, authority string) {
+	if input.FlowID == "" {
+		return
+	}
+	if resendWSUpgradeEligible(input, plan, scheme) {
+		plan.useTLS = true
+		plan.tlsUpgradedFromObservation = true
+		// %q on both recorded strings: ConnInfo.TLSVersion is copied
+		// verbatim by manage import_flows, and warnings[] reaches the AI
+		// agent without the Output Filter (CWE-117).
+		plan.warnings = append(plan.warnings, fmt.Sprintf("resend_ws: the recorded flow declares scheme %q, but the proxy observed %q on that stream's connection; dialling with TLS. Pass scheme=\"ws\" to force a cleartext replay.",
+			plan.declaredScheme, plan.observedUpstreamTLSVersion))
+		slog.WarnContext(ctx, "resend_ws: upgrading resend dial to TLS from observed transport",
+			"flow_id", input.FlowID,
+			"declared_scheme", plan.declaredScheme,
+			"observed_tls_version", plan.observedUpstreamTLSVersion,
+			"authority", authority,
+		)
+	}
+	if input.TargetAddr == "" {
+		// Normal operation, so Debug (Log Level Guidelines); the caller,
+		// who can pass target_addr, is told through warnings[].
+		plan.warnings = append(plan.warnings, fmt.Sprintf("resend_ws: the dial target was derived from the recorded flow's client-declared authority (%q); no recorded field pins the address the proxy originally connected to. Pass target_addr to control the dial explicitly.",
+			authority))
+		slog.DebugContext(ctx, "resend_ws: dial target derived from client-declared authority",
+			"flow_id", input.FlowID,
+			"authority", authority,
+		)
+	}
+}
+
+// resendWSUpgradeEligible is the USK-1065 upgrade condition; see
+// applyResendWSDialGroundTruth.
+func resendWSUpgradeEligible(input *resendWSInput, plan *resendWSPlan, scheme string) bool {
+	if input.Scheme != "" || scheme == "wss" || plan.observedUpstreamTLSVersion == "" {
+		return false
+	}
+	switch strings.ToLower(plan.recordedHTTPVersion) {
+	case envelope.HTTPVersionH2, envelope.HTTPVersionH2C:
+		return true
+	}
+	return false
+}
+
 // wrapResendWSRunError applies the tool's error prefix to a failure from
-// runResendWS.
-func wrapResendWSRunError(_ *resendWSPlan, err error) error {
-	return fmt.Errorf("resend_ws: %w", err)
+// runResendWS and — only when USK-1065 upgraded the dial to TLS — names
+// that decision and the escape hatch out of it. The warnings in the plan
+// reach the caller only through a successful result, so without this a
+// failed upgraded dial (the accepted tcp_forwards false positive, see
+// applyResendWSDialGroundTruth) would surface as a bare handshake error.
+// The non-upgraded wrap is byte-identical to the previous text; the
+// recorded strings are %q-quoted as in the warning.
+func wrapResendWSRunError(plan *resendWSPlan, err error) error {
+	if plan == nil || !plan.tlsUpgradedFromObservation {
+		return fmt.Errorf("resend_ws: %w", err)
+	}
+	return fmt.Errorf("resend_ws: %w (the dial was upgraded to TLS because the proxy observed %q on the recorded stream while its scheme was %q; pass scheme=\"ws\" to force a cleartext replay)",
+		err, plan.observedUpstreamTLSVersion, plan.declaredScheme)
 }
 
 // resendWSUpgradeURL builds the canonical *url.URL used for scope and
@@ -493,12 +598,27 @@ func resendWSUpgradeURL(scheme, authority, path, rawQuery string) *url.URL {
 // a port-scoped deny matches on the dial port too, and every
 // comma-separated part is deny-checked. fuzz_ws reaches this for its base
 // plan and for every variant.
+//
+// USK-1065: as on resend_http (USK-1064), the canonical leg keeps the
+// declared scheme (plan.upgradeURL.Scheme), while the wire legs — the dial
+// address and the Host value — are judged on the transport scheme, https
+// when the plan dials TLS, because `schemes` is a transport-confidentiality
+// predicate (RFC-001 §3.8). The two differ only when
+// applyResendWSDialGroundTruth upgraded the dial; both must pass, and the
+// dial-address leg then runs even when dialAddr equals the canonical
+// authority. A non-upgraded plan judges every leg on the canonical scheme,
+// exactly as before. resend_grpc deliberately differs: its override leg
+// follows the plan's scheme (see checkResendGRPCScope).
 func (s *Server) checkResendWSScope(plan *resendWSPlan) error {
 	if err := s.checkTargetScopeURL(plan.upgradeURL); err != nil {
 		return err
 	}
-	scheme := strings.ToLower(plan.upgradeURL.Scheme)
-	if plan.dialAddr != plan.upgradeURL.Host {
+	canonical := strings.ToLower(plan.upgradeURL.Scheme)
+	scheme := canonical
+	if plan.useTLS {
+		scheme = "https"
+	}
+	if plan.dialAddr != plan.upgradeURL.Host || scheme != canonical {
 		if err := s.checkTargetScopeAddr(scheme, plan.dialAddr); err != nil {
 			return err
 		}

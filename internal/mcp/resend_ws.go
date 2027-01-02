@@ -182,9 +182,11 @@ func (s *Server) handleResendWS(ctx context.Context, _ *gomcp.CallToolRequest, i
 	// before the MCP result returns.
 	finalizeResendStream(ctx, s.flowStore.store, sendEnv.StreamID, input.Tag, err)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resend_ws: %w", err)
+		return nil, nil, wrapResendWSRunError(plan, err)
 	}
 
 	duration := time.Since(start)
-	return nil, s.formatResendWSResult(sendEnv.StreamID, respEnv, input.Tag, duration), nil
+	result := s.formatResendWSResult(sendEnv.StreamID, respEnv, input.Tag, duration)
+	result.Warnings = plan.warnings
+	return nil, result, nil
 }
