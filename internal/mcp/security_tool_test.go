@@ -1232,7 +1232,7 @@ func TestSecurity_NoPolicyBackwardCompat(t *testing.T) {
 }
 
 // TestMatchHostnameLocal was removed with matchHostnameLocal (USK-1129):
-// test_target now uses connector.MatchTargetRule, whose hostname matching is
+// test_target now uses connector.MatchTargetDenyRule / MatchTargetAllowRule, whose hostname matching is
 // covered in internal/connector (scope_test.go, scope_rule_forms_test.go).
 
 func TestTargetDefaultPort(t *testing.T) {

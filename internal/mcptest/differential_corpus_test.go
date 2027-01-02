@@ -30,6 +30,8 @@ var diffCorpusRequiredNames = []string{
 	"request-chunked-last-00-trailers",
 	// Chunk data ending in line bytes, still followed by CRLF (USK-1509).
 	"chunked-data-line-bytes", "request-chunked-data-line-bytes",
+	// Chunk-size line at the parser's maximum length (USK-1550).
+	"chunked-size-line-4096", "request-chunked-size-line-4096",
 }
 
 func TestDifferentialHTTP1Corpus_HasRequiredCases(t *testing.T) {
@@ -113,6 +115,19 @@ func TestDifferentialHTTP1Corpus_CasesHaveTheirProperty(t *testing.T) {
 			case c.Name == "chunked-data-line-bytes":
 				diffWantChunked(t, c.Name, m)
 				diffWantChunkDataLineBytes(t, m.Body)
+			case c.Name == "chunked-size-line-4096" || c.Name == "request-chunked-size-line-4096":
+				wm := m
+				if strings.HasPrefix(c.Name, "request-") {
+					rq, err := splitHTTP1Message(c.Spec().Request("127.0.0.1:1"))
+					if err != nil {
+						t.Fatalf("split request: %v", err)
+					}
+					wm = rq
+				}
+				if !singleChunked(wm.header("Transfer-Encoding")) {
+					t.Errorf("want Transfer-Encoding: chunked; headers %q", wm.Headers)
+				}
+				diffWantLongestChunkSizeLine(t, wm.Body, 4096)
 			case strings.HasPrefix(c.Name, "chunked-last-"):
 				diffWantChunked(t, c.Name, m)
 				diffWantLeadingZeroLastChunk(t, m.Body)
@@ -235,6 +250,33 @@ func diffDecodeChunks(t *testing.T, body []byte) (sizes []int, exts int, trailer
 		}
 		sizes = append(sizes, int(n))
 		rest = after[n+2:]
+	}
+}
+
+// diffWantLongestChunkSizeLine checks that the longest chunk-size line of
+// body, CRLF included, is want bytes (USK-1550).
+func diffWantLongestChunkSizeLine(t *testing.T, body []byte, want int) {
+	t.Helper()
+	longest := 0
+	rest := string(body)
+	for {
+		line, after, ok := strings.Cut(rest, "\r\n")
+		if !ok {
+			t.Fatalf("unterminated chunk size line in %.64q", rest)
+		}
+		longest = max(longest, len(line)+2)
+		sizeStr, _, _ := strings.Cut(line, ";")
+		n, err := strconv.ParseUint(strings.TrimSpace(sizeStr), 16, 31)
+		if err != nil {
+			t.Fatalf("chunk size %.64q: %v", line, err)
+		}
+		if n == 0 {
+			break
+		}
+		rest = after[n+2:]
+	}
+	if longest != want {
+		t.Errorf("longest chunk-size line = %d bytes including CRLF, want %d", longest, want)
 	}
 }
 

@@ -333,8 +333,9 @@ func (s *Server) handleTestTarget(params securityParams) (*gomcp.CallToolResult,
 
 // findMatchedRuleAndLayer identifies which rule caused the allow/deny decision
 // and which layer (policy or agent) made the decision. It applies the
-// engine's own predicate (connector.MatchTargetRule) so the reported rule
-// cannot drift from the one CheckTarget used.
+// engine's own predicates (connector.MatchTargetDenyRule for denies,
+// connector.MatchTargetAllowRule for allows) so the reported rule cannot
+// drift from the one CheckTarget used.
 // The reason string from CheckTarget is used to determine the layer when no
 // specific deny rule matched (i.e., "not in X allow list" cases).
 func findMatchedRuleAndLayer(ts *connector.TargetScope, u *url.URL, allowed bool, reason string) (*connector.TargetRule, string) {
@@ -350,18 +351,18 @@ func findMatchedRuleAndLayer(ts *connector.TargetScope, u *url.URL, allowed bool
 	scheme := strings.ToLower(u.Scheme)
 	hostname := u.Hostname()
 	port := targetDefaultPort(scheme, u.Port())
-	path := envelope.WirePath(u)
+	path := connector.URLScopePath(u)
 
 	// If denied, check policy denies first, then agent denies.
 	if !allowed {
 		for _, rule := range policyDenies {
-			if connector.MatchTargetRule(rule, scheme, hostname, port, path) {
+			if connector.MatchTargetDenyRule(rule, scheme, hostname, port, path) {
 				r := rule
 				return &r, "policy"
 			}
 		}
 		for _, rule := range agentDenies {
-			if connector.MatchTargetRule(rule, scheme, hostname, port, path) {
+			if connector.MatchTargetDenyRule(rule, scheme, hostname, port, path) {
 				r := rule
 				return &r, "agent"
 			}
@@ -374,7 +375,7 @@ func findMatchedRuleAndLayer(ts *connector.TargetScope, u *url.URL, allowed bool
 	// If allowed and there are agent allow rules, find the matching agent allow rule.
 	if len(agentAllows) > 0 {
 		for _, rule := range agentAllows {
-			if connector.MatchTargetRule(rule, scheme, hostname, port, path) {
+			if connector.MatchTargetAllowRule(rule, scheme, hostname, port, path) {
 				r := rule
 				return &r, "agent"
 			}
@@ -384,7 +385,7 @@ func findMatchedRuleAndLayer(ts *connector.TargetScope, u *url.URL, allowed bool
 	// If allowed and there are policy allow rules, find the matching policy allow rule.
 	if len(policyAllows) > 0 {
 		for _, rule := range policyAllows {
-			if connector.MatchTargetRule(rule, scheme, hostname, port, path) {
+			if connector.MatchTargetAllowRule(rule, scheme, hostname, port, path) {
 				r := rule
 				return &r, "policy"
 			}
