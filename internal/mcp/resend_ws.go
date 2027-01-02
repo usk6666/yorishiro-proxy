@@ -86,6 +86,9 @@ type resendWSResult struct {
 	CloseReason     string `json:"close_reason,omitempty"`
 	DurationMs      int64  `json:"duration_ms"`
 	Tag             string `json:"tag,omitempty"`
+
+	// Warnings tells the caller how the dial was derived (USK-1065).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // registerResendWS wires the resend_ws tool into the MCP server.

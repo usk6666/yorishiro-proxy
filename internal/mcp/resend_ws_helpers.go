@@ -210,6 +210,19 @@ type resendWSPlan struct {
 	closeCode   uint16
 	closeReason string
 	compressed  bool
+
+	// USK-1065 dial provenance (flow_id path only). recordedHTTPVersion is
+	// the recorded send Flow's HTTPVersion, declaredScheme its raw URL
+	// scheme (client-declared on a WebSocket-over-HTTP/2 flow), and
+	// observedUpstreamTLSVersion the recorded Stream's ConnInfo.TLSVersion.
+	// tlsUpgradedFromObservation reports that applyResendWSDialGroundTruth
+	// turned the dial into a TLS dial; warnings is what the caller is told
+	// about the dial.
+	recordedHTTPVersion        string
+	declaredScheme             string
+	observedUpstreamTLSVersion string
+	tlsUpgradedFromObservation bool
+	warnings                   []string
 }
 
 // buildResendWSPlan resolves the input into a fully-specified plan. When
@@ -420,6 +433,12 @@ func resolveResendWSDialTarget(authority string, useTLS bool) (addr, sni string,
 		return "", "", fmt.Errorf("resend_ws: %w", err)
 	}
 	return addr, sni, nil
+}
+
+// wrapResendWSRunError applies the tool's error prefix to a failure from
+// runResendWS.
+func wrapResendWSRunError(_ *resendWSPlan, err error) error {
+	return fmt.Errorf("resend_ws: %w", err)
 }
 
 // resendWSUpgradeURL builds the canonical *url.URL used for scope and
