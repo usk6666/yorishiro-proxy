@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/usk6666/yorishiro-proxy/internal/config"
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
 )
 
@@ -526,6 +527,10 @@ type ListenerStatus struct {
 	// TransparentMode is the listener's transparent mode ("redirect"),
 	// empty for an explicit-proxy listener (USK-1316).
 	TransparentMode string `json:"transparent_mode,omitempty"`
+	// TLSFingerprint is the fingerprint identity the listener's upstream
+	// connections use (USK-1124): its own value when it has one, the
+	// global value otherwise. Empty when no BuildConfig is bound.
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 }
 
 // ListenerOptions carries per-listener settings for StartNamedWithOptions
@@ -587,9 +592,25 @@ func (m *Manager) ListenerStatuses() []ListenerStatus {
 			status.UpstreamProxyTemplate = rot.Template
 			status.UpstreamProxyRotationPolicy = rot.Policy
 		}
+		if m.buildCfg != nil {
+			status.TLSFingerprint = listenerTLSFingerprint(m.buildCfg, name)
+		}
 		out = append(out, status)
 	}
 	return out
+}
+
+// listenerTLSFingerprint is the effective tls_fingerprint identity of the
+// named listener (USK-1124): its own value, else the global value, else
+// the "none" default. Lock order m.mu → bc mutexes, as everywhere.
+func listenerTLSFingerprint(bc *connector.BuildConfig, name string) string {
+	if v, ok := bc.TLSFingerprintForListener(name); ok {
+		return v
+	}
+	if v := bc.EffectiveTLSFingerprint(); v != "" {
+		return v
+	}
+	return config.DefaultTLSFingerprint
 }
 
 // ListenerCount returns the number of currently running listeners.
@@ -1092,6 +1113,43 @@ func (m *Manager) SetTLSFingerprint(profile string) {
 		return
 	}
 	bc.SetTLSFingerprint(profile)
+}
+
+// SetTLSFingerprintForListener sets the named listener's own fingerprint
+// identity on the bound BuildConfig (USK-1124), so connections accepted on
+// that listener dial with it while the other listeners keep theirs. The
+// MCP layer validates the value first. An empty identity is
+// ClearTLSFingerprintForListener; an empty name is DefaultListenerName.
+// No-op when no BuildConfig is bound.
+func (m *Manager) SetTLSFingerprintForListener(name, identity string) {
+	m.mu.Lock()
+	bc := m.buildCfg
+	m.mu.Unlock()
+
+	if bc == nil {
+		return
+	}
+	bc.SetTLSFingerprintForListener(name, identity)
+}
+
+// ClearTLSFingerprintForListener removes the named listener's own
+// fingerprint so it follows the global value again (USK-1124).
+func (m *Manager) ClearTLSFingerprintForListener(name string) {
+	m.SetTLSFingerprintForListener(name, "")
+}
+
+// TLSFingerprintForListener returns the named listener's own fingerprint
+// identity and true, or "" and false when the listener follows the global
+// value or no BuildConfig is bound (USK-1124).
+func (m *Manager) TLSFingerprintForListener(name string) (string, bool) {
+	m.mu.Lock()
+	bc := m.buildCfg
+	m.mu.Unlock()
+
+	if bc == nil {
+		return "", false
+	}
+	return bc.TLSFingerprintForListener(name)
 }
 
 // SetMaxConcurrentStreams installs a runtime override for the HTTP/2

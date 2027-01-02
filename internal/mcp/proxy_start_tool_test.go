@@ -13,6 +13,7 @@ import (
 	"github.com/usk6666/yorishiro-proxy/internal/config"
 	"github.com/usk6666/yorishiro-proxy/internal/connector"
 	"github.com/usk6666/yorishiro-proxy/internal/connector/transport"
+	"github.com/usk6666/yorishiro-proxy/internal/proxybuild"
 	httprules "github.com/usk6666/yorishiro-proxy/internal/rules/http"
 )
 
@@ -1794,10 +1795,10 @@ func TestProxyStart_ResetsLimitsAndTimeoutsOnRestart(t *testing.T) {
 	}
 }
 
-// TestProxyStart_ResetsTLSFingerprintOnRestart verifies that TLS fingerprint
-// is reset to "none" (the default since USK-1438) when proxy_start omits
-// tls_fingerprint. Start from chrome to prove the reset moves the profile back
-// to the none default.
+// TestProxyStart_ResetsTLSFingerprintOnRestart verifies that a restart
+// without tls_fingerprint clears the listener's own value (USK-1124), so the
+// global value applies to the listener again. proxy_stop alone keeps the own
+// value, and neither step touches the global value.
 func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 	manager := newTestProxybuildManager(t)
 
@@ -1807,7 +1808,7 @@ func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 		WithTLSFingerprintSetter(mockFP),
 	)
 
-	// Step 1: Start proxy with custom fingerprint.
+	// Step 1: Start proxy with a listener-scoped fingerprint.
 	result, err := callProxyStart(t, cs, map[string]any{
 		"listen_addr":     "127.0.0.1:0",
 		"tls_fingerprint": "chrome",
@@ -1818,11 +1819,11 @@ func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected error on first start: %v", result.Content)
 	}
-	if mockFP.profile != "chrome" {
-		t.Errorf("tls_fingerprint after first start = %q, want %q", mockFP.profile, "chrome")
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); !ok || got != "chrome" {
+		t.Errorf("own tls_fingerprint after first start = (%q, %v), want (chrome, true)", got, ok)
 	}
 
-	// Step 2: Stop and restart without fingerprint.
+	// Step 2: Stop. The own value survives proxy_stop.
 	stopResult, err := cs.CallTool(context.Background(), &gomcp.CallToolParams{
 		Name: "proxy_stop",
 	})
@@ -1832,7 +1833,11 @@ func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 	if stopResult.IsError {
 		t.Fatalf("unexpected error on proxy_stop: %v", stopResult.Content)
 	}
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); !ok || got != "chrome" {
+		t.Errorf("own tls_fingerprint after proxy_stop = (%q, %v), want (chrome, true)", got, ok)
+	}
 
+	// Step 3: Restart without fingerprint clears the own value.
 	result, err = callProxyStart(t, cs, map[string]any{
 		"listen_addr": "127.0.0.1:0",
 	})
@@ -1842,10 +1847,11 @@ func TestProxyStart_ResetsTLSFingerprintOnRestart(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected error on second start: %v", result.Content)
 	}
-
-	// Verify fingerprint was reset to default.
-	if mockFP.profile != "none" {
-		t.Errorf("tls_fingerprint after restart = %q, want %q (default)", mockFP.profile, "none")
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); ok {
+		t.Errorf("own tls_fingerprint after restart = %q, want cleared", got)
+	}
+	if mockFP.profile != "" {
+		t.Errorf("global tls_fingerprint = %q, want untouched (\"\")", mockFP.profile)
 	}
 }
 

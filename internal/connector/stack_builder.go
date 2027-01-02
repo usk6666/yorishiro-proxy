@@ -66,6 +66,17 @@ type BuildConfig struct {
 	// the *string pointer. A nil load means "fall back to TLSFingerprint".
 	tlsFingerprintDynamic atomic.Pointer[string]
 
+	// tlsFingerprintPerListener stores the fingerprint identity a listener
+	// was started with (proxy_start tls_fingerprint) or set to by a named
+	// configure, keyed by listener name (USK-1124). It sits above the
+	// global tier (tlsFingerprintDynamic / TLSFingerprint) and is read
+	// through EffectiveTLSFingerprintForCtx. An absent entry means the
+	// listener follows the global value; entries are deleted, never stored
+	// empty. Writers are MCP-tool goroutines, readers the per-connection
+	// dial path, hence the RWMutex (the upstreamProxyPerListener shape).
+	tlsFingerprintPerListenerMu sync.RWMutex
+	tlsFingerprintPerListener   map[string]string
+
 	// ClientCert is the global mTLS client certificate for upstream, if any.
 	ClientCert *tls.Certificate
 
@@ -603,20 +614,25 @@ func (c *BuildConfig) EffectiveUpstreamProxyForCtxErr(ctx context.Context) (*url
 	return c.EffectiveUpstreamProxy(), nil
 }
 
-// EffectiveTLSFingerprint returns the TLS fingerprint *identity* the
-// proxy currently claims for upstream connections — the "none" opt-out
-// sentinel included, returned verbatim. Runtime updates installed via
-// SetTLSFingerprint take precedence over the static TLSFingerprint field
-// set at boot. Returns the empty string when neither is configured.
+// EffectiveTLSFingerprint returns the *global tier* of the TLS
+// fingerprint identity — the "none" opt-out sentinel included, returned
+// verbatim. Runtime updates installed via SetTLSFingerprint take
+// precedence over the static TLSFingerprint field set at boot. Returns the
+// empty string when neither is configured.
 //
-// This is the canonical accessor for reporting surfaces (query config /
-// configure) and for the HTTP/2 send-shape selection, both of which are
-// sentinel-aware; callers MUST NOT read the TLSFingerprint field
-// directly because it observes only the boot-time value (USK-809).
+// Global tier only: it does not see a listener's own value
+// (SetTLSFingerprintForListener, USK-1124). Code on a listener's data path
+// resolves the identity with EffectiveTLSFingerprintForCtx, which puts the
+// listener's own value first. This accessor is for the reporting surfaces
+// of the global value (query config / configure without name) and for the
+// paths that follow the global value by design (resend, fuzz, TCP forward,
+// the forward-proxy h2 upstream). Callers MUST NOT read the TLSFingerprint
+// field directly because it observes only the boot-time value (USK-809).
 //
 // It is NOT the dial accessor: code that hands a profile name to
-// tlslayer (DialRawOpts.UTLSProfile) must call EffectiveUTLSProfile
-// instead, which resolves the sentinel (USK-1021).
+// tlslayer (DialRawOpts.UTLSProfile) must call EffectiveUTLSProfile (or
+// EffectiveUTLSProfileForCtx) instead, which resolves the sentinel
+// (USK-1021).
 func (c *BuildConfig) EffectiveTLSFingerprint() string {
 	if c == nil {
 		return ""
@@ -627,10 +643,13 @@ func (c *BuildConfig) EffectiveTLSFingerprint() string {
 	return c.TLSFingerprint
 }
 
-// EffectiveUTLSProfile returns the uTLS parrot profile the next upstream
-// dial should instantiate, derived from EffectiveTLSFingerprint by
-// resolving the "none" opt-out sentinel to "" (standard crypto/tls, no
-// uTLS spoofing) — see config.UTLSProfileFor.
+// EffectiveUTLSProfile returns the *global tier* of the uTLS parrot
+// profile, derived from EffectiveTLSFingerprint by resolving the "none"
+// opt-out sentinel to "" (standard crypto/tls, no uTLS spoofing) — see
+// config.UTLSProfileFor. Like EffectiveTLSFingerprint it does not see a
+// listener's own value; a listener's dials use EffectiveUTLSProfileForCtx
+// (USK-1124), which applies the same resolution to the per-ctx identity,
+// so the invariant below holds for both.
 //
 // The two accessors carry different meanings and are NOT interchangeable
 // (USK-1021):
@@ -835,6 +854,11 @@ func BuildConnectionStack(
 	// load-bearing for the resolver reads outside it — the raw-passthrough
 	// upstream dial and the h2 pool key (poolKeyForH2).
 	ctx = ContextWithDialTarget(ctx, ut.Dial)
+	// USK-1124: resolve the listener's tls_fingerprint once for the whole
+	// stack, so the ALPN cache key, the h2 pool key, the uTLS dial and the
+	// HTTP/2 send-shape all see one value even if configure changes it
+	// mid-build.
+	ctx = cfg.withTLSFingerprintStamp(ctx)
 	if cfg.Issuer == nil {
 		return nil, nil, nil, fmt.Errorf("connector: BuildConnectionStack: nil issuer")
 	}
@@ -1268,7 +1292,7 @@ func buildALPNRoutedStack(
 	var cacheKey ALPNCacheKey
 	cachedALPN, cacheHit := "", false
 	if cfg.ALPNCache != nil {
-		cacheKey = ALPNCacheKeyFromConfig(ut, cfg)
+		cacheKey = ALPNCacheKeyFromConfig(ctx, ut, cfg)
 		if entry, ok := cfg.ALPNCache.Get(cacheKey); ok {
 			cachedALPN = entry.Protocol
 			cacheHit = true
@@ -1608,7 +1632,7 @@ func buildSniffFirstStack(
 	// Step 5: cache the learned upstream pick. Single string per Resolved
 	// Decision #13 / User-Confirmed Decision #U2 — schema unchanged.
 	if cfg.ALPNCache != nil {
-		cacheKey := ALPNCacheKeyFromConfig(ut, cfg)
+		cacheKey := ALPNCacheKeyFromConfig(ctx, ut, cfg)
 		cfg.ALPNCache.Set(cacheKey, upstreamALPN)
 	}
 
@@ -1893,7 +1917,7 @@ func dialUpstreamWithALPN(
 	rootCAsConfig *tls.Config,
 	cfg *BuildConfig,
 ) (net.Conn, *envelope.TLSSnapshot, error) {
-	return dialUpstreamTLS(ctx, target, host, offerALPN, cfg.EffectiveUTLSProfile(),
+	return dialUpstreamTLS(ctx, target, host, offerALPN, cfg.EffectiveUTLSProfileForCtx(ctx),
 		insecureSkip, clientCert, rootCAsConfig, cfg)
 }
 
@@ -2125,7 +2149,7 @@ func buildH2Stack(
 			http2.WithStateReleaser(cfg.PluginV2Engine),
 			// USK-1007: Firefox-shaped upstream H2 fingerprint when
 			// tls_fingerprint=firefox; no-op (Chrome shape) otherwise.
-			http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprint()),
+			http2.WithH2Fingerprint(cfg.EffectiveTLSFingerprintForCtx(ctx)),
 		)
 		if lerr != nil {
 			// http2.New already closed upstreamConn on failure.
@@ -2356,7 +2380,7 @@ func buildRawPassthroughStack(
 	upstreamConn, upstreamSnap, err := DialUpstreamRaw(ctx, target, DialRawOpts{
 		TLSConfig:          upstreamTLSCfg,
 		InsecureSkipVerify: insecureSkip,
-		UTLSProfile:        cfg.EffectiveUTLSProfile(),
+		UTLSProfile:        cfg.EffectiveUTLSProfileForCtx(ctx),
 		ClientCert:         clientCert,
 		OfferALPN:          []string{"http/1.1"},
 		UpstreamProxy:      upstreamProxy,

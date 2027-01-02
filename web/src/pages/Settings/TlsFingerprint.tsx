@@ -61,7 +61,7 @@ export function TlsFingerprint({ status, onRefresh }: TlsFingerprintProps) {
     }
 
     try {
-      await configure({
+      const result = await configure({
         tls_fingerprint: selectedProfile,
       });
       addToast({
@@ -69,9 +69,12 @@ export function TlsFingerprint({ status, onRefresh }: TlsFingerprintProps) {
         message: `TLS fingerprint changed to "${selectedPreset?.label ?? selectedProfile}"`,
       });
       if (isRunning) {
+        const kept = result?.tls_fingerprint_unchanged_listeners ?? [];
         addToast({
           type: "info",
-          message: "New fingerprint will apply to new connections. Active listeners are not affected.",
+          message:
+            "The global fingerprint applies to resend, fuzz and new connections on listeners without their own value." +
+            (kept.length > 0 ? ` Listeners keeping their own value: ${kept.join(", ")}.` : ""),
         });
       }
       onRefresh();

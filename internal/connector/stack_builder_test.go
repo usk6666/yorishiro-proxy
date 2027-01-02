@@ -1303,8 +1303,8 @@ func TestALPNCacheKeyFromConfig_NoneResolvesToDialIdentity(t *testing.T) {
 	runtimeNone := &BuildConfig{TLSFingerprint: "firefox"}
 	runtimeNone.SetTLSFingerprint("none")
 
-	bootKey := ALPNCacheKeyFromConfig(SameUpstreamTarget(target), bootNone)
-	runtimeKey := ALPNCacheKeyFromConfig(SameUpstreamTarget(target), runtimeNone)
+	bootKey := ALPNCacheKeyFromConfig(context.Background(), SameUpstreamTarget(target), bootNone)
+	runtimeKey := ALPNCacheKeyFromConfig(context.Background(), SameUpstreamTarget(target), runtimeNone)
 
 	if bootKey.Fingerprint != "" {
 		t.Errorf("boot none Fingerprint = %q, want %q (resolved dial identity)", bootKey.Fingerprint, "")
@@ -1315,7 +1315,7 @@ func TestALPNCacheKeyFromConfig_NoneResolvesToDialIdentity(t *testing.T) {
 
 	// A real profile must still key distinctly from the opt-out.
 	firefox := &BuildConfig{TLSFingerprint: "firefox"}
-	if ALPNCacheKeyFromConfig(SameUpstreamTarget(target), firefox) == bootKey {
+	if ALPNCacheKeyFromConfig(context.Background(), SameUpstreamTarget(target), firefox) == bootKey {
 		t.Error("firefox and none produced identical ALPN cache keys; ALPN learned under a uTLS parrot must not be reused for a standard-TLS dial")
 	}
 }

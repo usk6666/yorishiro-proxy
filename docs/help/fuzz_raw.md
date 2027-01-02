@@ -31,6 +31,8 @@ Unlike `resend_raw` (where `flow_id` is REQUIRED), `fuzz_raw` makes `flow_id` OP
 
 - `flow_id` (optional), `target_addr` (REQUIRED), `use_tls`, `sni`, `override_bytes`, `override_bytes_encoding`, `override_bytes_set`, `patches[]`, `insecure_skip_verify`, `tls_fingerprint`, `tag`, `timeout_ms`
 
+`tls_fingerprint` is informational: every fuzz request uses the global fingerprint (the value `configure` without `name` sets), not a listener's own value.
+
 Call `docs(topic="resend_raw")` for the inherited fields. Documentation here is on fuzz-specific fields only.
 
 ### positions (array, REQUIRED)

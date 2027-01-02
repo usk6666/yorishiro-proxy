@@ -131,11 +131,14 @@ type proxyStartInput struct {
 	// default (false when none).
 	ForwardAsReceived *bool `json:"forward_as_received,omitempty" jsonschema:"plain-HTTP forward proxy only: true relays each request to the upstream exactly as the client sent it (absolute-form request-target, Proxy-Connection / Proxy-Authorization included); false (default) sends origin-form (path + query, Host header as sent) without those two headers, as a client talking to the origin directly would. The recording is the received bytes either way. No effect on CONNECT / SOCKS5 tunnels or transparent mode. Full reference: call docs(topic=\"proxy_start\")"`
 
-	// TLSFingerprint selects the TLS ClientHello fingerprint profile for upstream connections.
-	// Valid values: "none" (default: standard crypto/tls, client's HTTP/2 pseudo-header order),
-	// "firefox", "chrome", "safari", "edge", "random".
-	// If omitted, defaults to "none" (USK-1438).
-	TLSFingerprint string `json:"tls_fingerprint,omitempty" jsonschema:"TLS fingerprint profile: none (default: standard crypto/tls, HTTP/2 pseudo-headers in the client's order), firefox, chrome, safari, edge, random"`
+	// TLSFingerprint selects the TLS ClientHello fingerprint profile for
+	// this listener's upstream connections (USK-1124): it is the listener's
+	// own value and never changes the global value that resend / fuzz and
+	// the other listeners use. Valid values: "none" (standard crypto/tls,
+	// client's HTTP/2 pseudo-header order), "firefox", "chrome", "safari",
+	// "edge", "random". If omitted, the listener follows the global value
+	// (default "none", USK-1438).
+	TLSFingerprint string `json:"tls_fingerprint,omitempty" jsonschema:"TLS fingerprint profile for this listener only: none (standard crypto/tls, HTTP/2 pseudo-headers in the client's order), firefox, chrome, safari, edge, random. Omitted: the global value (default none). resend and fuzz always use the global value; change it with configure"`
 
 	// ClientCertPath is the path to a PEM-encoded client certificate for mTLS with upstream servers (global).
 	// Must be used together with client_key. If omitted, no client certificate is presented.
@@ -253,6 +256,10 @@ type proxyStartResult struct {
 	// TransparentMode is "redirect" for a transparent listener, omitted
 	// for an explicit-proxy listener (USK-1316).
 	TransparentMode string `json:"transparent_mode,omitempty"`
+	// Warnings carries one-line notices about the start (USK-1124): a
+	// tls_fingerprint given here applies to this listener's traffic only,
+	// while resend and fuzz keep using the global value.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // registerProxyStart registers the proxy_start MCP tool.
@@ -264,7 +271,7 @@ func (s *Server) registerProxyStart() {
 			"Multiple named listeners are supported via 'name' (default: 'default'). " +
 			"IMPORTANT: each call fully resets all prior settings to the values in this request — " +
 			"omitted fields revert to defaults (capture_scope, tls_passthrough, intercept_rules, " +
-			"auto_transform, tcp_forwards, SOCKS5 auth, TLS fingerprint, connection/timeout limits). " +
+			"auto_transform, tcp_forwards, SOCKS5 auth, this listener's own TLS fingerprint, connection/timeout limits). " +
 			"Do NOT call proxy_start repeatedly just to add one intercept_rule or transform rule — " +
 			"that wipes other settings such as capture_scope / tls_passthrough / tcp_forwards. " +
 			"For in-session partial updates (add/remove a single rule, change one timeout) use the " +
@@ -331,6 +338,17 @@ func (s *Server) handleProxyStart(ctx context.Context, _ *gomcp.CallToolRequest,
 	// USK-1117: per-listener forward_as_received (config default merged).
 	listenerOpts.ForwardAsReceived = input.ForwardAsReceived != nil && *input.ForwardAsReceived
 
+	// USK-1124: tls_fingerprint is this listener's own value. Reject an
+	// unknown value before the listener starts, so a bad call never runs
+	// the post-start reset below.
+	if input.TLSFingerprint != "" {
+		fp, err := normalizeTLSFingerprint(input.TLSFingerprint)
+		if err != nil {
+			return nil, nil, fmt.Errorf("tls_fingerprint: %w", err)
+		}
+		input.TLSFingerprint = fp
+	}
+
 	// Start the listener BEFORE resetting/applying settings.
 	// This ensures a failed start (already running, bind error) does not
 	// clear the active configuration (USK-407).
@@ -380,6 +398,9 @@ func (s *Server) handleProxyStart(ctx context.Context, _ *gomcp.CallToolRequest,
 		TCPForwards:     parsedForwards,
 		TransparentMode: listenerOpts.TransparentMode,
 	}
+	if input.TLSFingerprint != "" {
+		result.Warnings = []string{s.listenerTLSFingerprintWarning()}
+	}
 	return nil, result, nil
 }
 
@@ -409,10 +430,11 @@ func transparentListenerOptions(input *proxyStartInput) (proxybuild.ListenerOpti
 // This is called in handleProxyStart after StartNamed succeeds, ensuring a
 // clean state without risk of clearing active configuration on start failure.
 //
-// listenerName scopes per-listener fields (USK-826: upstream_proxy) so a
+// listenerName scopes per-listener fields (USK-826: upstream_proxy;
+// USK-1124: tls_fingerprint, whose global value is not reset at all) so a
 // proxy_start of listener A does not clobber listener B's overrides. The
 // remaining sections (TLS passthrough, intercept rules, transform rules,
-// connection limits, peek timeout, TLS fingerprint, client cert, capture
+// connection limits, peek timeout, client cert, capture
 // scope) still reset globally pending follow-up per-listener scoping;
 // they are documented as process-global in the configure tool description.
 //
@@ -490,10 +512,12 @@ func (s *Server) resetSettingsToDefaults(listenerName string) {
 		setter.SetUpstreamProxy(nil)
 	}
 
-	// Reset TLS fingerprint to default ("none"), including transport rebuild.
-	// Use applyTLSFingerprint to ensure transport is reconstructed (USK-467).
-	// none is the boot default (config.DefaultTLSFingerprint, USK-1438).
-	_ = s.applyTLSFingerprint(config.DefaultTLSFingerprint)
+	// USK-1124: clear only this listener's own tls_fingerprint, so it
+	// follows the global value again unless the call sets one. The global
+	// value and the resend transport are changed only by configure.
+	if !managerIsNil(s.connector.manager) {
+		s.connector.manager.ClearTLSFingerprintForListener(listenerName)
+	}
 
 	// Reset global client certificate.
 	if s.connector.hostTLSRegistry != nil {
@@ -605,11 +629,17 @@ func (s *Server) applyProxyStartUpstreamProxy(input *proxyStartInput) error {
 }
 
 // applyProxyStartTLS validates and applies TLS-related settings (fingerprint, client cert).
+//
+// USK-1124: tls_fingerprint becomes the starting listener's own value;
+// handleProxyStart already validated and lowercased it. The global value
+// (which resend and fuzz use) is left alone.
 func (s *Server) applyProxyStartTLS(input *proxyStartInput) error {
-	if input.TLSFingerprint != "" {
-		if err := s.applyTLSFingerprint(input.TLSFingerprint); err != nil {
-			return fmt.Errorf("tls_fingerprint: %w", err)
+	if input.TLSFingerprint != "" && !managerIsNil(s.connector.manager) {
+		listenerName := input.Name
+		if listenerName == "" {
+			listenerName = proxybuild.DefaultListenerName
 		}
+		s.connector.manager.SetTLSFingerprintForListener(listenerName, input.TLSFingerprint)
 	}
 	if input.ClientCertPath != "" || input.ClientKeyPath != "" {
 		if err := s.applyClientCert(input.ClientCertPath, input.ClientKeyPath); err != nil {
@@ -1021,10 +1051,11 @@ func applyProxyDefaultTransparent(input *proxyStartInput, d *config.ProxyConfig)
 }
 
 // applyProxyDefaultTLSStrings merges TLS-related string defaults from config into the input.
+//
+// tls_fingerprint is deliberately not merged (USK-1124): the config-file
+// value is the global value, installed at boot, and copying it here would
+// turn it into every listener's own value.
 func (s *Server) applyProxyDefaultTLSStrings(input *proxyStartInput, d *config.ProxyConfig) {
-	if input.TLSFingerprint == "" && d.TLSFingerprint != "" {
-		input.TLSFingerprint = d.TLSFingerprint
-	}
 	if input.ClientCertPath == "" && d.ClientCertPath != "" {
 		input.ClientCertPath = d.ClientCertPath
 	}
@@ -1232,10 +1263,10 @@ func (s *Server) applyTLSPassthrough(patterns []string) error {
 // boot-time fingerprint regardless of runtime proxy_start / configure
 // changes (the prior behaviour observed only by resend transport).
 func (s *Server) applyTLSFingerprint(profile string) error {
-	if !config.ValidTLSFingerprint(profile) {
-		return fmt.Errorf("invalid tls_fingerprint %q: valid values are %s", profile, config.TLSFingerprintNamesList())
+	profile, err := normalizeTLSFingerprint(profile)
+	if err != nil {
+		return err
 	}
-	profile = strings.ToLower(strings.TrimSpace(profile))
 
 	transport := s.buildTLSTransport(profile)
 
@@ -1256,6 +1287,32 @@ func (s *Server) applyTLSFingerprint(profile string) error {
 	}
 
 	return nil
+}
+
+// normalizeTLSFingerprint validates a tls_fingerprint value and returns it
+// lowercased and trimmed, the form every tier stores.
+func normalizeTLSFingerprint(profile string) (string, error) {
+	if !config.ValidTLSFingerprint(profile) {
+		return "", fmt.Errorf("invalid tls_fingerprint %q: valid values are %s", profile, config.TLSFingerprintNamesList())
+	}
+	return strings.ToLower(strings.TrimSpace(profile)), nil
+}
+
+// globalTLSFingerprintForReport is the global tls_fingerprint value as the
+// notices name it: currentTLSFingerprint, or the "none" default when
+// nothing is configured.
+func (s *Server) globalTLSFingerprintForReport() string {
+	if v := s.currentTLSFingerprint(); v != "" {
+		return v
+	}
+	return config.DefaultTLSFingerprint
+}
+
+// listenerTLSFingerprintWarning is the one-line notice returned when a call
+// sets a listener's own tls_fingerprint (USK-1124).
+func (s *Server) listenerTLSFingerprintWarning() string {
+	return fmt.Sprintf("tls_fingerprint applies only to this listener's traffic; resend and fuzz use the global value (currently %s); change it with configure",
+		s.globalTLSFingerprintForReport())
 }
 
 // buildTLSTransport creates a TLSTransport for the given profile name.

@@ -338,6 +338,13 @@ export interface ConfigureResult {
     method: string;
   };
   tls_fingerprint?: string;
+  /**
+   * Running listeners that keep their own tls_fingerprint when a configure
+   * without `name` changes the global value (USK-1124).
+   */
+  tls_fingerprint_unchanged_listeners?: string[];
+  /** One-line notices about the change (USK-1124). */
+  warnings?: string[];
   max_connections?: number;
   peek_timeout_ms?: number;
   request_timeout_ms?: number;

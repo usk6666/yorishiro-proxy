@@ -308,7 +308,7 @@ func TestBuildSniffFirstStack_CachesUpstreamPick(t *testing.T) {
 	stack, _, _ := runBuildConnectionStackSniffFirstWithCfg(t, target, []string{"h2", "http/1.1"}, buildCfg)
 	defer stack.Close()
 
-	entry, ok := cache.Get(ALPNCacheKeyFromConfig(SameUpstreamTarget(target), buildCfg))
+	entry, ok := cache.Get(ALPNCacheKeyFromConfig(context.Background(), SameUpstreamTarget(target), buildCfg))
 	if !ok {
 		t.Fatal("cache entry missing after sniff-first run")
 	}

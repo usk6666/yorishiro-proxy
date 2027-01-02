@@ -67,6 +67,9 @@ type UpstreamCapture struct {
 	haveWindow    bool
 	pseudoOrder   []string
 	havePseudo    bool
+	// perConn holds one record per accepted connection, in accept order,
+	// for tests that drive several upstream connections (Connections).
+	perConn []*captureConn
 
 	done     chan struct{}
 	doneOnce sync.Once
@@ -99,6 +102,63 @@ type CaptureResult struct {
 	// PseudoOrder is the request pseudo-header order (":"-prefixed field
 	// names) from the proxy's first HEADERS block, in wire order.
 	PseudoOrder []string
+}
+
+// captureConn is the per-connection record behind Connections. Its fields
+// are guarded by the owning UpstreamCapture's mu.
+type captureConn struct {
+	res          CaptureResult
+	haveSettings bool
+	haveWindow   bool
+	havePseudo   bool
+}
+
+// complete reports whether every H2 artifact of the connection is present.
+func (r *captureConn) complete() bool {
+	return r.res.ALPN == "h2" && r.haveSettings && r.haveWindow && r.havePseudo
+}
+
+// Connections returns one CaptureResult per upstream connection the capture
+// accepted a ClientHello on, in accept order. Unlike Snapshot, which keeps
+// the latest value of each artifact across connections, each entry holds
+// that connection's own ClientHello and H2 send-shape. Slices are deep
+// copies.
+func (c *UpstreamCapture) Connections() []CaptureResult {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]CaptureResult, 0, len(c.perConn))
+	for _, r := range c.perConn {
+		res := r.res
+		res.ClientHelloRecord = append([]byte(nil), r.res.ClientHelloRecord...)
+		res.Settings = append([]frame.Setting(nil), r.res.Settings...)
+		res.PseudoOrder = append([]string(nil), r.res.PseudoOrder...)
+		out = append(out, res)
+	}
+	return out
+}
+
+// WaitConnections blocks until at least n connections have every HTTP/2
+// artifact captured (the per-connection WaitH2), or the timeout elapses. It
+// reports whether n complete connections were seen in time.
+func (c *UpstreamCapture) WaitConnections(n int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		c.mu.Lock()
+		got := 0
+		for _, r := range c.perConn {
+			if r.complete() {
+				got++
+			}
+		}
+		c.mu.Unlock()
+		if got >= n {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // Addr returns the capture upstream's loopback listen address
@@ -221,21 +281,23 @@ func (c *UpstreamCapture) handleConn(raw net.Conn) {
 	// Commit the ClientHello + ALPN immediately so a non-h2 negotiation is
 	// still observable (the test guards on ALPN and fails loudly rather
 	// than silently skipping the H2 assertions).
+	rec := &captureConn{res: CaptureResult{ClientHelloRecord: record, ALPN: alpn}}
 	c.mu.Lock()
 	c.clientHello = record
 	c.alpn = alpn
+	c.perConn = append(c.perConn, rec)
 	c.mu.Unlock()
 
 	if alpn != "h2" {
 		return
 	}
-	c.serveH2(tlsConn)
+	c.serveH2(tlsConn, rec)
 }
 
 // serveH2 reads the proxy's H2 preface + frames, captures the send-shape,
 // and writes a minimal response. It returns when the peer closes or a read
 // deadline fires.
-func (c *UpstreamCapture) serveH2(conn net.Conn) {
+func (c *UpstreamCapture) serveH2(conn net.Conn, rec *captureConn) {
 	if err := readClientPreface(conn); err != nil {
 		return
 	}
@@ -257,7 +319,7 @@ func (c *UpstreamCapture) serveH2(conn net.Conn) {
 		if err != nil {
 			return
 		}
-		if !c.handleFrame(f, rd, wr, &responded) {
+		if !c.handleFrame(f, rd, wr, rec, &responded) {
 			return
 		}
 	}
@@ -266,14 +328,14 @@ func (c *UpstreamCapture) serveH2(conn net.Conn) {
 // handleFrame captures the send-shape carried by one frame and, on the first
 // HEADERS, writes the minimal response. It returns false when the caller
 // should stop serving (a fatal frame error).
-func (c *UpstreamCapture) handleFrame(f *frame.Frame, rd *frame.Reader, wr *frame.Writer, responded *bool) bool {
+func (c *UpstreamCapture) handleFrame(f *frame.Frame, rd *frame.Reader, wr *frame.Writer, rec *captureConn, responded *bool) bool {
 	switch f.Header.Type {
 	case frame.TypeSettings:
-		return c.handleSettings(f, rd, wr)
+		return c.handleSettings(f, rd, wr, rec)
 	case frame.TypeWindowUpdate:
-		return c.handleWindowUpdate(f)
+		return c.handleWindowUpdate(f, rec)
 	case frame.TypeHeaders:
-		return c.handleHeaders(f, wr, responded)
+		return c.handleHeaders(f, wr, rec, responded)
 	default:
 		return true
 	}
@@ -281,7 +343,7 @@ func (c *UpstreamCapture) handleFrame(f *frame.Frame, rd *frame.Reader, wr *fram
 
 // handleSettings records the peer's first non-ACK SETTINGS, applies its
 // MAX_FRAME_SIZE to the reader, and ACKs it.
-func (c *UpstreamCapture) handleSettings(f *frame.Frame, rd *frame.Reader, wr *frame.Writer) bool {
+func (c *UpstreamCapture) handleSettings(f *frame.Frame, rd *frame.Reader, wr *frame.Writer, rec *captureConn) bool {
 	if f.Header.Flags.Has(frame.FlagAck) {
 		return true
 	}
@@ -292,6 +354,10 @@ func (c *UpstreamCapture) handleSettings(f *frame.Frame, rd *frame.Reader, wr *f
 	c.mu.Lock()
 	c.settings = params
 	c.haveSettings = true
+	if !rec.haveSettings {
+		rec.res.Settings = params
+		rec.haveSettings = true
+	}
 	c.maybeSignalDone()
 	c.mu.Unlock()
 	for _, s := range params {
@@ -306,7 +372,7 @@ func (c *UpstreamCapture) handleSettings(f *frame.Frame, rd *frame.Reader, wr *f
 // the connection-window bump the client sends right after its preface
 // SETTINGS. Later stream-0 updates (e.g. the proxy replenishing the window
 // after relaying our response body) must not clobber it.
-func (c *UpstreamCapture) handleWindowUpdate(f *frame.Frame) bool {
+func (c *UpstreamCapture) handleWindowUpdate(f *frame.Frame, rec *captureConn) bool {
 	if f.Header.StreamID != 0 {
 		return true
 	}
@@ -320,13 +386,17 @@ func (c *UpstreamCapture) handleWindowUpdate(f *frame.Frame) bool {
 		c.haveWindow = true
 		c.maybeSignalDone()
 	}
+	if !rec.haveWindow {
+		rec.res.ConnWindowIncrement = inc
+		rec.haveWindow = true
+	}
 	c.mu.Unlock()
 	return true
 }
 
 // handleHeaders records the first HEADERS block's pseudo-header order and
 // answers the request.
-func (c *UpstreamCapture) handleHeaders(f *frame.Frame, wr *frame.Writer, responded *bool) bool {
+func (c *UpstreamCapture) handleHeaders(f *frame.Frame, wr *frame.Writer, rec *captureConn, responded *bool) bool {
 	if *responded {
 		return true
 	}
@@ -337,6 +407,8 @@ func (c *UpstreamCapture) handleHeaders(f *frame.Frame, wr *frame.Writer, respon
 	c.mu.Lock()
 	c.pseudoOrder = order
 	c.havePseudo = true
+	rec.res.PseudoOrder = order
+	rec.havePseudo = true
 	c.maybeSignalDone()
 	c.mu.Unlock()
 	if err := writeMinimalResponse(wr, f.Header.StreamID); err != nil {

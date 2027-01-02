@@ -176,7 +176,7 @@ func NewH2CForwardHandler(cfg H2CForwardHandlerConfig) HandlerFunc {
 			return nil
 		}
 
-		upstreamLayer, uerr := newPlainH2CUpstreamLayer(upstreamConn, connID, target, bc)
+		upstreamLayer, uerr := newPlainH2CUpstreamLayer(ctx, upstreamConn, connID, target, bc)
 		if uerr != nil {
 			connLogger.Warn("h2c stack build failed", "error", uerr)
 			_ = clientLayer.Close()

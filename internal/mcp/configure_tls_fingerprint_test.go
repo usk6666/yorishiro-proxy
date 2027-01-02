@@ -243,9 +243,19 @@ func TestProxyStart_TLSFingerprint_ValidProfile(t *testing.T) {
 		t.Fatalf("expected success, got error: %v", result.Content)
 	}
 
-	if setter.profile != "firefox" {
-		t.Errorf("setter.profile = %q, want firefox", setter.profile)
+	// USK-1124: the value belongs to this listener only. The global value
+	// (which resend and fuzz use) is untouched, and the result says so.
+	if setter.profile != "" {
+		t.Errorf("setter.profile = %q, want untouched (\"\"): proxy_start must not change the global value", setter.profile)
 	}
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); !ok || got != "firefox" {
+		t.Errorf("listener own tls_fingerprint = (%q, %v), want (firefox, true)", got, ok)
+	}
+	if got := manager.TLSFingerprint(); got != "" {
+		t.Errorf("global TLSFingerprint() = %q, want unchanged \"\"", got)
+	}
+	out := unmarshalProxyStartResult(t, result)
+	assertListenerOnlyWarning(t, out.Warnings, "none")
 }
 
 func TestProxyStart_TLSFingerprint_InvalidProfile(t *testing.T) {
@@ -283,8 +293,11 @@ func TestProxyStart_TLSFingerprint_None(t *testing.T) {
 		t.Fatalf("expected success, got error: %v", result.Content)
 	}
 
-	if setter.profile != "none" {
-		t.Errorf("setter.profile = %q, want none", setter.profile)
+	if setter.profile != "" {
+		t.Errorf("setter.profile = %q, want untouched (\"\")", setter.profile)
+	}
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); !ok || got != "none" {
+		t.Errorf("listener own tls_fingerprint = (%q, %v), want (none, true)", got, ok)
 	}
 }
 
@@ -320,7 +333,9 @@ func TestProxyStart_TLSFingerprint_ConfigDefault(t *testing.T) {
 	}
 	t.Cleanup(func() { cs.Close() })
 
-	// proxy_start without explicit tls_fingerprint should inherit from config default.
+	// USK-1124: the config-file value is the global value, installed at
+	// boot. proxy_start without tls_fingerprint must neither copy it into
+	// the listener's own slot nor re-apply it to the global value.
 	result, err := callProxyStart(t, cs, map[string]any{
 		"listen_addr": "127.0.0.1:0",
 	})
@@ -331,8 +346,11 @@ func TestProxyStart_TLSFingerprint_ConfigDefault(t *testing.T) {
 		t.Fatalf("expected success, got error: %v", result.Content)
 	}
 
-	if setter.profile != "safari" {
-		t.Errorf("setter.profile = %q, want safari (config default)", setter.profile)
+	if setter.profile != "" {
+		t.Errorf("setter.profile = %q, want untouched (\"\"): the config default is not re-applied by proxy_start", setter.profile)
+	}
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); ok {
+		t.Errorf("listener own tls_fingerprint = %q, want none set (the config default stays global)", got)
 	}
 }
 
@@ -435,15 +453,10 @@ func TestProxyStart_TLSFingerprint_TransportRebuilt(t *testing.T) {
 		t.Fatalf("expected success, got error: %v", result.Content)
 	}
 
-	if setter.transport == nil {
-		t.Fatal("transport was not set on setter")
-	}
-	ut, ok := setter.transport.(*transport.UTLSTransport)
-	if !ok {
-		t.Fatalf("transport type = %T, want *transport.UTLSTransport", setter.transport)
-	}
-	if ut.Profile != transport.ProfileFirefox {
-		t.Errorf("transport profile = %v, want ProfileFirefox", ut.Profile)
+	// USK-1124: the resend transport follows the global value only, so a
+	// listener-scoped proxy_start value must not rebuild it.
+	if setter.transport != nil {
+		t.Errorf("transport rebuilt to %T; proxy_start tls_fingerprint must leave the resend transport alone", setter.transport)
 	}
 }
 
@@ -466,18 +479,19 @@ func TestProxyStart_TLSFingerprint_NoneUsesStandardTransport(t *testing.T) {
 		t.Fatalf("expected success, got error: %v", result.Content)
 	}
 
-	if setter.transport == nil {
-		t.Fatal("transport was not set on setter")
+	if setter.transport != nil {
+		t.Errorf("transport rebuilt to %T; proxy_start tls_fingerprint must leave the resend transport alone", setter.transport)
 	}
-	if _, ok := setter.transport.(*transport.StandardTransport); !ok {
-		t.Fatalf("transport type = %T, want *transport.StandardTransport", setter.transport)
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); !ok || got != "none" {
+		t.Errorf("listener own tls_fingerprint = (%q, %v), want (none, true)", got, ok)
 	}
 }
 
-func TestResetSettingsToDefaults_RebuildsTLSTransport(t *testing.T) {
-	// USK-1438: the boot default is "none", so resetSettingsToDefaults must
-	// restore none (standard crypto/tls). Start from chrome to prove the
-	// reset moves the profile back to the none default.
+func TestResetSettingsToDefaults_ClearsOnlyListenerTLSFingerprint(t *testing.T) {
+	// USK-1124: proxy_start's reset clears only the restarting listener's
+	// own tls_fingerprint. The global value, the resend transport and the
+	// other listeners' own values stay as they are.
+	manager := newTestProxybuildManager(t)
 	setter := &mockTLSFingerprintSetter{profile: "chrome"}
 	initialTransport := &transport.UTLSTransport{
 		Profile:            transport.ProfileChrome,
@@ -486,29 +500,30 @@ func TestResetSettingsToDefaults_RebuildsTLSTransport(t *testing.T) {
 
 	ctx := context.Background()
 	ca := newTestCA(t)
-	s := newServer(ctx, ca, nil, nil,
+	s := newServer(ctx, ca, nil, manager,
 		WithTLSFingerprintSetter(setter),
 		WithTLSTransport(initialTransport),
 	)
+	manager.SetTLSFingerprint("chrome")
+	manager.SetTLSFingerprintForListener(proxybuild.DefaultListenerName, "firefox")
+	manager.SetTLSFingerprintForListener("other", "safari")
 
-	// Reset to defaults.
 	s.resetSettingsToDefaults(proxybuild.DefaultListenerName)
 
-	// Profile should be reset to "none".
-	if setter.profile != "none" {
-		t.Errorf("setter.profile = %q, want none", setter.profile)
+	if got, ok := manager.TLSFingerprintForListener(proxybuild.DefaultListenerName); ok {
+		t.Errorf("default listener own tls_fingerprint = %q after reset, want cleared", got)
 	}
-
-	// Transport should be rebuilt as the standard crypto/tls transport.
-	if setter.transport == nil {
-		t.Fatal("transport was not set after reset")
+	if got, ok := manager.TLSFingerprintForListener("other"); !ok || got != "safari" {
+		t.Errorf("other listener own tls_fingerprint = (%q, %v), want (safari, true)", got, ok)
 	}
-	ut, ok := setter.transport.(*transport.StandardTransport)
-	if !ok {
-		t.Fatalf("transport type = %T, want *transport.StandardTransport", setter.transport)
+	if got := manager.TLSFingerprint(); got != "chrome" {
+		t.Errorf("global TLSFingerprint() = %q after reset, want chrome (unchanged)", got)
 	}
-	if !ut.InsecureSkipVerify {
-		t.Error("InsecureSkipVerify should be inherited from initial transport")
+	if setter.profile != "chrome" {
+		t.Errorf("setter.profile = %q after reset, want chrome (unchanged)", setter.profile)
+	}
+	if setter.transport != nil {
+		t.Errorf("transport rebuilt to %T by reset; the resend transport must stay as it was", setter.transport)
 	}
 }
 
@@ -600,7 +615,18 @@ func TestProxyStart_TLSFingerprint_NoneOverBootFirefox_LiveDialUsesStandardTLS(t
 		t.Fatalf("expected success, got error: %v", result.Content)
 	}
 
-	assertLiveDialOptsOut(t, buildCfg)
+	// USK-1124: the opt-out is this listener's own value. Its dials use
+	// standard crypto/tls while the global value stays firefox.
+	lctx := connector.ContextWithListenerName(context.Background(), proxybuild.DefaultListenerName)
+	if got := buildCfg.EffectiveUTLSProfileForCtx(lctx); got != "" {
+		t.Errorf("listener EffectiveUTLSProfileForCtx = %q, want \"\" (standard crypto/tls)", got)
+	}
+	if got := buildCfg.EffectiveTLSFingerprintForCtx(lctx); got != "none" {
+		t.Errorf("listener EffectiveTLSFingerprintForCtx = %q, want none", got)
+	}
+	if got := buildCfg.EffectiveTLSFingerprint(); got != "firefox" {
+		t.Errorf("global EffectiveTLSFingerprint() = %q, want firefox (unchanged)", got)
+	}
 }
 
 // TestConfigure_TLSFingerprint_NoneOverBootFirefox_LiveDialUsesStandardTLS

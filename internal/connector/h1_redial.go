@@ -77,6 +77,8 @@ func RedialUpstreamH1(
 	if stale == nil {
 		return nil, fmt.Errorf("connector: RedialUpstreamH1: stale is nil")
 	}
+	// USK-1124: resolve the listener's tls_fingerprint once for this redial.
+	ctx = cfg.withTLSFingerprintStamp(ctx)
 
 	if extractHost(ut.Dial) == "" {
 		return nil, fmt.Errorf("connector: RedialUpstreamH1: invalid target %q", ut.Dial)

@@ -78,7 +78,8 @@ func poolKeyForH2(ctx context.Context, ut UpstreamTarget, cfg *BuildConfig, host
 
 	writeField(&buf, "ca", caHash)
 
-	// Use EffectiveUTLSProfile so a runtime proxy_start / configure
+	// Use EffectiveUTLSProfileForCtx (the listener's own value first,
+	// USK-1124) so a runtime proxy_start / configure
 	// fingerprint switch produces a distinct pool key — pooled h2 Layers
 	// established under the previous fingerprint must not be reused for
 	// dials that should now use a different uTLS profile (USK-809). The
@@ -87,7 +88,7 @@ func poolKeyForH2(ctx context.Context, ut UpstreamTarget, cfg *BuildConfig, host
 	// actually key (USK-1021).
 	profile := ""
 	if cfg != nil {
-		profile = cfg.EffectiveUTLSProfile()
+		profile = cfg.EffectiveUTLSProfileForCtx(ctx)
 	}
 	writeField(&buf, "utls", profile)
 
