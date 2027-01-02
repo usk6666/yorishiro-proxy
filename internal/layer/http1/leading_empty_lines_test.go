@@ -160,8 +160,9 @@ func TestLeadingEmptyLines_Replay(t *testing.T) {
 		}
 		return env
 	}
-	// A doubled space leaves RequestURI empty; the start line behind the
-	// CRLF still goes out verbatim with its absolute target.
+	// A doubled space is one separator (RFC 9112 §3 whitespace run); the
+	// start line behind the CRLF still goes out verbatim with its
+	// absolute target.
 	if got := SentAbsoluteFormAuthority(replay("\r\nGET  http://other.example/ HTTP/1.1\r\n\r\n")); got != "other.example" {
 		t.Errorf("authority = %q, want other.example", got)
 	}
