@@ -46,6 +46,38 @@ Setting `upstream_proxy` again (here or with `configure`) replaces the rotation 
 
 The `proxy_start` result does not echo the upstream proxy. Read it back with `query` `status` → `listeners[]` (`upstream_proxy` for a fixed URL; `upstream_proxy_template` and `upstream_proxy_rotation_policy` for a rotation; the password in a URL or template is shown as `xxxxx`), or from the `configure` result when you set it there.
 
+### upstream_proxy_rules (array of objects, optional)
+Per-destination upstream proxy for this listener: send some hosts through a residential proxy, some direct, some through a regional gateway, and the rest through `upstream_proxy`.
+
+Each rule has:
+- **hosts** (array of strings, required): hostname or IP literal (exact match), or `*.domain`. `*.domain` matches every subdomain of `domain` at **any depth** (`a.b.domain` too) but never `domain` itself and never an IP or a host whose last label is a number (`x.foo.123`). This differs from `host_tls`, where `*.` matches one label only. No port, no trailing dot.
+- **upstream_proxy** (object): `{"url": "<URL>"}`, or `{"url_template": "<template>", "rotation": {"policy": "<policy>"}}`, the same object form as `upstream_proxy` above. Each template rule rotates on its own (its own `per_connection` / `per_target_host` / `sticky` memory). A region is chosen in the template, e.g. `user-country-jp-session-§__nonce§`.
+- **direct** (boolean): `true` dials matching targets with no upstream proxy.
+
+Exactly one of `upstream_proxy` and `direct: true` is required per rule. A pattern that repeats an earlier one (in the same rule or an earlier rule) is rejected, as is an invalid URL; the error never quotes the URL.
+
+How a dial picks its upstream:
+- Only the host of the **dial target** is matched (the port is ignored): the `CONNECT` / SOCKS5 target, the absolute-form URL host, or the `tcp_forwards` target. In transparent mode the dial target is the original destination IP, so only IP rules match (SNI is not used).
+- Rules are tried in order and the **first match wins and is final**; a `direct` rule does not fall through to `upstream_proxy`. Put specific exceptions before broad patterns.
+- A target that matches no rule uses this listener's `upstream_proxy` (rotation included), then the global one.
+- **A broad `direct` rule exposes your real source IP**: `{"hosts": ["*.example.com"], "direct": true}` sends every subdomain of `example.com`, however deep, without the upstream proxy.
+- Rules do **not** apply to `resend_*` / `fuzz_*`, which use the global upstream proxy.
+- The upstream a connection used is recorded in the flow as `conn_info.upstream_proxy`.
+
+Omitting `upstream_proxy_rules` resets the listener to the config file's `upstream_proxy_rules` (none when the file sets none); `[]` means no rules. Read the active rules back with `query` `status` → `listeners[].upstream_proxy_rules` (passwords shown as `xxxxx`).
+
+```json
+// proxy_start
+{
+  "upstream_proxy": "http://proxy.corp.example:3128",
+  "upstream_proxy_rules": [
+    {"hosts": ["api.example.com"], "direct": true},
+    {"hosts": ["*.example.com"], "upstream_proxy": {"url_template": "http://user-country-jp-session-§__nonce§:pass@gw.residential.example:8000", "rotation": {"policy": "per_target_host"}}},
+    {"hosts": ["203.0.113.10"], "upstream_proxy": {"url": "socks5://127.0.0.1:1080"}}
+  ]
+}
+```
+
 ### tls_passthrough (array of strings, optional)
 Domain patterns that bypass TLS interception (no MITM). Useful for certificate-pinned services.
 - Exact match: `"pinned-service.com"`

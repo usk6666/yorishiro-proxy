@@ -176,6 +176,10 @@ type proxyManager interface {
 	// template + policy for the named listener (USK-959). Both empty
 	// when no rotation is configured.
 	UpstreamProxyRotationForListener(name string) (template, policy string)
+	// SetUpstreamProxyRulesForListener installs the named listener's
+	// upstream_proxy_rules (USK-1122); an empty list clears them. It
+	// validates the rules and returns the first problem.
+	SetUpstreamProxyRulesForListener(name string, rules []config.UpstreamProxyRule) error
 	// SetTLSFingerprint installs a runtime uTLS browser fingerprint
 	// profile override on the bound BuildConfig so the live MITM
 	// data-path's next upstream dial picks up the new profile
@@ -341,6 +345,9 @@ type ListenerStatus struct {
 	// TLSFingerprint is the listener's effective tls_fingerprint identity
 	// (USK-1124): its own value when set, else the global value, else "none".
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// UpstreamProxyRules is the listener's upstream_proxy_rules as given
+	// (USK-1122), URLs unredacted; query_tool redacts before publishing.
+	UpstreamProxyRules []config.UpstreamProxyRule `json:"upstream_proxy_rules,omitempty"`
 }
 
 // managerIsNil reports whether m is either a nil interface or wraps a
@@ -386,6 +393,7 @@ func listenerStatuses(m proxyManager) []ListenerStatus {
 				UpstreamProxyRotationPolicy: s.UpstreamProxyRotationPolicy,
 				TransparentMode:             s.TransparentMode,
 				TLSFingerprint:              s.TLSFingerprint,
+				UpstreamProxyRules:          s.UpstreamProxyRules,
 			}
 		}
 		return out

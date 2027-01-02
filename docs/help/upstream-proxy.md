@@ -194,6 +194,36 @@ Combine proxy chaining with TLS passthrough to skip MITM for specific domains:
 }
 ```
 
+## Per-destination rules
+
+`upstream_proxy_rules` picks the upstream per destination on one listener: some hosts through a residential gateway, some direct, the rest through `upstream_proxy`. It is a per-listener setting (`proxy_start` or the config file), never global.
+
+```json
+{
+  "upstream_proxy": "http://proxy.corp.example:3128",
+  "upstream_proxy_rules": [
+    {"hosts": ["login.example.com"], "direct": true},
+    {
+      "hosts": ["*.example.com"],
+      "upstream_proxy": {
+        "url_template": "http://user-country-jp-session-§__nonce§:password@gw.residential.example:8000",
+        "rotation": {"policy": "per_target_host"}
+      }
+    }
+  ]
+}
+```
+
+- Each rule has `hosts` and exactly one of `upstream_proxy` (`url`, or `url_template` + `rotation`) or `direct: true`.
+- Only the dial-target host is matched, port ignored. In transparent mode that is the original destination IP, so only IP rules match.
+- The first matching rule wins and is final: a `direct` rule does not fall through. Put specific exceptions first.
+- `*.domain` matches subdomains at any depth, never the apex or an IP. `host_tls` matches one label only, so do not copy its patterns over unchanged.
+- A broad `direct` rule exposes the real source IP for every subdomain it covers.
+- Each template rule rotates independently of the listener's own rotation and of the other rules. To select a region, put it in the template.
+- Unmatched targets fall back to the listener's `upstream_proxy`, then the global one.
+- `resend_*` / `fuzz_*` do not use the rules.
+- The chosen upstream is recorded as `conn_info.upstream_proxy`, and `query` `status` lists the rules with passwords redacted.
+
 ## Behavior notes
 
 - The upstream proxy setting is **per-listener** (USK-826). Each `proxy_start` call carries its own `upstream_proxy`; one listener can dial direct while another chains through a corporate proxy, and a third rotates through a residential gateway.

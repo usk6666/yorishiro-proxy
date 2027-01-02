@@ -78,6 +78,13 @@ type proxyStartInput struct {
 	// over HTTP_PROXY/HTTPS_PROXY environment variables.
 	UpstreamProxy any `json:"upstream_proxy,omitempty" jsonschema:"upstream proxy: literal URL string (http://host:port or socks5://host:port) OR object {url|url_template, rotation:{policy: per_request|per_connection|per_target_host|sticky}} for per-listener rotation (USK-959)"`
 
+	// UpstreamProxyRules picks the upstream proxy per dial target host for
+	// this listener (USK-1122). The first matching rule decides; a target
+	// no rule matches follows upstream_proxy. Omitted inherits the
+	// config-file upstream_proxy_rules (none when absent); an empty list
+	// sets none.
+	UpstreamProxyRules []config.UpstreamProxyRule `json:"upstream_proxy_rules,omitempty" jsonschema:"per-destination upstream proxy for this listener: ordered list of {hosts:[pattern...], upstream_proxy:{url}|{url_template, rotation:{policy}} | direct:true}; the first rule whose hosts match the dial target host decides, unmatched targets follow upstream_proxy. Pattern: hostname or IP (exact) or *.domain (any subdomain depth, not domain itself, never an IP). Not used by resend / fuzz. Full reference: call docs(topic=\"proxy_start\")"`
+
 	// TLSPassthrough is a list of domain patterns that should bypass TLS interception.
 	// Supported formats: exact match ("example.com") or wildcard ("*.example.com").
 	// If omitted, no domains are passed through (all TLS is intercepted).
@@ -338,15 +345,8 @@ func (s *Server) handleProxyStart(ctx context.Context, _ *gomcp.CallToolRequest,
 	// USK-1117: per-listener forward_as_received (config default merged).
 	listenerOpts.ForwardAsReceived = input.ForwardAsReceived != nil && *input.ForwardAsReceived
 
-	// USK-1124: tls_fingerprint is this listener's own value. Reject an
-	// unknown value before the listener starts, so a bad call never runs
-	// the post-start reset below.
-	if input.TLSFingerprint != "" {
-		fp, err := normalizeTLSFingerprint(input.TLSFingerprint)
-		if err != nil {
-			return nil, nil, fmt.Errorf("tls_fingerprint: %w", err)
-		}
-		input.TLSFingerprint = fp
+	if err := validateProxyStartBeforeStart(&input, listenerName); err != nil {
+		return nil, nil, err
 	}
 
 	// Start the listener BEFORE resetting/applying settings.
@@ -402,6 +402,27 @@ func (s *Server) handleProxyStart(ctx context.Context, _ *gomcp.CallToolRequest,
 		result.Warnings = []string{s.listenerTLSFingerprintWarning()}
 	}
 	return nil, result, nil
+}
+
+// validateProxyStartBeforeStart rejects per-listener values that must
+// fail the call before the listener starts, so a bad call neither binds
+// nor runs the post-start reset.
+func validateProxyStartBeforeStart(input *proxyStartInput, listenerName string) error {
+	// USK-1124: tls_fingerprint is this listener's own value. Reject an
+	// unknown value.
+	if input.TLSFingerprint != "" {
+		fp, err := normalizeTLSFingerprint(input.TLSFingerprint)
+		if err != nil {
+			return fmt.Errorf("tls_fingerprint: %w", err)
+		}
+		input.TLSFingerprint = fp
+	}
+	// USK-1122: reject an invalid upstream_proxy_rules list with the same
+	// validate-and-compile step the install uses.
+	if _, err := connector.CompileUpstreamProxyRules(input.UpstreamProxyRules, listenerName); err != nil {
+		return err
+	}
+	return nil
 }
 
 // transparentListenerOptions validates the transparent-mode inputs
@@ -517,6 +538,10 @@ func (s *Server) resetSettingsToDefaults(listenerName string) {
 	// value and the resend transport are changed only by configure.
 	if !managerIsNil(s.connector.manager) {
 		s.connector.manager.ClearTLSFingerprintForListener(listenerName)
+		// USK-1122: clear this listener's upstream_proxy_rules; the call's
+		// own list (or the config-file default) is installed afterwards.
+		// Clearing cannot fail.
+		_ = s.connector.manager.SetUpstreamProxyRulesForListener(listenerName, nil)
 	}
 
 	// Reset global client certificate.
@@ -560,6 +585,9 @@ func (s *Server) applyProxyStartSettings(input *proxyStartInput, parsedForwards 
 // starts.
 func (s *Server) applyProxyStartPipeline(input *proxyStartInput) error {
 	if err := s.applyProxyStartUpstreamProxy(input); err != nil {
+		return err
+	}
+	if err := s.applyProxyStartUpstreamProxyRules(input); err != nil {
 		return err
 	}
 	if len(input.TLSPassthrough) > 0 {
@@ -626,6 +654,26 @@ func (s *Server) applyProxyStartUpstreamProxy(input *proxyStartInput) error {
 		}
 	}
 	return nil
+}
+
+// applyProxyStartUpstreamProxyRules installs the starting listener's
+// upstream_proxy_rules (USK-1122). resetSettingsToDefaults has already
+// cleared the listener's previous rules, so an omitted or empty list
+// leaves it with none. handleProxyStart has already rejected an invalid
+// list before the listener started; an error here still stops it.
+func (s *Server) applyProxyStartUpstreamProxyRules(input *proxyStartInput) error {
+	if len(input.UpstreamProxyRules) == 0 {
+		return nil
+	}
+	if managerIsNil(s.connector.manager) {
+		return fmt.Errorf("upstream_proxy_rules: proxy manager is not initialized")
+	}
+	listenerName := input.Name
+	if listenerName == "" {
+		listenerName = proxybuild.DefaultListenerName
+	}
+	// The error already names upstream_proxy_rules[i].
+	return s.connector.manager.SetUpstreamProxyRulesForListener(listenerName, input.UpstreamProxyRules)
 }
 
 // applyProxyStartTLS validates and applies TLS-related settings (fingerprint, client cert).
@@ -994,6 +1042,16 @@ func (s *Server) applyProxyDefaults(input *proxyStartInput) {
 	s.applyProxyDefaultStrings(input, d)
 	s.applyProxyDefaultJSON(input, d)
 	s.applyProxyDefaultSlicesAndMaps(input, d)
+	applyProxyDefaultUpstreamProxyRules(input, d)
+}
+
+// applyProxyDefaultUpstreamProxyRules merges the config file's
+// upstream_proxy_rules (USK-1122) into an input that omits them. An
+// explicit empty list is kept: it installs no rules.
+func applyProxyDefaultUpstreamProxyRules(input *proxyStartInput, d *config.ProxyConfig) {
+	if input.UpstreamProxyRules == nil && len(d.UpstreamProxyRules) > 0 {
+		input.UpstreamProxyRules = append([]config.UpstreamProxyRule(nil), d.UpstreamProxyRules...)
+	}
 }
 
 // applyProxyDefaultStrings merges simple string defaults from config into the input.

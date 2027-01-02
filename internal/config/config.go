@@ -846,6 +846,12 @@ type ProxyConfig struct {
 	// string form is used (UpstreamProxy holds the literal URL then).
 	UpstreamProxyStruct *UpstreamProxyConfig `json:"-"`
 
+	// UpstreamProxyRules picks the upstream proxy per dial target host
+	// (USK-1122). The first rule whose hosts match decides; a target no
+	// rule matches follows upstream_proxy. It is the default a proxy_start
+	// that omits upstream_proxy_rules inherits, like upstream_proxy.
+	UpstreamProxyRules []UpstreamProxyRule `json:"upstream_proxy_rules,omitempty"`
+
 	// TLSFingerprint selects the TLS ClientHello fingerprint profile for upstream connections.
 	// Valid values: "none" (default: standard crypto/tls, client's HTTP/2 pseudo-header order),
 	// "firefox", "chrome", "safari", "edge", "random".
@@ -1119,10 +1125,8 @@ func (c *ProxyConfig) Validate() error {
 	if err := c.GRPCSchema.Validate(); err != nil {
 		return err
 	}
-	if c.UpstreamProxyStruct != nil {
-		if err := c.UpstreamProxyStruct.Validate(); err != nil {
-			return err
-		}
+	if err := c.validateUpstreamProxy(); err != nil {
+		return err
 	}
 	if err := c.TargetScopePolicy.Validate(); err != nil {
 		return fmt.Errorf("target_scope_policy: %w", err)
@@ -1140,6 +1144,17 @@ func (c *ProxyConfig) Validate() error {
 		return err
 	}
 	return c.FlowSink.Validate()
+}
+
+// validateUpstreamProxy checks the structured upstream_proxy object and
+// the per-destination upstream_proxy_rules (USK-1122).
+func (c *ProxyConfig) validateUpstreamProxy() error {
+	if c.UpstreamProxyStruct != nil {
+		if err := c.UpstreamProxyStruct.Validate(); err != nil {
+			return err
+		}
+	}
+	return ValidateUpstreamProxyRules(c.UpstreamProxyRules)
 }
 
 // UnmarshalJSON implements json.Unmarshaler for ProxyConfig.

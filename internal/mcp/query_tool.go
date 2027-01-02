@@ -2330,6 +2330,41 @@ type queryListenerStatusEntry struct {
 	// with name set one, else the global value. The top-level
 	// tls_fingerprint stays the global value, which resend and fuzz use.
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// UpstreamProxyRules is the listener's upstream_proxy_rules (USK-1122),
+	// with every URL and template redacted.
+	UpstreamProxyRules []queryUpstreamProxyRuleEntry `json:"upstream_proxy_rules,omitempty"`
+}
+
+// queryUpstreamProxyRuleEntry is one upstream_proxy_rules entry as the
+// status resource reports it (USK-1122). Exactly one of UpstreamProxy,
+// UpstreamProxyTemplate and Direct is set.
+type queryUpstreamProxyRuleEntry struct {
+	Hosts                       []string `json:"hosts"`
+	UpstreamProxy               string   `json:"upstream_proxy,omitempty"`
+	UpstreamProxyTemplate       string   `json:"upstream_proxy_template,omitempty"`
+	UpstreamProxyRotationPolicy string   `json:"upstream_proxy_rotation_policy,omitempty"`
+	Direct                      bool     `json:"direct,omitempty"`
+}
+
+// queryUpstreamProxyRules maps a listener's upstream_proxy_rules to the
+// status form, redacting every URL and template (USK-1122).
+func queryUpstreamProxyRules(rules []config.UpstreamProxyRule) []queryUpstreamProxyRuleEntry {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]queryUpstreamProxyRuleEntry, 0, len(rules))
+	for _, r := range rules {
+		e := queryUpstreamProxyRuleEntry{Hosts: append([]string(nil), r.Hosts...), Direct: r.Direct}
+		if up := r.UpstreamProxy; up != nil {
+			e.UpstreamProxy = connector.RedactProxyURL(up.URL)
+			e.UpstreamProxyTemplate = connector.RedactProxyURL(up.URLTemplate)
+			if up.Rotation != nil {
+				e.UpstreamProxyRotationPolicy = up.Rotation.Policy
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // queryStatusResult is the response for the status resource.
@@ -2457,6 +2492,7 @@ func (s *Server) populateManagerStatus(result *queryStatusResult) {
 				UpstreamProxyRotationPolicy: st.UpstreamProxyRotationPolicy,
 				TransparentMode:             st.TransparentMode,
 				TLSFingerprint:              st.TLSFingerprint,
+				UpstreamProxyRules:          queryUpstreamProxyRules(st.UpstreamProxyRules),
 			}
 			result.Listeners = append(result.Listeners, entry)
 		}
