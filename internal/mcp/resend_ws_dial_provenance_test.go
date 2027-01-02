@@ -122,6 +122,12 @@ func TestBuildResendWSPlan_DialTLSFromObservedTransport(t *testing.T) {
 			wantUseTLS: true, wantAddr: "api.example.com:443", wantURLScheme: "https", wantHostWarn: true,
 		},
 		{
+			// (f') An https recording with an observation is already a TLS
+			// dial; it is not reported as an upgrade.
+			name: "h2_https_with_observation_is_not_an_upgrade", flowURL: "https://api.example.com/ws", flowVersion: "h2", observedTLS: "TLS 1.3",
+			wantUseTLS: true, wantAddr: "api.example.com:443", wantURLScheme: "https", wantHostWarn: true,
+		},
+		{
 			// (g) An explicit scheme is the escape hatch.
 			name: "explicit_scheme_ws_disables_upgrade", flowURL: "http://api.example.com/ws", flowVersion: "h2", observedTLS: "TLS 1.3",
 			input:      resendWSInput{Scheme: "ws"},
